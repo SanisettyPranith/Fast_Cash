@@ -1,0 +1,2425 @@
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import axios from 'axios';
+import App from './App';
+import Dashboard from './components/Dashboard';
+import TransactionsTable from './components/TransactionsTable';
+import ChargesManager from './components/ChargesManager';
+import BillingManager from './components/BillingManager';
+import Reports from './components/Reports';
+import EmployeeDetails from './components/EmployeeDetails';
+
+test('renders Fast Cash Login by default', () => {
+  render(<App />);
+  const brandElements = screen.getAllByText(/FAST CASH/i);
+  expect(brandElements.length).toBeGreaterThan(0);
+  expect(screen.getByText(/Welcome Back/i)).toBeInTheDocument();
+});
+
+test('renders Dashboard with progress bar chart and staff leaderboard', () => {
+  const sampleTransactions = [
+    {
+      id: 1,
+      title: 'Vijayawada - LAKSHMI - Customer 1',
+      branch: 'Vijayawada',
+      client_name: 'LAKSHMI',
+      customer_name: 'Customer 1',
+      amount: '50000.00',
+      rate: '2.00',
+      original_charges: '1.20',
+      profit_made: '400.00',
+      date: new Date().toISOString().split('T')[0],
+    },
+    {
+      id: 2,
+      title: 'Vijayawada - KAVYA - Customer 2',
+      branch: 'Vijayawada',
+      client_name: 'KAVYA',
+      customer_name: 'Customer 2',
+      amount: '25000.00',
+      rate: '1.80',
+      original_charges: '1.00',
+      profit_made: '200.00',
+      date: new Date().toISOString().split('T')[0],
+    },
+  ];
+
+  render(<Dashboard transactions={sampleTransactions} activeBranch="Vijayawada" />);
+  expect(screen.getByText(/Today's Transaction Progress/i)).toBeInTheDocument();
+  expect(screen.getByText(/Staff Leaderboard/i)).toBeInTheDocument();
+  expect(screen.getAllByText('LAKSHMI').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('KAVYA').length).toBeGreaterThan(0);
+});
+
+test('renders TransactionsTable with staff field, delete action, and branch-specific modal', () => {
+  const sampleTransactions = [
+    {
+      id: 1,
+      branch: 'Vijayawada',
+      client_name: 'PRATHYUSHA',
+      customer_name: 'Rajesh',
+      source_id: '49000.00',
+      payment_mode: 'UPI',
+      amount: '50000.00',
+      rate: '2.00',
+      original_charges: '1.00',
+      profit_made: '500.00',
+      bank_issuer: 'HDFC',
+      network: 'RUPAY',
+      payout_dest: 'Lavanya',
+    },
+  ];
+
+  render(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Table headers & row data
+  expect(screen.getByText('Staff')).toBeInTheDocument();
+  expect(screen.getByText('Customer Amt')).toBeInTheDocument();
+  expect(screen.getByText('Gateway / Sub-Gateway')).toBeInTheDocument();
+  expect(screen.getByText('Bank / Network')).toBeInTheDocument();
+  expect(screen.getByText('Payment Method')).toBeInTheDocument();
+  expect(screen.getByText('Card Verification')).toBeInTheDocument();
+  expect(screen.getByText('Rajesh')).toBeInTheDocument();
+  expect(screen.getByText('Delete')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
+
+  // Open modal and test auto-calculation
+  const addBtn = screen.getByText(/\+ Add New Vijayawada Ledger Entry/i);
+  fireEvent.click(addBtn);
+
+  const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
+  const custRateInput = screen.getByPlaceholderText(/e\.g\. 1\.50/i);
+  const origRateInput = screen.getByPlaceholderText(/e\.g\. 0\.80/i);
+
+  fireEvent.change(principalInput, { target: { value: '10000' } });
+  fireEvent.change(custRateInput, { target: { value: '2' } });
+  fireEvent.change(origRateInput, { target: { value: '1.2' } });
+
+  // Customer Amount = 10000 - (10000 * 2 / 100) = 9800.00
+  // Profit Made = 10000 * ((2 - 1.2) / 100) = 80.00
+  expect(screen.getByDisplayValue('₹ 9800.00')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('₹ 80.00')).toBeInTheDocument();
+});
+
+test('changes staff options when switching between Vijayawada and Guntur based on directory', () => {
+  const sampleDirectoryVijayawada = [
+    { id: 1, name: 'NITHIN', branch: 'Vijayawada' },
+  ];
+  const sampleDirectoryGuntur = [
+    { id: 2, name: 'KISHORE', branch: 'Guntur' },
+  ];
+
+  const { rerender } = render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      directory={sampleDirectoryVijayawada}
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  expect(screen.getByText('NITHIN')).toBeInTheDocument();
+  expect(screen.queryByText('PRATHYUSHA')).not.toBeInTheDocument();
+
+  rerender(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Guntur"
+      role="admin"
+      directory={sampleDirectoryGuntur}
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Guntur Ledger Entry/i }));
+  expect(screen.getByText('KISHORE')).toBeInTheDocument();
+  expect(screen.queryByText('RAMYA')).not.toBeInTheDocument();
+});
+
+test('auto-deducts platform charge from profit in TransactionsTable', () => {
+  const sampleCharges = [
+    { id: 1, name: 'IMPS', charge_type: 'flat', charge_value: '5.00' },
+  ];
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      platformCharges={sampleCharges}
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+
+  const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
+  const custRateInput = screen.getByPlaceholderText(/e\.g\. 1\.50/i);
+  const origRateInput = screen.getByPlaceholderText(/e\.g\. 0\.80/i);
+
+  fireEvent.change(principalInput, { target: { value: '10000' } });
+  fireEvent.change(custRateInput, { target: { value: '2' } });
+  fireEvent.change(origRateInput, { target: { value: '1.2' } });
+
+  // Gross profit = 10000 * (2 - 1.2)% = 80.00
+  // Minus IMPS charge (5.00) = 75.00
+  expect(screen.getByDisplayValue('₹ 75.00')).toBeInTheDocument();
+});
+
+test('renders ChargesManager for admin with platform charges and add modal', () => {
+  const sampleCharges = [
+    { id: 1, name: 'IMPS', charge_type: 'flat', charge_value: '5.00' },
+    { id: 2, name: 'NEFT', charge_type: 'flat', charge_value: '2.50' },
+  ];
+
+  render(
+    <ChargesManager
+      platformCharges={sampleCharges}
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText(/Platform & Gateway Charges/i)).toBeInTheDocument();
+  expect(screen.getByText('IMPS')).toBeInTheDocument();
+  expect(screen.getByText('NEFT')).toBeInTheDocument();
+  expect(screen.getByText('₹5.00')).toBeInTheDocument();
+  expect(screen.getByText('₹2.50')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /⚡ Add Platform Charge/i })).toBeInTheDocument();
+});
+
+test('filters transactions by month when clicking month filter buttons', () => {
+  const sampleTransactions = [
+    {
+      id: 1,
+      date: '2026-11-19',
+      client_name: 'NITHIN',
+      customer_name: 'Nov Customer',
+      amount: '50000.00',
+      profit_made: '1000.00',
+      branch: 'Vijayawada',
+    },
+    {
+      id: 2,
+      date: '2026-12-05',
+      client_name: 'NITHIN',
+      customer_name: 'Dec Customer',
+      amount: '75000.00',
+      profit_made: '1500.00',
+      branch: 'Vijayawada',
+    },
+  ];
+
+  render(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Both records visible initially in All Months
+  expect(screen.getByText('Nov Customer')).toBeInTheDocument();
+  expect(screen.getByText('Dec Customer')).toBeInTheDocument();
+
+  // Click on "Nov" button
+  fireEvent.click(screen.getByRole('button', { name: /^Nov/i }));
+
+  // Only Nov Customer should be visible
+  expect(screen.getByText('Nov Customer')).toBeInTheDocument();
+  expect(screen.queryByText('Dec Customer')).not.toBeInTheDocument();
+
+  // Click on "Dec" button
+  fireEvent.click(screen.getByRole('button', { name: /^Dec/i }));
+
+  // Only Dec Customer should be visible
+  expect(screen.queryByText('Nov Customer')).not.toBeInTheDocument();
+  expect(screen.getByText('Dec Customer')).toBeInTheDocument();
+
+  // Click on "All" button
+  fireEvent.click(screen.getByRole('button', { name: /^All/i }));
+  expect(screen.getByText('Nov Customer')).toBeInTheDocument();
+  expect(screen.getByText('Dec Customer')).toBeInTheDocument();
+});
+
+test('triggers CSV download when clicking Download CSV button', () => {
+  const sampleTransactions = [
+    {
+      id: 1,
+      date: '2026-11-19',
+      client_name: 'NITHIN',
+      customer_name: 'Rajesh',
+      amount: '50000.00',
+      profit_made: '1000.00',
+      branch: 'Vijayawada',
+    },
+  ];
+
+  render(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  const downloadBtn = screen.getByRole('button', { name: /Download CSV/i });
+  expect(downloadBtn).toBeInTheDocument();
+  expect(downloadBtn).not.toBeDisabled();
+  fireEvent.click(downloadBtn);
+});
+
+test('renders BillingManager with Excel grid, pending amount, and status pill', () => {
+  const sampleBilling = [
+    {
+      id: 1,
+      branch: 'Vijayawada',
+      date: '2026-11-20',
+      employee_name: 'NITHIN',
+      customer_name: 'SHAIK CHINNA',
+      customer_phone: '9704417786',
+      total_bill_amount: '148000.00',
+      total_paid_amount: '100000.00',
+      pending_amount: '48000.00',
+      bill_status: 'PARTIAL',
+      bill_splits: [
+        { id: '1', date: '2026-11-20', amount: 50000, gateway: 'CENTRAL QR' },
+        { id: '2', date: '2026-11-20', amount: 50000, gateway: 'N1PAY 9' },
+      ],
+      total_swipe_amount: '148000.00',
+      swipe_splits: [
+        { id: '1', amount: 148000, gateway: 'N1PAY 9', pg_charges: 250 },
+      ],
+      cc_bank: 'SBI',
+      card_type: 'MASTER',
+      cc_variant: 'PULSE',
+      cc_last_4: '2409',
+      mode_of_pay: 'CENTRAL QR',
+      customer_rate: '2.00',
+      our_rate: '1.20',
+      total_pg_charges: '250.00',
+      total_profit: '934.00',
+      remarks: 'Pending 48k balance',
+    },
+  ];
+
+  render(
+    <BillingManager
+      billingTransactions={sampleBilling}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      platformCharges={[{ id: 1, name: 'CENTRAL QR', charge_value: '0.00' }]}
+    />
+  );
+
+  // Headers and UI elements
+  expect(screen.getByText(/Vijayawada Bills Management & Rolling Ledger/i)).toBeInTheDocument();
+  expect(screen.getByText('SHAIK CHINNA')).toBeInTheDocument();
+  expect(screen.getByText(/48,000.00 PENDING/i)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /\+ New Billing Case/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
+
+  // Test opening Edit modal
+  const editBtn = screen.getByRole('button', { name: /Edit \/ Splits/i });
+  fireEvent.click(editBtn);
+  expect(screen.getByText(/Manage Billing & Rolling: SHAIK CHINNA/i)).toBeInTheDocument();
+  expect(screen.getByText(/Bill Payment Tranches/i)).toBeInTheDocument();
+  expect(screen.getByText(/Card Swipes & Withdrawals/i)).toBeInTheDocument();
+});
+
+test('renders Employee Management with interactive active login toggle and restricts to admin', () => {
+  const sampleDirectory = [
+    { id: 1, name: 'Suresh Kumar', username: 'suresh', branch: 'Vijayawada', is_active: true },
+    { id: 2, name: 'Ramesh Naidu', username: 'ramesh', branch: 'Vijayawada', is_active: false },
+  ];
+
+  const ClientsManager = require('./components/ClientsManager').default;
+  const { rerender } = render(
+    <ClientsManager
+      directory={sampleDirectory}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Admin view: renders Employee Management header, employee cards, and interactive toggles
+  expect(screen.getByText(/Vijayawada Employee Management/i)).toBeInTheDocument();
+  expect(screen.getByText('Suresh Kumar')).toBeInTheDocument();
+  expect(screen.getByText('Ramesh Naidu')).toBeInTheDocument();
+  expect(screen.getByText(/• Active Login/i)).toBeInTheDocument();
+  expect(screen.getByText(/• Login Blocked/i)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /\+ Add New Employee/i })).toBeInTheDocument();
+
+  // Staff view: strictly restricted
+  rerender(
+    <ClientsManager
+      directory={sampleDirectory}
+      activeBranch="Vijayawada"
+      role="staff"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.getByText(/Restricted Access/i)).toBeInTheDocument();
+  expect(screen.queryByText(/Vijayawada Employee Management/i)).not.toBeInTheDocument();
+});
+
+test('renders Edit button on platform charge cards and opens edit modal', () => {
+  const sampleCharges = [
+    { id: 1, name: 'UPI GATEWAY', charge_type: 'flat', charge_value: '0.00' },
+  ];
+
+  render(
+    <ChargesManager
+      platformCharges={sampleCharges}
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  const editBtn = screen.getByRole('button', { name: /✏️ Edit/i });
+  expect(editBtn).toBeInTheDocument();
+  fireEvent.click(editBtn);
+
+  expect(screen.getByText(/Edit Charge: UPI GATEWAY/i)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Save Changes/i })).toBeInTheDocument();
+});
+
+test('allows Admin to delete platform charge and update state immediately', async () => {
+  const sampleCharges = [
+    { id: 1, name: 'UPI GATEWAY', charge_type: 'flat', charge_value: '0.00' },
+    { id: 2, name: 'N1PAY 9', charge_type: 'flat', charge_value: '20.00' },
+  ];
+
+  const confirmSpy = jest.spyOn(window, 'confirm').mockImplementation(() => true);
+  const deleteSpy = jest.spyOn(axios, 'delete').mockResolvedValueOnce({ data: { success: true } });
+
+  render(
+    <ChargesManager
+      platformCharges={sampleCharges}
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('N1PAY 9')).toBeInTheDocument();
+  const deleteBtns = screen.getAllByRole('button', { name: /Delete Charge/i });
+  expect(deleteBtns.length).toBe(2);
+
+  // Click delete on second item (N1PAY 9)
+  fireEvent.click(deleteBtns[1]);
+
+  expect(confirmSpy).toHaveBeenCalledWith('Are you sure you want to delete platform charge for "N1PAY 9"?');
+  expect(deleteSpy).toHaveBeenCalledWith('http://127.0.0.1:8000/api/platform-charges/2/');
+
+  // N1PAY 9 should disappear from UI immediately
+  await waitFor(() => {
+    expect(screen.queryByText('N1PAY 9')).not.toBeInTheDocument();
+  });
+  expect(screen.getByText('UPI GATEWAY')).toBeInTheDocument();
+
+  confirmSpy.mockRestore();
+  deleteSpy.mockRestore();
+});
+
+test('renders Sidebar with Bills Management and hides active branch switcher for staff', () => {
+  const Sidebar = require('./components/Sidebar').default;
+  const { rerender } = render(
+    <Sidebar
+      role="admin"
+      user="Administrator"
+      currentTab="dashboard"
+      setCurrentTab={jest.fn()}
+      currentSheet="Vijayawada"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+
+  // Admin sees Dashboard, Card Swipe, Bills Management, Employee Management, Employee Details, Charges, Reports & P&L, and dropdown
+  expect(screen.getByText('Dashboard')).toBeInTheDocument();
+  expect(screen.getByText('Card Swipe')).toBeInTheDocument();
+  expect(screen.getByText('Bills Management')).toBeInTheDocument();
+  expect(screen.getByText('Employee Management')).toBeInTheDocument();
+  expect(screen.getByText('Employee Details')).toBeInTheDocument();
+  expect(screen.getByText('Reports & P&L')).toBeInTheDocument();
+  expect(screen.getByRole('combobox')).toBeInTheDocument();
+
+  // Staff: only Card Swipe and Bills Management are visible; Dashboard, Reports & P&L, Employee Management, Employee Details, Charges are hidden
+  rerender(
+    <Sidebar
+      role="staff"
+      user="Nithin"
+      currentTab="transactions"
+      setCurrentTab={jest.fn()}
+      currentSheet="Guntur"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('Card Swipe')).toBeInTheDocument();
+  expect(screen.getByText('Bills Management')).toBeInTheDocument();
+  expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
+  expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
+  expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
+  expect(screen.queryByText('Employee Details')).not.toBeInTheDocument();
+  expect(screen.queryByText('Charges')).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(screen.getByText('Assigned Branch')).toBeInTheDocument();
+  expect(screen.getByText('Locked')).toBeInTheDocument();
+  expect(screen.getByText('Guntur')).toBeInTheDocument();
+});
+
+test('restricts staff to today-only transactions and removes Month filter controls', () => {
+  const todayStr = new Date().toISOString().split('T')[0];
+  const sampleTransactions = [
+    {
+      id: 1,
+      date: todayStr,
+      client_name: 'NITHIN',
+      customer_name: 'Today Customer',
+      amount: '50000.00',
+      profit_made: '1000.00',
+      branch: 'Vijayawada',
+    },
+    {
+      id: 2,
+      date: '2025-01-01',
+      client_name: 'NITHIN',
+      customer_name: 'Past Customer',
+      amount: '30000.00',
+      profit_made: '500.00',
+      branch: 'Vijayawada',
+    },
+  ];
+
+  render(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="staff"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Month filter controls should be absent
+  expect(screen.queryByText(/Filter by Month:/i)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Nov/i })).not.toBeInTheDocument();
+
+  // Today's banner should be present
+  expect(screen.getByText(/Today's Ledger Entries/i)).toBeInTheDocument();
+  expect(screen.getByText('Today Customer')).toBeInTheDocument();
+  expect(screen.queryByText('Past Customer')).not.toBeInTheDocument();
+});
+
+test('renders card verification radio options in Add Transaction modal', () => {
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  expect(screen.getByText(/Card Details Verification/i)).toBeInTheDocument();
+  expect(screen.getByText(/Verified \(Checked\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Unverified \(Unchecked\)/i)).toBeInTheDocument();
+});
+
+test('opens New Billing Case with 2-step flow without cancel button and auto-advances to splits', async () => {
+  const axios = require('axios');
+  const mockCreatedCase = {
+    id: 99,
+    branch: 'Vijayawada',
+    date: '2026-11-22',
+    employee_name: 'NITHIN',
+    customer_name: 'KIRAN REDDY',
+    customer_phone: '9876543210',
+    total_bill_amount: '40000.00',
+    total_paid_amount: '0.00',
+    pending_amount: '40000.00',
+    bill_status: 'PENDING',
+    bill_splits: [],
+    swipe_splits: [],
+    cc_bank: 'SBI',
+    card_type: 'MASTER',
+    cc_variant: 'PULSE',
+    cc_last_4: '1234',
+    remarks: 'NOT ANSWER',
+  };
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValueOnce({ data: mockCreatedCase });
+
+  render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      platformCharges={[{ id: 1, name: 'CENTRAL QR', charge_value: '0.00' }]}
+    />
+  );
+
+  // Click "+ New Billing Case"
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+
+  // Step 1 assertions
+  expect(screen.getByText(/New Credit Card Billing Case/i)).toBeInTheDocument();
+  expect(screen.getByText(/Step 1 of 2/i)).toBeInTheDocument();
+  // Cancel button should NOT exist on this page
+  expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument();
+  // Only Total Card Bill Due is present in due card, no initial payment or initial gateway
+  expect(screen.getByText(/💳 Total Card Bill Due/i)).toBeInTheDocument();
+  expect(screen.queryByText(/Initial Paid Today/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Paid Via Gateway/i)).not.toBeInTheDocument();
+
+  // Next button is present
+  const nextBtn = screen.getByRole('button', { name: /Next: Splits & Payment Tranches/i });
+  expect(nextBtn).toBeInTheDocument();
+
+  // Fill in mandatory fields (phone 1st priority, last 4 digits, customer name, bank, and total due)
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. SHAIK CHINNA/i), {
+    target: { value: 'KIRAN REDDY' },
+  });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
+    target: { value: '9704414567' },
+  });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), {
+    target: { value: '4567' },
+  });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. AXIS/i), {
+    target: { value: 'SBI' },
+  });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 148000/i), {
+    target: { value: '40000' },
+  });
+
+  // Click Next
+  fireEvent.click(nextBtn);
+
+  // Verifies POST was called to autosave
+  expect(postSpy).toHaveBeenCalled();
+
+  // Step 2 opens showing Image 3 interface
+  const manageTitle = await screen.findByText(/Manage Billing & Rolling: KIRAN REDDY/i);
+  expect(manageTitle).toBeInTheDocument();
+  expect(screen.getByText(/1\. Bill Payment Tranches/i)).toBeInTheDocument();
+  expect(screen.getByText(/2\. Card Swipes & Withdrawals/i)).toBeInTheDocument();
+  expect(screen.getByText(/3\. Customer & Card Reference Information/i)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Done & Close/i })).toBeInTheDocument();
+
+  postSpy.mockRestore();
+});
+
+test('prevents adding payment tranche exceeding the remaining bill due', async () => {
+  const axios = require('axios');
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: {} });
+
+  const sampleCase = [
+    {
+      id: 55,
+      branch: 'Vijayawada',
+      date: '2026-11-22',
+      employee_name: 'NITHIN',
+      customer_name: 'RAMESH',
+      customer_phone: '9988776655',
+      total_bill_amount: '100000.00',
+      total_paid_amount: '70000.00',
+      pending_amount: '30000.00',
+      bill_status: 'PARTIAL',
+      bill_splits: [
+        { id: 1, amount: 30000, gateway: 'N1PAY 9', date: '2026-11-22' },
+        { id: 2, amount: 40000, gateway: 'N1PAY 9', date: '2026-11-22' },
+      ],
+      swipe_splits: [],
+      cc_bank: 'SBI',
+      card_type: 'MASTER',
+      cc_variant: 'PULSE',
+      cc_last_4: '1234',
+      remarks: 'NOT ANSWER',
+    },
+  ];
+
+  render(
+    <BillingManager
+      billingTransactions={sampleCase}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      platformCharges={[{ id: 1, name: 'CENTRAL QR', charge_value: '0.00' }]}
+    />
+  );
+
+  // Open Edit modal
+  fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+
+  // Confirm remaining due is 30,000.00
+  expect(screen.getByText(/30,000\.00 Remaining to complete bill/i)).toBeInTheDocument();
+
+  // Try to enter 400000.00 (which exceeds the 30k remaining limit)
+  const payInput = screen.getByPlaceholderText(/Max ₹30000\.00/i);
+  fireEvent.change(payInput, { target: { value: '400000' } });
+
+  const addSplitBtn = screen.getByRole('button', { name: /\+ Add Payment Split/i });
+  fireEvent.click(addSplitBtn);
+
+  // Error message displayed
+  expect(screen.getByText(/Cannot add payment split of ₹4,00,000\.00/i)).toBeInTheDocument();
+  expect(screen.getByText(/Maximum allowed is remaining due of ₹30,000\.00/i)).toBeInTheDocument();
+
+  // Axios patch should NOT be called with the 400k split
+  expect(patchSpy).not.toHaveBeenCalled();
+
+  // Now enter valid split of remaining 30000
+  fireEvent.change(payInput, { target: { value: '30000' } });
+  fireEvent.click(addSplitBtn);
+
+  // Should succeed and call patch
+  expect(patchSpy).toHaveBeenCalledWith(
+    'http://127.0.0.1:8000/api/billing/55/',
+    expect.objectContaining({
+      bill_splits: expect.arrayContaining([
+        expect.objectContaining({ amount: 30000 }),
+      ]),
+    })
+  );
+
+  patchSpy.mockRestore();
+});
+
+test('renders Dashboard with bills management activity, showing staff, volume, and profit for today', () => {
+  const todayStr = new Date().toISOString().split('T')[0];
+  const sampleBilling = [
+    {
+      id: 1,
+      branch: 'Vijayawada',
+      date: todayStr,
+      employee_name: 'NITHIN',
+      customer_name: 'MANOHAR',
+      total_bill_amount: '100000.00',
+      total_paid_amount: '30000.00',
+      pending_amount: '70000.00',
+      total_swipe_amount: '49000.00',
+      total_profit: '406.70',
+      total_pg_charges: '769.30',
+      bill_splits: [{ amount: 30000 }],
+      swipe_splits: [{ amount: 49000, profit: 406.70 }],
+    },
+  ];
+
+  render(
+    <Dashboard
+      transactions={[]}
+      billingTransactions={sampleBilling}
+      activeBranch="Vijayawada"
+    />
+  );
+
+  // Check metrics
+  expect(screen.getAllByText(/₹49,000\.00/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/₹406\.70/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText('NITHIN').length).toBeGreaterThan(0);
+  expect(screen.getByRole('button', { name: /All Operations/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Bills Management/i })).toBeInTheDocument();
+
+  // Filter to Card Swipes: NITHIN should be absent since no card swipes yet
+  fireEvent.click(screen.getByRole('button', { name: /Card Swipes/i }));
+  expect(screen.getByText(/No activity recorded today/i)).toBeInTheDocument();
+
+  // Filter back to Bills Management: NITHIN is present
+  fireEvent.click(screen.getByRole('button', { name: /Bills Management/i }));
+  expect(screen.getAllByText('NITHIN').length).toBeGreaterThan(0);
+});
+
+test('BillingManager strictly caps card swipe withdrawals to Total Bill Due and dynamically labels remaining limit', async () => {
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: { success: true } });
+
+  const sampleCase = [
+    {
+      id: 77,
+      date: '2026-11-22',
+      branch: 'Vijayawada',
+      employee_name: 'NITHIN',
+      customer_name: 'KIRAN',
+      customer_phone: '9876543210',
+      total_bill_amount: '500000.00',
+      total_paid_amount: '500000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '49000.00',
+      total_profit: '406.70',
+      total_pg_charges: '769.30',
+      bill_splits: [
+        { id: 1, amount: 50000, gateway: 'N1PAY 9', date: '2026-11-22' },
+        { id: 2, amount: 450000, gateway: 'EASEBUZZ', date: '2026-11-22' },
+      ],
+      swipe_splits: [
+        { id: 101, amount: 49000, gateway: 'BANK PAY', cust_rate: 2.4, orig_rate: 1.57, pg_charges: 769.30, profit: 406.70 },
+      ],
+      cc_bank: 'SBI',
+      card_type: 'MASTER',
+      cc_variant: 'PULSE',
+      cc_last_4: '1234',
+      remarks: 'NOT ANSWER',
+    },
+  ];
+
+  render(
+    <BillingManager
+      billingTransactions={sampleCase}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      platformCharges={[{ id: 1, name: 'EASEBUZZ', charge_value: '0.00' }]}
+    />
+  );
+
+  // Open Edit modal
+  fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+
+  // Check Swiped Out and remaining swipeable
+  expect(screen.getAllByText(/₹49,000\.00/i).length).toBeGreaterThan(0);
+  expect(screen.getByText(/4,51,000\.00 left to swipe/i)).toBeInTheDocument();
+
+  // Dynamic max label and placeholder check: remaining is 5,00,000 - 49,000 = 4,51,000
+  expect(screen.getByText(/max: ₹4,51,000\.00/i)).toBeInTheDocument();
+  const swipeInput = screen.getByPlaceholderText(/Max ₹451000\.00/i);
+  expect(swipeInput).toBeInTheDocument();
+
+  // Attempt to enter ₹5,00,000.00 (which exceeds the 4,51,000 limit)
+  fireEvent.change(swipeInput, { target: { value: '500000' } });
+
+  const addSwipeBtn = screen.getByRole('button', { name: /\+ Add Swipe Split/i });
+  fireEvent.click(addSwipeBtn);
+
+  // Error message displayed and patch blocked
+  expect(screen.getByText(/Cannot add card swipe of ₹5,00,000\.00/i)).toBeInTheDocument();
+  expect(screen.getByText(/Maximum allowed swipe limit is remaining ₹4,51,000\.00/i)).toBeInTheDocument();
+  expect(patchSpy).not.toHaveBeenCalled();
+
+  // Now enter remaining valid amount: 451000
+  fireEvent.change(swipeInput, { target: { value: '451000' } });
+  fireEvent.click(addSwipeBtn);
+
+  // Should succeed and call patch
+  expect(patchSpy).toHaveBeenCalledWith(
+    'http://127.0.0.1:8000/api/billing/77/',
+    expect.objectContaining({
+      swipe_splits: expect.arrayContaining([
+        expect.objectContaining({ amount: 451000 }),
+      ]),
+    })
+  );
+
+  patchSpy.mockRestore();
+});
+
+test('renders Team Lead role and quick-fill on Login page, and pre-fills credentials', () => {
+  const Login = require('./components/Login').default;
+  render(<Login onLogin={jest.fn()} />);
+
+  // Both segmented switcher and quick fill buttons for Team Lead exist
+  const teamLeadButtons = screen.getAllByRole('button', { name: /Team Lead/i });
+  expect(teamLeadButtons.length).toBe(2);
+
+  // Click quick fill for team lead
+  fireEvent.click(teamLeadButtons[1]);
+  expect(screen.getByDisplayValue('teamlead')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('lead123')).toBeInTheDocument();
+});
+
+test('restricts staff from downloading CSV in BillingManager and TransactionsTable, while allowing team_lead and admin', () => {
+  const sampleBilling = [
+    {
+      id: 1,
+      branch: 'Vijayawada',
+      date: new Date().toISOString().split('T')[0],
+      employee_name: 'Nithin',
+      customer_name: 'Rajesh',
+      total_bill_amount: '50000.00',
+      total_paid_amount: '50000.00',
+      pending_amount: '0.00',
+      bill_status: 'COMPLETED',
+      bill_splits: [],
+      swipe_splits: [],
+    },
+  ];
+
+  // 1. Staff in BillingManager: Download CSV button MUST NOT exist
+  const { rerender } = render(
+    <BillingManager
+      billingTransactions={sampleBilling}
+      activeBranch="Vijayawada"
+      role="staff"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.queryByRole('button', { name: /Download CSV/i })).not.toBeInTheDocument();
+
+  // 2. Team Lead in BillingManager: Download CSV button MUST exist
+  rerender(
+    <BillingManager
+      billingTransactions={sampleBilling}
+      activeBranch="Vijayawada"
+      role="team_lead"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
+
+  // 3. Admin in BillingManager: Download CSV button MUST exist
+  rerender(
+    <BillingManager
+      billingTransactions={sampleBilling}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
+
+  // 4. Staff in TransactionsTable: Download CSV button MUST NOT exist
+  const sampleTxns = [
+    {
+      id: 1,
+      branch: 'Vijayawada',
+      date: new Date().toISOString().split('T')[0],
+      client_name: 'NITHIN',
+      customer_name: 'Customer 1',
+      amount: '10000.00',
+    },
+  ];
+  rerender(
+    <TransactionsTable
+      transactions={sampleTxns}
+      currentSheet="Vijayawada"
+      role="staff"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.queryByRole('button', { name: /Download CSV/i })).not.toBeInTheDocument();
+
+  // 5. Team Lead in TransactionsTable: Download CSV button MUST exist
+  rerender(
+    <TransactionsTable
+      transactions={sampleTxns}
+      currentSheet="Vijayawada"
+      role="team_lead"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.getAllByRole('button', { name: /Download.*CSV/i }).length).toBeGreaterThan(0);
+});
+
+test('restricts Team Lead to only see today\'s transactions and not previous data', () => {
+  const todayStr = new Date().toISOString().split('T')[0];
+  const sampleTransactions = [
+    {
+      id: 1,
+      date: todayStr,
+      client_name: 'NITHIN',
+      customer_name: 'Today Customer',
+      amount: '50000.00',
+      profit_made: '1000.00',
+      branch: 'Vijayawada',
+    },
+    {
+      id: 2,
+      date: '2025-01-01',
+      client_name: 'NITHIN',
+      customer_name: 'Past Customer',
+      amount: '30000.00',
+      profit_made: '500.00',
+      branch: 'Vijayawada',
+    },
+  ];
+
+  const { rerender } = render(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="team_lead"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Today's transaction must be visible, past must be hidden
+  expect(screen.getByText('Today Customer')).toBeInTheDocument();
+  expect(screen.queryByText('Past Customer')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Filter by Month:/i)).not.toBeInTheDocument();
+  expect(screen.getByText(/Team Lead View: Today's Records Only/i)).toBeInTheDocument();
+
+  // Also verify in BillingManager
+  const sampleBilling = [
+    {
+      id: 1,
+      branch: 'Vijayawada',
+      date: todayStr,
+      employee_name: 'Nithin',
+      customer_name: 'Today Bill Case',
+      total_bill_amount: '50000.00',
+      total_paid_amount: '50000.00',
+      pending_amount: '0.00',
+      bill_status: 'COMPLETED',
+    },
+    {
+      id: 2,
+      branch: 'Vijayawada',
+      date: '2025-01-01',
+      employee_name: 'Nithin',
+      customer_name: 'Past Bill Case',
+      total_bill_amount: '50000.00',
+      total_paid_amount: '50000.00',
+      pending_amount: '0.00',
+      bill_status: 'COMPLETED',
+    },
+  ];
+
+  rerender(
+    <BillingManager
+      billingTransactions={sampleBilling}
+      activeBranch="Vijayawada"
+      role="team_lead"
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('Today Bill Case')).toBeInTheDocument();
+  expect(screen.queryByText('Past Bill Case')).not.toBeInTheDocument();
+  expect(screen.getByText(/Team Lead Scoped: Today Only/i)).toBeInTheDocument();
+});
+
+test('allows Admin to create Team Lead in ClientsManager with Role dropdown and displays Team Lead badge', () => {
+  const ClientsManager = require('./components/ClientsManager').default;
+  const sampleDirectory = [
+    { id: 1, name: 'Kiran Lead', username: 'kiran', branch: 'Vijayawada', category: 'Team Lead', is_active: true },
+    { id: 2, name: 'Suresh Staff', username: 'suresh', branch: 'Vijayawada', category: 'Staff', is_active: true },
+  ];
+
+  render(
+    <ClientsManager
+      directory={sampleDirectory}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Check Team Lead badge
+  expect(screen.getByText(/⭐ Vijayawada • Team Lead/i)).toBeInTheDocument();
+  expect(screen.getByText(/Vijayawada • Staff/i)).toBeInTheDocument();
+
+  // Click "+ Add New Employee"
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Employee/i }));
+
+  // Check Role / Designation dropdown
+  expect(screen.getByText(/Role \/ Designation \*/i)).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: /Team Lead/i })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: /Branch Staff/i })).toBeInTheDocument();
+});
+
+test('Team Lead sees Card Swipe, Bills Management, Charges, and branch switcher, while Dashboard, Employee Management, and Reports & P&L are hidden', () => {
+  const Sidebar = require('./components/Sidebar').default;
+  render(
+    <Sidebar
+      role="team_lead"
+      user="Kiran Lead"
+      currentTab="transactions"
+      setCurrentTab={jest.fn()}
+      currentSheet="Vijayawada"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+
+  // Team Lead sees Card Swipe, Bills Management, and Charges
+  expect(screen.getByText('Card Swipe')).toBeInTheDocument();
+  expect(screen.getByText('Bills Management')).toBeInTheDocument();
+  expect(screen.getByText('Charges')).toBeInTheDocument();
+
+  // Dashboard, Employee Management, Employee Details, and Reports & P&L are hidden for Team Lead
+  expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
+  expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
+  expect(screen.queryByText('Employee Details')).not.toBeInTheDocument();
+  expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
+
+  // Branch switcher is active (combobox) and not locked
+  expect(screen.getByRole('combobox')).toBeInTheDocument();
+  expect(screen.queryByText('Locked')).not.toBeInTheDocument();
+  expect(screen.getByText(/Active Branch/i)).toBeInTheDocument();
+  expect(screen.getByText('Team Lead')).toBeInTheDocument();
+});
+
+test('BillingManager Step 1: Phone number 1st priority, mandatory Card Last 4 digits side-by-side, manual Card Bank text input, and Previous Bills entry box', async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+    if (url.includes('/api/customer-lookup/')) {
+      return Promise.resolve({
+        data: {
+          found: true,
+          previous_bills_count: 5,
+          previous_swipes_count: 12,
+          customer_name: 'CHANTI',
+          customer_phone: '9704414567',
+          cc_bank: 'AXIS',
+          card_type: 'RUPAY',
+          cc_variant: 'PULSE',
+          cc_last_4: '4567',
+        },
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+
+  render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+    />
+  );
+
+  // Open modal
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+
+  // 1. Phone number is 1st priority and Last 4 digits is mandatory side-by-side at top
+  expect(screen.getByText(/Customer Mobile Number \*/i)).toBeInTheDocument();
+  expect(screen.getByText(/1st Priority/i)).toBeInTheDocument();
+  expect(screen.getByText(/Card Last 4 Digits \*/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/Mandatory/i).length).toBeGreaterThan(0);
+
+  // 2. Card Bank is a manual text input, NOT a select dropdown
+  const bankInput = screen.getByPlaceholderText(/e\.g\. AXIS, HDFC, SBI, ICICI, etc\./i);
+  expect(bankInput.tagName).toBe('INPUT');
+  expect(bankInput).toHaveAttribute('type', 'text');
+
+  // 3. No. of Previous Bills entry box exists
+  expect(screen.getByText(/No\. of Previous Bills/i)).toBeInTheDocument();
+  const prevBillsBox = screen.getByDisplayValue(/Enter phone or 4-digit card\.\.\./i);
+  expect(prevBillsBox).toBeInTheDocument();
+
+  // Enter mobile number to trigger auto-fetch
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
+    target: { value: '9704414567' },
+  });
+
+  // Wait for auto-lookup
+  await screen.findByDisplayValue(/5 Previous Bills/i);
+  expect(screen.getByDisplayValue('CHANTI')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('AXIS')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('4567')).toBeInTheDocument();
+  expect(screen.getByText(/12 Swipes/i)).toBeInTheDocument();
+
+  getSpy.mockRestore();
+});
+
+
+test('BillingManager: Restricts Staff from adding case for new customer with 0 previous bills, while allowing Admin and Team Lead', async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      found: false,
+      previous_bills_count: 0,
+      previous_swipes_count: 2, // has swipe history, but 0 bills
+      customer_name: 'NEW CUSTOMER',
+      customer_phone: '9988776655',
+      cc_bank: 'HDFC',
+      card_type: 'VISA',
+      cc_variant: 'REGALIA',
+      cc_last_4: '8899',
+    },
+  });
+
+  // Render as Staff
+  const { rerender } = render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      reloadData={jest.fn()}
+      directory={[{ id: 1, name: 'STAFF1', branch: 'Vijayawada' }]}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+
+  // Enter phone to fetch customer
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
+    target: { value: '9988776655' },
+  });
+
+  await screen.findByDisplayValue(/0 Previous Bills/i);
+
+  // Staff sees restriction banner and Next button is disabled
+  expect(screen.getByText(/New Customer Billing Restriction/i)).toBeInTheDocument();
+  expect(screen.getByText(/0 previous billing records/i)).toBeInTheDocument();
+  const nextBtn = screen.getByRole('button', { name: /Next: Splits & Payment Tranches/i });
+  expect(nextBtn).toBeDisabled();
+
+  // Close and re-render as Team Lead
+  fireEvent.click(screen.getByTitle('Close'));
+
+  rerender(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="team_lead"
+      reloadData={jest.fn()}
+      directory={[{ id: 1, name: 'LEAD1', branch: 'Vijayawada' }]}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
+    target: { value: '9988776655' },
+  });
+
+  await screen.findByDisplayValue(/0 Previous Bills/i);
+
+  // Team Lead has authorization for 0 bills
+  expect(screen.getByText(/First-time customer onboarding authorized for Team Lead \/ Admin/i)).toBeInTheDocument();
+  const leadNextBtn = screen.getByRole('button', { name: /Next: Splits & Payment Tranches/i });
+  expect(leadNextBtn).not.toBeDisabled();
+
+  getSpy.mockRestore();
+});
+
+
+test('BillingManager Step 2: Provides Back to Step 1 button, Swipe Amount copy button, and Tranche Copy to Swipe', async () => {
+  const mockItem = {
+    id: 99,
+    branch: 'Vijayawada',
+    customer_name: 'TEST CUSTOMER',
+    customer_phone: '9876543210',
+    total_bill_amount: '50000.00',
+    total_paid_amount: '20000.00',
+    pending_amount: '30000.00',
+    total_swipe_amount: '0.00',
+    bill_splits: [
+      { id: 1, amount: 20000, gateway: 'CENTRAL QR', date: '2026-11-23' },
+    ],
+    swipe_splits: [],
+    cc_bank: 'AXIS',
+    card_type: 'RUPAY',
+    cc_variant: 'PULSE',
+    cc_last_4: '4567',
+  };
+
+  render(
+    <BillingManager
+      billingTransactions={[mockItem]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Open Edit / Step 2
+  fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+
+  // Check Copy to Swipe button on payment tranche
+  expect(screen.getByRole('button', { name: /📋 Copy to Swipe/i })).toBeInTheDocument();
+
+  // Click Copy to Swipe: sets Swipe Amount to 20000
+  fireEvent.click(screen.getByRole('button', { name: /📋 Copy to Swipe/i }));
+
+  const swipeInput = screen.getByDisplayValue('20000');
+  expect(swipeInput).toBeInTheDocument();
+
+  // Check Copy button beside swipe amount
+  expect(screen.getAllByRole('button', { name: /Copy/i }).length).toBeGreaterThan(0);
+});
+
+test('Dashboard: Differentiates Card Swipes from Bills Management with separate graphs and metrics', () => {
+  const todayStr = new Date().toISOString().split('T')[0];
+  const sampleSwipes = [
+    {
+      id: 1,
+      title: 'Vijayawada - LAKSHMI - Customer A',
+      branch: 'Vijayawada',
+      client_name: 'LAKSHMI',
+      amount: '35000.00',
+      profit_made: '350.00',
+      date: todayStr,
+    },
+  ];
+
+  const sampleBills = [
+    {
+      id: 10,
+      branch: 'Vijayawada',
+      employee_name: 'NITHIN',
+      customer_name: 'Customer B',
+      total_bill_amount: '60000.00',
+      total_swipe_amount: '60000.00',
+      total_profit: '1200.00',
+      date: todayStr,
+    },
+  ];
+
+  render(
+    <Dashboard
+      transactions={sampleSwipes}
+      billingTransactions={sampleBills}
+      activeBranch="Vijayawada"
+    />
+  );
+
+  // Verify separate graphs are present in All Operations view
+  expect(screen.getByText(/💳 Today's Transaction Progress: Card Swipes/i)).toBeInTheDocument();
+  expect(screen.getByText(/📄 Today's Bills Management Progress: Rolling Ledger/i)).toBeInTheDocument();
+
+  // Verify separate metrics are shown
+  expect(screen.getByText(/1 Swipes Today/i)).toBeInTheDocument();
+  expect(screen.getByText(/1 Bills Today/i)).toBeInTheDocument();
+  expect(screen.getByText(/Swipes: ₹350 • Bills: ₹1,200/i)).toBeInTheDocument();
+});
+
+test("TransactionsTable: defaults staff/employee to logged-in currentUser instead of directory default", () => {
+  const directoryWithNithin = [{ id: 1, name: 'nithin', branch: 'Vijayawada' }];
+
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      currentUser="Administrator"
+      directory={directoryWithNithin}
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+
+  const staffSelect = screen.getByLabelText(/Staff \/ Employee/i);
+  expect(staffSelect.value).toBe('Administrator');
+  expect(screen.getByRole('option', { name: 'Administrator' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'nithin' })).toBeInTheDocument();
+});
+
+test("BillingManager: defaults employee to logged-in currentUser instead of directory default", () => {
+  const directoryWithNithin = [{ id: 1, name: 'nithin', branch: 'Vijayawada' }];
+
+  render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="admin"
+      currentUser="Administrator"
+      directory={directoryWithNithin}
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+
+  const employeeSelect = screen.getByLabelText(/Staff \/ Employee/i);
+  expect(employeeSelect.value).toBe('Administrator');
+  expect(screen.getByRole('option', { name: 'Administrator' })).toBeInTheDocument();
+});
+
+test("Card Swipe Modal: Phone 1st priority & Last 4 digits side-by-side, no permission needed for new customers", async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      found: false,
+      previous_bills_count: 0,
+      previous_swipes_count: 0,
+    },
+  });
+
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="staff"
+      currentUser="Nithin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+
+  // Check Phone number and Last 4 digits are side-by-side priority fields
+  expect(screen.getByText(/1st Priority/i)).toBeInTheDocument();
+  expect(screen.getByText(/Mandatory/i)).toBeInTheDocument();
+  const phoneInput = screen.getByPlaceholderText(/10 digits/i);
+  const last4Input = screen.getByPlaceholderText(/4567/i);
+  expect(phoneInput).toBeInTheDocument();
+  expect(last4Input).toBeInTheDocument();
+
+  // Enter phone to trigger auto-lookup for new customer
+  fireEvent.change(phoneInput, { target: { value: '9876543210' } });
+  fireEvent.change(last4Input, { target: { value: '4567' } });
+
+  // Await new customer badge
+  const newCustomerBadge = await screen.findByText(/New Customer — Instant swipe permitted. No permission or approval required/i);
+  expect(newCustomerBadge).toBeInTheDocument();
+
+  // Verify submit button is NOT disabled for Staff even though customer is new with 0 bills
+  const submitBtn = screen.getByRole('button', { name: /Add to Vijayawada Ledger/i });
+  expect(submitBtn).not.toBeDisabled();
+
+  getSpy.mockRestore();
+});
+
+
+test("Card Swipe Modal: Customer Amount is copiable with copy button and Date is fixed today", () => {
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      currentUser="Administrator"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+
+  // Verify date is fixed to today and disabled
+  const dateInput = screen.getByDisplayValue(new Date().toISOString().split('T')[0]);
+  expect(dateInput).toBeDisabled();
+  expect(screen.getByText(/Fixed: Today/i)).toBeInTheDocument();
+
+  // Enter Principal Amount & Charges to calculate Customer Amount
+  const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
+  const custRateInput = screen.getByPlaceholderText(/e\.g\. 1\.50/i);
+
+  fireEvent.change(principalInput, { target: { value: '99999' } });
+  fireEvent.change(custRateInput, { target: { value: '2.4' } });
+
+  // 99999 - (99999 * 2.4 / 100) = 97599.024 -> 97599.02
+  expect(screen.getByDisplayValue('₹ 97599.02')).toBeInTheDocument();
+
+  // Verify dedicated Copy Amount button exists and triggers copy feedback
+  const copyBtn = screen.getByRole('button', { name: /Copy Amount/i });
+  expect(copyBtn).toBeInTheDocument();
+
+  fireEvent.click(copyBtn);
+  expect(screen.getByText(/Copied!/i)).toBeInTheDocument();
+});
+
+test("Card Swipe Modal: Cancelling resets all form inputs completely so reopening shows a fresh form", () => {
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      currentUser="Administrator"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // 1. Open modal
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+
+  const phoneInput = screen.getByPlaceholderText(/10 digits/i);
+  const last4Input = screen.getByPlaceholderText(/4567/i);
+  const customerNameInput = screen.getByPlaceholderText(/Rajesh Kumar/i);
+  const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
+
+  // 2. Type customer phone, last 4 digits, name, and principal
+  fireEvent.change(phoneInput, { target: { value: '9704414567' } });
+  fireEvent.change(last4Input, { target: { value: '4567' } });
+  fireEvent.change(customerNameInput, { target: { value: 'cHANTI' } });
+  fireEvent.change(principalInput, { target: { value: '50000' } });
+
+  expect(phoneInput.value).toBe('9704414567');
+  expect(last4Input.value).toBe('4567');
+  expect(customerNameInput.value).toBe('cHANTI');
+  expect(principalInput.value).toBe('50000');
+
+  // 3. Click Cancel button
+  fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+
+  // Modal should be closed
+  expect(screen.queryByText(/📄 Add New Vijayawada Ledger Entry/i)).not.toBeInTheDocument();
+
+  // 4. Click Add New again
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+
+  // Modal should be open with completely clean fields
+  expect(screen.getByText(/📄 Add New Vijayawada Ledger Entry/i)).toBeInTheDocument();
+  const reopenedPhone = screen.getByPlaceholderText(/10 digits/i);
+  const reopenedLast4 = screen.getByPlaceholderText(/4567/i);
+  const reopenedCustomerName = screen.getByPlaceholderText(/Rajesh Kumar/i);
+  const reopenedPrincipal = screen.getByPlaceholderText(/e\.g\. 99999/i);
+
+  expect(reopenedPhone.value).toBe('');
+  expect(reopenedLast4.value).toBe('');
+  expect(reopenedCustomerName.value).toBe('');
+  expect(reopenedPrincipal.value).toBe('');
+});
+
+test("Card Swipe Modal: Backspacing or clearing phone number allows deletion and does not resurrect previous number", async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      found: true,
+      previous_bills_count: 2,
+      previous_swipes_count: 1,
+      customer_name: 'cHANTI',
+      customer_phone: '9704414567',
+      cc_last_4: '4567',
+      cc_bank: 'AXIS',
+      card_type: 'RUPAY',
+      cc_variant: 'PULSE',
+    },
+  });
+
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      currentUser="Administrator"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+
+  const phoneInput = screen.getByPlaceholderText(/10 digits/i);
+  const last4Input = screen.getByPlaceholderText(/4567/i);
+
+  // 1. Enter 10 digit number -> triggers auto-lookup
+  fireEvent.change(phoneInput, { target: { value: '9704414567' } });
+
+  await screen.findByText(/Existing Customer \(cHANTI\)/i);
+  expect(last4Input.value).toBe('4567');
+  expect(screen.getByDisplayValue('cHANTI')).toBeInTheDocument();
+
+  // 2. Backspace/edit the phone number
+  fireEvent.change(phoneInput, { target: { value: '970441456' } });
+  expect(phoneInput.value).toBe('970441456');
+
+  // 3. Clear phone number completely
+  fireEvent.change(phoneInput, { target: { value: '' } });
+  expect(phoneInput.value).toBe('');
+
+  // 4. Verify auto-filled last 4 and customer name are cleared and phone is NOT restored
+  expect(last4Input.value).toBe('');
+  expect(phoneInput.value).toBe('');
+
+  getSpy.mockRestore();
+});
+
+
+test("BillingManager Modal: Backspacing or clearing phone number allows deletion without resurrecting previous number", async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      found: true,
+      previous_bills_count: 3,
+      previous_swipes_count: 0,
+      customer_name: 'cHANTI',
+      customer_phone: '9704414567',
+      cc_last_4: '4567',
+      cc_bank: 'AXIS',
+      card_type: 'RUPAY',
+      cc_variant: 'PULSE',
+    },
+  });
+
+  render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="admin"
+      currentUser="Administrator"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+
+  const phoneInput = screen.getByPlaceholderText(/e\.g\. 9704414567/i);
+  const last4Input = screen.getByPlaceholderText(/^e\.g\. 4567$/i);
+
+  // 1. Enter phone -> auto-lookup triggers
+  fireEvent.change(phoneInput, { target: { value: '9704414567' } });
+
+  await screen.findByDisplayValue(/3 Previous Bills/i);
+  expect(last4Input.value).toBe('4567');
+  expect(screen.getByDisplayValue('cHANTI')).toBeInTheDocument();
+
+  // 2. Backspace/clear phone
+  fireEvent.change(phoneInput, { target: { value: '' } });
+  expect(phoneInput.value).toBe('');
+  expect(last4Input.value).toBe('');
+
+  getSpy.mockRestore();
+});
+
+test('allows Admin to click + Add Team Lead, open dedicated Team Lead modal, and edit password with dedicated modal', async () => {
+  const ClientsManager = require('./components/ClientsManager').default;
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({ data: { success: true } });
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: { success: true } });
+
+  const sampleDirectory = [
+    { id: 10, name: 'Suresh Lead', username: 'sureshlead', branch: 'Vijayawada', category: 'Team Lead', password: 'oldpass123', is_active: true },
+    { id: 11, name: 'Ramesh Staff', username: 'ramesh', branch: 'Vijayawada', category: 'Staff', password: 'staffpass', is_active: true },
+  ];
+
+  render(
+    <ClientsManager
+      directory={sampleDirectory}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // 1. Verify "+ Add Team Lead" button is rendered for admin
+  const addLeadBtn = screen.getByRole('button', { name: /\+ Add Team Lead/i });
+  expect(addLeadBtn).toBeInTheDocument();
+
+  // Click "+ Add Team Lead"
+  fireEvent.click(addLeadBtn);
+  expect(screen.getByText(/Add New Team Lead \(Vijayawada\)/i)).toBeInTheDocument();
+
+  // Role dropdown has Team Lead selected
+  const roleSelect = screen.getByLabelText(/Role \/ Designation \*/i);
+  expect(roleSelect.value).toBe('Team Lead');
+
+  // Close add modal
+  fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+
+  // 2. Verify "Edit Password" buttons exist on each card
+  const editPasswordBtns = screen.getAllByRole('button', { name: /Edit Password/i });
+  expect(editPasswordBtns.length).toBeGreaterThan(0);
+
+  // Click "Edit Password" on Suresh Lead's card
+  fireEvent.click(editPasswordBtns[0]);
+
+  // Dedicated Password Modal opens
+  expect(screen.getByText(/Edit Password: Suresh Lead/i)).toBeInTheDocument();
+  const newPassInput = screen.getByPlaceholderText(/Enter new password/i);
+  expect(newPassInput).toBeInTheDocument();
+
+  // Change password and submit
+  fireEvent.change(newPassInput, { target: { value: 'brandnewpass2026' } });
+  const updateBtn = screen.getByRole('button', { name: /Update Password/i });
+  fireEvent.click(updateBtn);
+
+  expect(patchSpy).toHaveBeenCalledWith(
+    'http://127.0.0.1:8000/api/directory/10/',
+    expect.objectContaining({ password: 'brandnewpass2026' })
+  );
+
+  // 3. Verify Admin Master Password edit button
+  const editAdminBtn = screen.getByRole('button', { name: /Edit Admin Password/i });
+  expect(editAdminBtn).toBeInTheDocument();
+  fireEvent.click(editAdminBtn);
+
+  expect(screen.getByText(/Edit Administrator Password/i)).toBeInTheDocument();
+  const adminPassInput = screen.getByPlaceholderText(/Enter new admin password/i);
+  fireEvent.change(adminPassInput, { target: { value: 'admin2026!' } });
+  fireEvent.click(screen.getByRole('button', { name: /Update Admin Password/i }));
+
+  expect(postSpy).toHaveBeenCalledWith(
+    'http://127.0.0.1:8000/api/admin-password/',
+    expect.objectContaining({ password: 'admin2026!' })
+  );
+
+  postSpy.mockRestore();
+  patchSpy.mockRestore();
+});
+
+test('BillingManager: provides calendar date picker and year dropdown to filter specific day records', () => {
+  const sampleBills = [
+    {
+      id: 1,
+      customer_name: 'July Customer',
+      customer_phone: '9999911111',
+      total_bill_amount: '100000.00',
+      total_paid_amount: '50000.00',
+      pending_amount: '50000.00',
+      total_swipe_amount: '50000.00',
+      total_profit: '500.00',
+      bill_status: 'PENDING',
+      date: '2025-07-15',
+      employee_name: 'NITHIN',
+      branch: 'Vijayawada',
+    },
+    {
+      id: 2,
+      customer_name: 'November Customer',
+      customer_phone: '9999922222',
+      total_bill_amount: '200000.00',
+      total_paid_amount: '200000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '200000.00',
+      total_profit: '1200.00',
+      bill_status: 'COMPLETED',
+      date: '2026-11-22',
+      employee_name: 'NITHIN',
+      branch: 'Vijayawada',
+    },
+    {
+      id: 3,
+      customer_name: 'Another November Day',
+      customer_phone: '9999933333',
+      total_bill_amount: '50000.00',
+      total_paid_amount: '50000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '50000.00',
+      total_profit: '300.00',
+      bill_status: 'COMPLETED',
+      date: '2026-11-25',
+      employee_name: 'NITHIN',
+      branch: 'Vijayawada',
+    },
+  ];
+
+  render(
+    <BillingManager
+      billingTransactions={sampleBills}
+      activeBranch="Vijayawada"
+      role="admin"
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Both records visible initially (All months, all years)
+  expect(screen.getByText('July Customer')).toBeInTheDocument();
+  expect(screen.getByText('November Customer')).toBeInTheDocument();
+  expect(screen.getByText('Another November Day')).toBeInTheDocument();
+
+  // Find Calendar Date Picker
+  const dateInput = screen.getByLabelText(/Filter by Date/i);
+  expect(dateInput).toBeInTheDocument();
+
+  // Select specific date in calendar: 2026-11-22
+  fireEvent.change(dateInput, { target: { value: '2026-11-22' } });
+
+  // Only records for that specific calendar day are displayed
+  expect(screen.getByText('November Customer')).toBeInTheDocument();
+  expect(screen.queryByText('July Customer')).not.toBeInTheDocument();
+  expect(screen.queryByText('Another November Day')).not.toBeInTheDocument();
+
+  // Clear Date button appears and clears back to all
+  const clearBtn = screen.getByRole('button', { name: /Clear Date/i });
+  expect(clearBtn).toBeInTheDocument();
+  fireEvent.click(clearBtn);
+
+  expect(screen.getByText('July Customer')).toBeInTheDocument();
+  expect(screen.getByText('November Customer')).toBeInTheDocument();
+
+  // Test Year selector
+  const yearSelect = screen.getByLabelText(/Filter by Year/i);
+  expect(yearSelect).toBeInTheDocument();
+  fireEvent.change(yearSelect, { target: { value: '2025' } });
+
+  // Only 2025 records should be displayed
+  expect(screen.getByText('July Customer')).toBeInTheDocument();
+  expect(screen.queryByText('November Customer')).not.toBeInTheDocument();
+});
+
+test('TransactionsTable: provides calendar date picker and year dropdown to filter specific day records', () => {
+  const sampleTransactions = [
+    {
+      id: 1,
+      customer_name: 'July Swiper',
+      amount: '50000.00',
+      rate: '2.0',
+      original_charges: '1.0',
+      profit_made: '500.00',
+      date: '2025-07-10',
+      client_name: 'NITHIN',
+      branch: 'Vijayawada',
+    },
+    {
+      id: 2,
+      customer_name: 'November Swiper 22',
+      amount: '100000.00',
+      rate: '2.0',
+      original_charges: '1.0',
+      profit_made: '1000.00',
+      date: '2026-11-22',
+      client_name: 'NITHIN',
+      branch: 'Vijayawada',
+    },
+    {
+      id: 3,
+      customer_name: 'November Swiper 25',
+      amount: '30000.00',
+      rate: '2.0',
+      original_charges: '1.0',
+      profit_made: '300.00',
+      date: '2026-11-25',
+      client_name: 'NITHIN',
+      branch: 'Vijayawada',
+    },
+  ];
+
+  render(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="admin"
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('July Swiper')).toBeInTheDocument();
+  expect(screen.getByText('November Swiper 22')).toBeInTheDocument();
+  expect(screen.getByText('November Swiper 25')).toBeInTheDocument();
+
+  // Find Calendar Date Picker
+  const dateInput = screen.getByLabelText(/Filter by Date/i);
+  expect(dateInput).toBeInTheDocument();
+
+  // Filter to specific day: 2026-11-22
+  fireEvent.change(dateInput, { target: { value: '2026-11-22' } });
+
+  expect(screen.getByText('November Swiper 22')).toBeInTheDocument();
+  expect(screen.queryByText('July Swiper')).not.toBeInTheDocument();
+  expect(screen.queryByText('November Swiper 25')).not.toBeInTheDocument();
+
+  // Clear date
+  const clearBtn = screen.getByRole('button', { name: /Clear Date/i });
+  expect(clearBtn).toBeInTheDocument();
+  fireEvent.click(clearBtn);
+
+  expect(screen.getByText('July Swiper')).toBeInTheDocument();
+  expect(screen.getByText('November Swiper 22')).toBeInTheDocument();
+
+  // Filter by Year 2025
+  const yearSelect = screen.getByLabelText(/Filter by Year/i);
+  fireEvent.change(yearSelect, { target: { value: '2025' } });
+
+  expect(screen.getByText('July Swiper')).toBeInTheDocument();
+  expect(screen.queryByText('November Swiper 22')).not.toBeInTheDocument();
+});
+
+test('BillingManager displays Upload CSV button only for Admin and handles file upload', async () => {
+  const reloadDataMock = jest.fn();
+  window.alert = jest.fn();
+
+  // 1. Staff does not see Upload CSV button
+  const { rerender } = render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      reloadData={reloadDataMock}
+    />
+  );
+  expect(screen.queryByRole('button', { name: /Upload CSV/i })).not.toBeInTheDocument();
+
+  // 2. Team Lead does not see Upload CSV button
+  rerender(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="team_lead"
+      reloadData={reloadDataMock}
+    />
+  );
+  expect(screen.queryByRole('button', { name: /Upload CSV/i })).not.toBeInTheDocument();
+
+  // 3. Admin sees Upload CSV button
+  rerender(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={reloadDataMock}
+    />
+  );
+  const uploadBtn = screen.getByRole('button', { name: /Upload CSV/i });
+  expect(uploadBtn).toBeInTheDocument();
+
+  // Mock axios.post for upload
+  jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: { success: true, created_count: 2, message: 'Successfully imported 2 billing records.' },
+  });
+
+  const fileInput = screen.getByTestId('billing-csv-upload-input');
+  const file = new File(['Date,Customer Name\n2026-11-22,Chanti'], 'bills.csv', { type: 'text/csv' });
+  fireEvent.change(fileInput, { target: { files: [file] } });
+
+  await waitFor(() => {
+    expect(axios.post).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/api/billing/upload-csv/',
+      expect.any(FormData),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-User-Role': 'admin',
+          'X-User-Branch': 'Vijayawada',
+        }),
+      })
+    );
+    expect(reloadDataMock).toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('Successfully imported 2 billing records'));
+  });
+});
+
+test('TransactionsTable displays Upload CSV button only for Admin and handles file upload', async () => {
+  const reloadDataMock = jest.fn();
+  window.alert = jest.fn();
+
+  // 1. Staff does not see Upload CSV button
+  const { rerender } = render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="staff"
+      reloadData={reloadDataMock}
+    />
+  );
+  expect(screen.queryByRole('button', { name: /Upload CSV/i })).not.toBeInTheDocument();
+
+  // 2. Admin sees Upload CSV button
+  rerender(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={reloadDataMock}
+    />
+  );
+  const uploadBtn = screen.getByRole('button', { name: /Upload CSV/i });
+  expect(uploadBtn).toBeInTheDocument();
+
+  // Mock axios.post for upload
+  jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: { success: true, created_count: 1, message: 'Successfully imported 1 transaction entries.' },
+  });
+
+  const fileInput = screen.getByTestId('transactions-csv-upload-input');
+  const file = new File(['Date,Customer Name\n2026-11-22,Vamsi'], 'transactions.csv', { type: 'text/csv' });
+  fireEvent.change(fileInput, { target: { files: [file] } });
+
+  await waitFor(() => {
+    expect(axios.post).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/api/transactions/upload-csv/',
+      expect.any(FormData),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-User-Role': 'admin',
+          'X-User-Branch': 'Vijayawada',
+        }),
+      })
+    );
+    expect(reloadDataMock).toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('Successfully imported 1 transaction entries'));
+  });
+});
+
+test('Reports supports date-range filtering and displays date-wise profit breakdown', () => {
+  const sampleTransactions = [
+    { id: 1, date: '2026-01-01', amount: '10000.00', profit_made: '150.00' },
+    { id: 2, date: '2026-01-15', amount: '20000.00', profit_made: '300.00' },
+    { id: 3, date: '2026-02-10', amount: '50000.00', profit_made: '500.00' },
+  ];
+  const sampleBills = [
+    { id: 10, date: '2026-01-15', total_bill_amount: '40000.00', total_swipe_amount: '40000.00', total_profit: '200.00' },
+    { id: 11, date: '2026-02-05', total_bill_amount: '30000.00', total_swipe_amount: '0.00', total_profit: '250.00' },
+    { id: 12, date: '2026-03-01', total_bill_amount: '80000.00', total_swipe_amount: '80000.00', total_profit: '900.00' },
+  ];
+
+  render(
+    <Reports
+      transactions={sampleTransactions}
+      billingTransactions={sampleBills}
+      activeBranch="Vijayawada"
+      role="admin"
+    />
+  );
+
+  // Initially shows All Dates totals: Swipes 950 + Bills 1350 = 2300.00 profit, 6 Entries
+  expect(screen.getByText('6 Entries')).toBeInTheDocument();
+  expect(screen.getAllByText('₹2,300.00').length).toBeGreaterThan(0);
+  expect(screen.getByText(/Date-Wise Profit & Volume Breakdown/i)).toBeInTheDocument();
+
+  // Filter from 2026-01-01 to 2026-02-05
+  const fromInput = screen.getByLabelText(/From Date/i);
+  const toInput = screen.getByLabelText(/To Date/i);
+  fireEvent.change(fromInput, { target: { value: '2026-01-01' } });
+  fireEvent.change(toInput, { target: { value: '2026-02-05' } });
+
+  // Should include Jan 01 (150), Jan 15 (300+200=500), Feb 05 (250) -> 4 Entries, 900.00 profit, 100000 volume
+  expect(screen.getByText('4 Entries')).toBeInTheDocument();
+  expect(screen.getAllByText('₹900.00').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('₹1,00,000.00').length).toBeGreaterThan(0);
+  expect(screen.getByText(/3 days/i)).toBeInTheDocument();
+
+  // Invalid range: from > to shows warning
+  fireEvent.change(fromInput, { target: { value: '2026-02-15' } });
+  expect(screen.getByText(/From Date cannot be later than To Date/i)).toBeInTheDocument();
+  expect(screen.getByText('0 Entries')).toBeInTheDocument();
+
+  // Clear Range restores all records
+  fireEvent.click(screen.getByRole('button', { name: /Clear Range/i }));
+  expect(screen.getByText('6 Entries')).toBeInTheDocument();
+});
+
+test('Staff login lands directly on Card Swipe and hides Dashboard and Reports & P&L', async () => {
+  jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: {
+      authenticated: true,
+      role: 'staff',
+      username: 'nithin',
+      name: 'Nithin',
+      branch: 'Vijayawada',
+      category: 'Staff',
+    },
+  });
+
+  render(<App />);
+
+  // Click Branch Staff quick-fill and submit login
+  fireEvent.click(screen.getByRole('button', { name: /Branch Staff/i }));
+  fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
+
+  await waitFor(() => {
+    expect(screen.getByText('Card Swipe')).toBeInTheDocument();
+    expect(screen.getByText('Bills Management')).toBeInTheDocument();
+    expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
+    expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Today's Transaction Progress/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Vijayawada Branch • Card Swipe & Billing/i)).toBeInTheDocument();
+  });
+});
+
+test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bills Management, and Charges', async () => {
+  jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: {
+      authenticated: true,
+      role: 'team_lead',
+      username: 'teamlead',
+      name: 'Team Lead',
+      branch: 'Vijayawada',
+      category: 'Team Lead',
+    },
+  });
+
+  render(<App />);
+
+  fireEvent.click(screen.getAllByRole('button', { name: /Team Lead/i })[0]);
+  fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
+
+  await waitFor(() => {
+    expect(screen.getByText('Card Swipe')).toBeInTheDocument();
+    expect(screen.getByText('Bills Management')).toBeInTheDocument();
+    expect(screen.getByText('Charges')).toBeInTheDocument();
+    expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
+    expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
+    expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
+    expect(screen.getByText(/Vijayawada Branch • Card Swipe, Billing & Charges/i)).toBeInTheDocument();
+  });
+});
+
+test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin and hides Our Charges & Profit from Staff', () => {
+  const sampleCharges = [
+    {
+      id: 1,
+      name: 'N1 PAY',
+      charge_type: 'flat',
+      charge_value: '20.00',
+      sub_gateways: [
+        { name: 'N TRAVEL', charge_percent: 1.56 },
+        { name: 'E PAY BUSINESS', charge_percent: 2.40 },
+      ],
+    },
+  ];
+  const sampleTransactions = [
+    {
+      id: 1,
+      date: new Date().toISOString().split('T')[0],
+      client_name: 'Nithin',
+      customer_name: 'Rajesh',
+      source_id: '9744.00',
+      payment_mode: 'N1 PAY',
+      sub_gateway: 'N TRAVEL',
+      amount: '10000.00',
+      rate: '2.56',
+      original_charges: '1.56',
+      platform_charge: '20.00',
+      profit_made: '80.00',
+      payout_dest: 'IMPS',
+    },
+  ];
+
+  // 1. Admin view: sees Our Chrg (%), Profit (₹), and sub-gateway auto-fill in modal
+  const { rerender } = render(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="admin"
+      platformCharges={sampleCharges}
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('Our Chrg (%)')).toBeInTheDocument();
+  expect(screen.getByText('Profit (₹)')).toBeInTheDocument();
+  expect(screen.getByText('Payment Method')).toBeInTheDocument();
+  expect(screen.getByText('N TRAVEL')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  // Sub-gateway N TRAVEL auto-fills Our / Original Charges (%) to 1.56
+  expect(screen.getByPlaceholderText(/e\.g\. 0\.80/i).value).toBe('1.56');
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '10000' } });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '2.56' } });
+  expect(screen.getByDisplayValue('₹ 80.00')).toBeInTheDocument();
+
+  // Switch sub-gateway to E PAY BUSINESS (2.40%) -> Our Charge updates to 2.4
+  fireEvent.change(screen.getByLabelText(/Sub-Gateway/i), { target: { value: 'E PAY BUSINESS' } });
+  expect(screen.getByPlaceholderText(/e\.g\. 0\.80/i).value).toBe('2.4');
+  fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+
+  // 2. Staff view: Our Chrg (%), Profit (₹), and modal profit/our-charges fields are hidden
+  rerender(
+    <TransactionsTable
+      transactions={sampleTransactions}
+      currentSheet="Vijayawada"
+      role="staff"
+      platformCharges={sampleCharges}
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.queryByText('Our Chrg (%)')).not.toBeInTheDocument();
+  expect(screen.queryByText('Profit (₹)')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Net Profit:/i)).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  expect(screen.getByLabelText(/^Gateway/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Sub-Gateway/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Payment Method/i)).toBeInTheDocument();
+  expect(screen.queryByPlaceholderText(/e\.g\. 0\.80/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Profit Made/i)).not.toBeInTheDocument();
+});
+
+test('BillingManager hides PG Charges and Profit from Staff while showing Gateway and Sub-Gateway controls', () => {
+  const sampleCharges = [
+    {
+      id: 1,
+      name: 'N1 PAY',
+      charge_type: 'flat',
+      charge_value: '20.00',
+      sub_gateways: [{ name: 'N TRAVEL', charge_percent: 1.56 }],
+    },
+  ];
+  const sampleBilling = [
+    {
+      id: 10,
+      branch: 'Vijayawada',
+      date: new Date().toISOString().split('T')[0],
+      employee_name: 'Nithin',
+      customer_name: 'Chanti',
+      total_bill_amount: '50000.00',
+      total_paid_amount: '50000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '10000.00',
+      total_pg_charges: '176.00',
+      total_profit: '80.00',
+      bill_splits: [],
+      swipe_splits: [
+        { id: 1, amount: 10000, gateway: 'N1 PAY', sub_gateway: 'N TRAVEL', payment_method: 'IMPS', cust_rate: 2.56 },
+      ],
+    },
+  ];
+
+  render(
+    <BillingManager
+      billingTransactions={sampleBilling}
+      activeBranch="Vijayawada"
+      role="staff"
+      platformCharges={sampleCharges}
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.queryByText('Net Profit Made')).not.toBeInTheDocument();
+  expect(screen.queryByText('PG Charges')).not.toBeInTheDocument();
+  expect(screen.queryByText('Profit (₹)')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+  expect(screen.getByLabelText(/Swipe Gateway/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Swipe Sub-Gateway/i)).toBeInTheDocument();
+  expect(screen.queryByText('Our %')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Our \/ PG/i)).not.toBeInTheDocument();
+});
+
+test('BillingManager 0-previous-bills approval flow: Staff sends approval request, Team Lead approves, Staff continues', async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+    if (url.includes('/api/customer-lookup/')) {
+      return Promise.resolve({
+        data: {
+          found: false,
+          previous_bills_count: 0,
+          previous_swipes_count: 0,
+          approval_request: null,
+        },
+      });
+    }
+    if (url.includes('/api/billing-approvals/501/')) {
+      return Promise.resolve({
+        data: {
+          id: 501,
+          status: 'APPROVED',
+          reviewed_by: 'teamlead',
+          reviewed_role: 'team_lead',
+        },
+      });
+    }
+    if (url.includes('/api/billing-approvals/')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 501,
+            branch: 'Vijayawada',
+            requested_by: 'nithin',
+            customer_name: 'NEW CLIENT',
+            customer_phone: '9346097371',
+            cc_last_4: '4567',
+            cc_bank: 'HDFC',
+            total_bill_amount: '25000.00',
+            status: 'PENDING',
+          },
+        ],
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+
+  const postSpy = jest.spyOn(axios, 'post').mockImplementation((url) => {
+    if (url.includes('/api/billing-approvals/501/approve/')) {
+      return Promise.resolve({
+        data: {
+          id: 501,
+          status: 'APPROVED',
+          reviewed_by: 'teamlead',
+          reviewed_role: 'team_lead',
+        },
+      });
+    }
+    if (url.includes('/api/billing-approvals/')) {
+      return Promise.resolve({
+        data: {
+          id: 501,
+          status: 'PENDING',
+          requested_by: 'nithin',
+          customer_phone: '9346097371',
+        },
+      });
+    }
+    return Promise.resolve({ data: {} });
+  });
+
+  // 1. Staff opens New Billing Case for 0-bill customer and sends approval request
+  const { rerender } = render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="nithin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
+    target: { value: '9346097371' },
+  });
+
+  await screen.findByDisplayValue(/0 Previous Bills/i);
+  const sendReqBtn = screen.getByRole('button', {
+    name: /Send Approval Request to Team Lead \/ Admin/i,
+  });
+  expect(sendReqBtn).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Next: Splits & Payment Tranches/i })).toBeDisabled();
+
+  fireEvent.click(sendReqBtn);
+
+  await screen.findByText(/Approval Request Sent — Waiting for Team Lead or Admin/i);
+
+  // Check Status picks up Team Lead's approval and unlocks Next button
+  fireEvent.click(screen.getByRole('button', { name: /Check Status/i }));
+  await screen.findByText(/Approved for New Customer Billing/i);
+  expect(screen.getByRole('button', { name: /Next: Splits & Payment Tranches/i })).not.toBeDisabled();
+
+  // 2. Team Lead sees pending approval banner and can click Approve
+  rerender(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="team_lead"
+      currentUser="teamlead"
+      reloadData={jest.fn()}
+    />
+  );
+
+  await screen.findByText(/Pending New-Customer Approval Requests \(1\)/i);
+  fireEvent.click(screen.getByRole('button', { name: /✓ Approve/i }));
+
+  await waitFor(() => {
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/billing-approvals/501/approve/'),
+      expect.objectContaining({ reviewed_by: 'teamlead' }),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-User-Role': 'team_lead',
+          'X-User-Branch': 'Vijayawada',
+        }),
+      })
+    );
+  });
+
+  // 3. Staff sees approved request bar and clicks Continue & Edit Case -> opens modal with saved details pre-filled
+  window.localStorage.clear();
+  getSpy.mockImplementation((url) => {
+    if (url.includes('/api/billing-approvals/')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 501,
+            branch: 'Vijayawada',
+            requested_by: 'nithin',
+            customer_name: 'NEW CLIENT',
+            customer_phone: '9346097371',
+            cc_last_4: '4567',
+            cc_bank: 'HDFC',
+            card_type: 'VISA',
+            cc_variant: 'REGALIA',
+            total_bill_amount: '25000.00',
+            remarks: 'CALL BACK',
+            status: 'APPROVED',
+            reviewed_by: 'teamlead',
+          },
+        ],
+      });
+    }
+    return Promise.resolve({ data: {} });
+  });
+
+  rerender(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="nithin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  await screen.findByText(/My New-Customer Approval Requests \(1\)/i);
+  fireEvent.click(screen.getByRole('button', { name: /Continue & Edit Case/i }));
+
+  expect(screen.getByDisplayValue('9346097371')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('4567')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('NEW CLIENT')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('HDFC')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('25000.00')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Next: Splits & Payment Tranches/i })).not.toBeDisabled();
+
+  getSpy.mockRestore();
+  postSpy.mockRestore();
+});
+
+test('EmployeeDetails lets Admin search an employee and inspect lifetime career work and transactions', async () => {
+  const sampleDir = [
+    { id: 1, name: 'Nithin Kumar', username: 'nithin', branch: 'Vijayawada', category: 'Staff', is_active: true },
+    { id: 2, name: 'Kishore', username: 'kishore', branch: 'Guntur', category: 'Staff', is_active: true },
+  ];
+  const sampleSwipes = [
+    {
+      id: 11,
+      date: '2026-01-10',
+      branch: 'Vijayawada',
+      client_name: 'nithin',
+      customer_name: 'Ravi',
+      payment_mode: 'N1 PAY',
+      sub_gateway: 'N TRAVEL',
+      amount: '10000.00',
+      rate: '2.56',
+      original_charges: '1.56',
+      profit_made: '80.00',
+      is_verified: true,
+    },
+    {
+      id: 12,
+      date: '2026-02-01',
+      branch: 'Guntur',
+      client_name: 'Kishore',
+      customer_name: 'Suresh',
+      payment_mode: 'BANKPAY',
+      amount: '20000.00',
+      profit_made: '200.00',
+      is_verified: true,
+    },
+  ];
+  const sampleBills = [
+    {
+      id: 21,
+      date: '2026-02-05',
+      branch: 'Vijayawada',
+      employee_name: 'Nithin Kumar',
+      customer_name: 'Chanti',
+      total_bill_amount: '40000.00',
+      total_swipe_amount: '40000.00',
+      total_profit: '320.00',
+      bill_status: 'COMPLETED',
+      swipe_splits: [{ gateway: 'BANKPAY', sub_gateway: 'QR', cust_rate: 1.65, orig_rate: 0.85 }],
+    },
+  ];
+
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+    if (url.includes('/api/directory/')) return Promise.resolve({ data: sampleDir });
+    if (url.includes('/api/transactions/')) return Promise.resolve({ data: sampleSwipes });
+    if (url.includes('/api/billing/')) return Promise.resolve({ data: sampleBills });
+    return Promise.resolve({ data: [] });
+  });
+
+  const { rerender } = render(
+    <EmployeeDetails
+      directory={sampleDir}
+      transactions={sampleSwipes}
+      billingTransactions={sampleBills}
+      activeBranch="Vijayawada"
+      role="admin"
+    />
+  );
+
+  // Search for Nithin
+  fireEvent.change(screen.getByLabelText(/Search Employee/i), { target: { value: 'Nithin' } });
+
+  await waitFor(() => {
+    expect(screen.getByText('2 Entries')).toBeInTheDocument();
+  });
+  expect(screen.getByText(/1 Card Swipes • 1 Bills/i)).toBeInTheDocument();
+  expect(screen.getByText('₹50,000.00')).toBeInTheDocument();
+  expect(screen.getByText('₹400.00')).toBeInTheDocument();
+  expect(screen.getByText('Ravi')).toBeInTheDocument();
+  expect(screen.getByText('Chanti')).toBeInTheDocument();
+  expect(screen.queryByText('Suresh')).not.toBeInTheDocument();
+
+  // Restricted for non-admin
+  rerender(<EmployeeDetails role="staff" />);
+  expect(screen.getByText(/strictly restricted to Administrators/i)).toBeInTheDocument();
+
+  getSpy.mockRestore();
+});
+
+
+

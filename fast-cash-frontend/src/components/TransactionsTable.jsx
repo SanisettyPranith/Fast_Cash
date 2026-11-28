@@ -1,0 +1,1532 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import axios from 'axios';
+import { API_BASE_URL } from '../api';
+
+const MONTHS = [
+  { id: 'ALL', short: 'All', label: 'All Months' },
+  { id: '01', short: 'Jan', label: 'January' },
+  { id: '02', short: 'Feb', label: 'February' },
+  { id: '03', short: 'Mar', label: 'March' },
+  { id: '04', short: 'Apr', label: 'April' },
+  { id: '05', short: 'May', label: 'May' },
+  { id: '06', short: 'Jun', label: 'June' },
+  { id: '07', short: 'Jul', label: 'July' },
+  { id: '08', short: 'Aug', label: 'August' },
+  { id: '09', short: 'Sep', label: 'September' },
+  { id: '10', short: 'Oct', label: 'October' },
+  { id: '11', short: 'Nov', label: 'November' },
+  { id: '12', short: 'Dec', label: 'December' },
+];
+
+export default function TransactionsTable({ 
+  transactions, 
+  currentSheet = 'Vijayawada', 
+  role, 
+  currentUser = '',
+  reloadData, 
+  directory = [],
+  platformCharges = [] 
+}) {
+  const isAdmin = role === 'admin';
+  const [showModal, setShowModal] = useState(false);
+  const fileInputRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+
+  // Month & Year Filter State
+  const [selectedMonth, setSelectedMonth] = useState('ALL');
+  const [selectedYear, setSelectedYear] = useState('ALL');
+  const [selectedDate, setSelectedDate] = useState('');
+  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const [entryDate, setEntryDate] = useState(todayStr);
+
+  // Dynamic staff members based strictly on staff created in Staff Manager for this branch + current logged-in user
+  const branchStaffOptions = useMemo(() => {
+    const custom = (directory || [])
+      .map((d) => (typeof d === 'string' ? d : d.name || d.username || ''))
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const activeUser = (currentUser || '').trim();
+    if (activeUser && !custom.some((s) => s.toLowerCase() === activeUser.toLowerCase())) {
+      custom.unshift(activeUser);
+    }
+    return Array.from(new Set(custom));
+  }, [directory, currentUser]);
+
+  // Dynamic platform/website options from configured Charges
+  const platformOptions = useMemo(() => {
+    if (platformCharges && platformCharges.length > 0) {
+      return platformCharges.map((p) => p.name);
+    }
+    return ['IMPS', 'NEFT', 'RTGS', 'UPI GATEWAY', 'N1 PAY', 'CENTRAL QR', 'BANK PAY', 'EASEBUZZ', 'RAZORPAY'];
+  }, [platformCharges]);
+
+  // Available years from recorded transactions
+  const availableYears = useMemo(() => {
+    const years = new Set();
+    const currentYear = new Date().getFullYear().toString();
+    years.add(currentYear);
+    (transactions || []).forEach((tx) => {
+      if (tx.date) {
+        const y = String(tx.date).split('-')[0];
+        if (y && y.length === 4) years.add(y);
+      }
+    });
+    return Array.from(years).sort().reverse();
+  }, [transactions]);
+
+  // Counts of transactions in each month
+  const monthCounts = useMemo(() => {
+    const counts = {};
+    (transactions || []).forEach((tx) => {
+      if (tx.date) {
+        const parts = String(tx.date).split('-');
+        const y = parts[0];
+        const m = parts[1];
+        if (selectedYear === 'ALL' || y === selectedYear) {
+          if (m) {
+            counts[m] = (counts[m] || 0) + 1;
+          }
+        }
+      }
+    });
+    return counts;
+  }, [transactions, selectedYear]);
+
+  // Filtered transactions based on role (Staff & Team Lead: Today only; Admin: calendar date or selected month and year)
+  const filteredTransactions = useMemo(() => {
+    if (role === 'staff' || role === 'team_lead') {
+      return (transactions || []).filter((tx) => tx.date === todayStr);
+    }
+    return (transactions || []).filter((tx) => {
+      // Calendar date filter takes precedence if selected
+      if (selectedDate) {
+        return tx.date === selectedDate;
+      }
+      if (!tx.date) return selectedMonth === 'ALL' && selectedYear === 'ALL';
+      const parts = String(tx.date).split('-');
+      const y = parts[0];
+      const m = parts[1];
+      if (selectedYear !== 'ALL' && y !== selectedYear) return false;
+      if (selectedMonth !== 'ALL' && m !== selectedMonth) return false;
+      return true;
+    });
+  }, [transactions, selectedDate, selectedMonth, selectedYear, role, todayStr]);
+
+  // Stats for the currently selected month / view
+  const monthStats = useMemo(() => {
+    const count = filteredTransactions.length;
+    const volume = filteredTransactions.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+    const profit = filteredTransactions.reduce((acc, tx) => acc + (Number(tx.profit_made) || 0), 0);
+    return { count, volume, profit };
+  }, [filteredTransactions]);
+
+  // Form state fields
+  const [clientName, setClientName] = useState(() => (currentUser || '').trim() || branchStaffOptions[0] || '');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [paymentMode, setPaymentMode] = useState(platformOptions[0] || 'N1 PAY');
+  const [subGateway, setSubGateway] = useState('');
+  const [principalAmount, setPrincipalAmount] = useState('');
+  const [customerChargesRate, setCustomerChargesRate] = useState('');
+  const [originalChargesRate, setOriginalChargesRate] = useState('');
+  const [bankIssuer, setBankIssuer] = useState('HDFC');
+  const [network, setNetwork] = useState('RUPAY');
+  const [cardVariant, setCardVariant] = useState('');
+  const [last4Digits, setLast4Digits] = useState('');
+  const [payoutDest, setPayoutDest] = useState('');
+  const [isVerified, setIsVerified] = useState(false);
+  const [lookupFeedback, setLookupFeedback] = useState(null);
+  const [copiedAmount, setCopiedAmount] = useState(false);
+
+  // Copy customer amount to clipboard
+  const handleCopyCustomerAmount = async (e) => {
+    if (e) e.preventDefault();
+    const val = String(customerAmount || '0.00');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+      } else {
+        const textArea = document.createElement('textarea');
+        textArea.value = val;
+        document.body.appendChild(textArea);
+        textArea.select();
+        if (typeof document.execCommand === 'function') {
+          document.execCommand('copy');
+        }
+        document.body.removeChild(textArea);
+      }
+      setCopiedAmount(true);
+      setTimeout(() => setCopiedAmount(false), 2500);
+    } catch (err) {
+      console.warn('Clipboard copy error:', err);
+    }
+  };
+
+  // Track whether phone or last4 were auto-filled by lookup so backspacing can clear cleanly
+  const autoFilledRef = useRef({ phone: false, last4: false, details: false });
+
+  // Handle phone input changes with auto-clear of auto-filled data when backspacing
+  const handlePhoneChange = (val) => {
+    setCustomerPhone(val);
+    autoFilledRef.current.phone = false; // User is manually typing/editing phone
+
+    const clean = String(val || '').replace(/\D/g, '');
+    if (clean.length < 10) {
+      setLookupFeedback(null);
+      // If last4 or customer details were auto-filled by the previous phone number, clear them!
+      if (autoFilledRef.current.last4) {
+        setLast4Digits('');
+        autoFilledRef.current.last4 = false;
+      }
+      if (autoFilledRef.current.details) {
+        setCustomerName('');
+        setCardVariant('');
+        setPayoutDest('');
+        autoFilledRef.current.details = false;
+      }
+    }
+  };
+
+  // Handle card last 4 digits change with auto-clear of auto-filled phone
+  const handleLast4Change = (val) => {
+    const clean = String(val || '').replace(/\D/g, '');
+    setLast4Digits(clean);
+    autoFilledRef.current.last4 = false; // User is manually typing/editing last4
+
+    if (clean.length < 4) {
+      if (String(customerPhone || '').replace(/\D/g, '').length < 10) {
+        setLookupFeedback(null);
+      }
+      // If phone was auto-filled from last4, clear it!
+      if (autoFilledRef.current.phone) {
+        setCustomerPhone('');
+        autoFilledRef.current.phone = false;
+      }
+      if (autoFilledRef.current.details && String(customerPhone || '').replace(/\D/g, '').length < 10) {
+        setCustomerName('');
+        setCardVariant('');
+        setPayoutDest('');
+        autoFilledRef.current.details = false;
+      }
+    }
+  };
+
+  // Clear customer details manually
+  const handleClearCustomer = () => {
+    setCustomerPhone('');
+    setLast4Digits('');
+    setCustomerName('');
+    setPayoutDest('');
+    setBankIssuer('HDFC');
+    setNetwork('RUPAY');
+    setCardVariant('');
+    setLookupFeedback(null);
+    autoFilledRef.current = { phone: false, last4: false, details: false };
+  };
+
+  // Auto-fetch customer history in swipe table modal when phone (>=10 digits) or last 4 digits (4 digits) are entered
+  useEffect(() => {
+    const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+    const cleanLast4 = String(last4Digits || '').replace(/\D/g, '');
+
+    // Do not run lookup if neither field has complete required length
+    if (cleanPhone.length < 10 && cleanLast4.length !== 4) {
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      try {
+        const params = { branch: currentSheet };
+        if (cleanPhone.length >= 10) params.phone = cleanPhone;
+        if (cleanLast4.length === 4) params.last_4 = cleanLast4;
+
+        const res = await axios.get(`${API_BASE_URL}customer-lookup/`, { params });
+        if (res.data) {
+          if (res.data.found) {
+            if (res.data.customer_name) {
+              setCustomerName(res.data.customer_name);
+              autoFilledRef.current.details = true;
+            }
+            if (res.data.cc_bank) {
+              setBankIssuer(res.data.cc_bank);
+            }
+            if (res.data.card_type) {
+              setNetwork(res.data.card_type);
+            }
+            if (res.data.cc_variant) {
+              setCardVariant(res.data.cc_variant);
+            }
+            // Auto-fill last 4 digits ONLY if empty and looking up by phone
+            if (res.data.cc_last_4 && !cleanLast4 && cleanPhone.length >= 10) {
+              setLast4Digits(res.data.cc_last_4);
+              autoFilledRef.current.last4 = true;
+            }
+            // Auto-fill phone ONLY if empty and looking up by last 4 digits
+            if (res.data.customer_phone && !cleanPhone && cleanLast4.length === 4) {
+              setCustomerPhone(res.data.customer_phone);
+              autoFilledRef.current.phone = true;
+            }
+            setLookupFeedback({
+              found: true,
+              bills: res.data.previous_bills_count || 0,
+              swipes: res.data.previous_swipes_count || 0,
+              name: res.data.customer_name || '',
+            });
+          } else {
+            setLookupFeedback({
+              found: false,
+              bills: 0,
+              swipes: 0,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('Auto lookup in transaction error:', err);
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [customerPhone, last4Digits, currentSheet]);
+
+  // Update selected staff default: always prioritize the active logged in user
+  useEffect(() => {
+    const activeUser = (currentUser || '').trim();
+    if (activeUser) {
+      setClientName(activeUser);
+    } else if (branchStaffOptions.length > 0) {
+      setClientName((prev) => (branchStaffOptions.includes(prev) ? prev : branchStaffOptions[0]));
+    }
+  }, [currentUser, branchStaffOptions]);
+
+  const selectedGatewayObj = useMemo(() => {
+    if (!paymentMode || !platformCharges || platformCharges.length === 0) return null;
+    return (
+      platformCharges.find(
+        (p) => String(p.name).trim().toUpperCase() === String(paymentMode).trim().toUpperCase()
+      ) || null
+    );
+  }, [paymentMode, platformCharges]);
+
+  const subGatewayOptions = useMemo(() => {
+    if (selectedGatewayObj && Array.isArray(selectedGatewayObj.sub_gateways)) {
+      return selectedGatewayObj.sub_gateways;
+    }
+    return [];
+  }, [selectedGatewayObj]);
+
+  // Update selected platform default whenever platform options change
+  useEffect(() => {
+    setPaymentMode((prev) => {
+      if (platformOptions.length > 0) {
+        return platformOptions.includes(prev) ? prev : platformOptions[0];
+      }
+      return 'N1 PAY';
+    });
+  }, [platformOptions]);
+
+  // Sync sub-gateway & auto-fill Our Charges (%) whenever Gateway changes
+  useEffect(() => {
+    if (subGatewayOptions.length > 0) {
+      const matched = subGatewayOptions.find(
+        (s) => String(s.name).trim().toUpperCase() === String(subGateway).trim().toUpperCase()
+      );
+      const chosen = matched || subGatewayOptions[0];
+      if (!matched) {
+        setSubGateway(chosen.name);
+      }
+      if (chosen.charge_percent !== undefined && chosen.charge_percent !== null) {
+        setOriginalChargesRate(String(chosen.charge_percent));
+      }
+    } else if (subGateway !== '') {
+      setSubGateway('');
+    }
+  }, [subGatewayOptions, subGateway]);
+
+  // Computed values
+  const [customerAmount, setCustomerAmount] = useState('0.00');
+  const [profitMade, setProfitMade] = useState('0.00');
+  const [grossProfit, setGrossProfit] = useState('0.00');
+  const [deductedCharge, setDeductedCharge] = useState('0.00');
+
+  useEffect(() => {
+    const principal = parseFloat(principalAmount) || 0;
+    const custRate = parseFloat(customerChargesRate) || 0;
+    const origRate = parseFloat(originalChargesRate) || 0;
+
+    // Customer Amount = Principal - (Principal * Customer Charges % / 100)
+    const calcCustAmount = principal - (principal * (custRate / 100));
+    setCustomerAmount(principal > 0 ? calcCustAmount.toFixed(2) : '0.00');
+
+    // Gross Spread Profit = Principal * ((Customer Charges % - Original Charges %) / 100)
+    const calcGrossProfit = principal * ((custRate - origRate) / 100);
+    setGrossProfit(principal > 0 ? calcGrossProfit.toFixed(2) : '0.00');
+
+    // Look up IMPS / Platform Charge configured by Admin
+    let chargeDeduction = 0;
+    if (selectedGatewayObj) {
+      const pmUpper = String(payoutDest || '').trim().toUpperCase();
+      const nonImpsMethods = ['NEFT', 'RTGS', 'UPI', 'CASH'];
+      const isSameRail = String(selectedGatewayObj.name).trim().toUpperCase() === pmUpper;
+      if (nonImpsMethods.includes(pmUpper) && !isSameRail) {
+        chargeDeduction = 0;
+      } else {
+        const val = parseFloat(selectedGatewayObj.charge_value) || 0;
+        if (selectedGatewayObj.charge_type === 'percent') {
+          chargeDeduction = principal * (val / 100);
+        } else {
+          chargeDeduction = val;
+        }
+      }
+    }
+    setDeductedCharge(principal > 0 ? chargeDeduction.toFixed(2) : '0.00');
+
+    // Net Profit Made = Gross Spread Profit - Platform Charge
+    const calcNetProfit = calcGrossProfit - chargeDeduction;
+    setProfitMade(principal > 0 ? calcNetProfit.toFixed(2) : '0.00');
+  }, [principalAmount, customerChargesRate, originalChargesRate, selectedGatewayObj, payoutDest]);
+
+  // Reset all form inputs to clean defaults
+  const resetForm = () => {
+    setCustomerPhone('');
+    setLast4Digits('');
+    setCustomerName('');
+    setPayoutDest('');
+    setPrincipalAmount('');
+    setCustomerChargesRate('');
+    const defaultGw = platformOptions[0] || 'N1 PAY';
+    setPaymentMode(defaultGw);
+    const defaultGwObj = (platformCharges || []).find(
+      (p) => String(p.name).trim().toUpperCase() === String(defaultGw).trim().toUpperCase()
+    );
+    const defaultSub =
+      defaultGwObj && Array.isArray(defaultGwObj.sub_gateways) && defaultGwObj.sub_gateways.length > 0
+        ? defaultGwObj.sub_gateways[0]
+        : null;
+    setSubGateway(defaultSub ? defaultSub.name : '');
+    setOriginalChargesRate(
+      defaultSub && defaultSub.charge_percent !== undefined ? String(defaultSub.charge_percent) : ''
+    );
+    setBankIssuer('HDFC');
+    setNetwork('RUPAY');
+    setCardVariant('');
+    setIsVerified(false);
+    setLookupFeedback(null);
+    setCopiedAmount(false);
+    setEntryDate(todayStr);
+    setClientName((currentUser || '').trim() || branchStaffOptions[0] || '');
+    autoFilledRef.current = { phone: false, last4: false, details: false };
+  };
+
+  const handleOpenModal = () => {
+    resetForm();
+    setShowModal(true);
+  };
+
+  const handleCloseModal = () => {
+    resetForm();
+    setShowModal(false);
+  };
+
+  const handleAddTransaction = async (e) => {
+    e.preventDefault();
+    if (!clientName || !clientName.trim()) {
+      alert(`Please select or enter a staff member for ${currentSheet}.`);
+      return;
+    }
+    if (!paymentMode || !paymentMode.trim()) {
+      alert('Please select a platform or website.');
+      return;
+    }
+    setLoadingState(true);
+    try {
+      const payload = {
+        title: `${currentSheet} - ${clientName} - ${customerName || 'General'}${customerPhone ? ` (${customerPhone})` : ''}`,
+        branch: currentSheet,
+        amount: parseFloat(principalAmount) || 0,
+        transaction_type: paymentMode || 'Credit',
+        client_name: clientName,
+        customer_name: customerName,
+        source_id: customerAmount.toString(),
+        payment_mode: paymentMode,
+        sub_gateway: subGateway,
+        rate: parseFloat(customerChargesRate) || 0,
+        bank_issuer: bankIssuer,
+        network: network,
+        card_variant: cardVariant,
+        last_4_digits: last4Digits,
+        payout_dest: payoutDest || '',
+        date: todayStr || new Date().toISOString().split('T')[0],
+        is_verified: Boolean(isVerified),
+      };
+      if (isAdmin) {
+        payload.platform_charge = parseFloat(deductedCharge) || 0;
+        payload.original_charges = parseFloat(originalChargesRate) || 0;
+        payload.profit_made = parseFloat(profitMade) || 0;
+      }
+      await axios.post(`${API_BASE_URL}transactions/`, payload);
+
+      resetForm();
+      setShowModal(false);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      console.error('Error adding ledger entry:', err);
+      const isNetworkErr = err.message === 'Network Error' || !err.response;
+      const msg =
+        err.response?.data?.detail ||
+        (err.response?.data && typeof err.response.data === 'object'
+          ? JSON.stringify(err.response.data)
+          : null) ||
+        (isNetworkErr
+          ? `Network Error: Django backend is not running or unreachable at ${API_BASE_URL}. Please ensure the backend server is running.`
+          : err.message) ||
+        'Check backend connection';
+      alert(`Failed to save ledger entry: ${msg}`);
+    } finally {
+      setLoadingState(false);
+    }
+  };
+
+  const [loading, setLoadingState] = useState(false);
+
+  const handleDownloadCSV = () => {
+    if (role !== 'admin' && role !== 'team_lead') {
+      alert('Access Denied: Only Team Leads and Administrators can download CSV records.');
+      return;
+    }
+    const dataToExport = filteredTransactions.length > 0 ? filteredTransactions : transactions;
+    if (!dataToExport || dataToExport.length === 0) {
+      alert('No transactions available to download.');
+      return;
+    }
+
+    // CSV Headers
+    const headers = [
+      'Date',
+      'Staff / Employee',
+      'Customer Name',
+      'Customer Amount (₹)',
+      'Gateway',
+      'Sub-Gateway',
+      'Principal Amount (₹)',
+      'Customer Charges (%)',
+      ...(isAdmin ? ['Our Charges (%)', 'Platform Charge (₹)', 'Net Profit (₹)'] : []),
+      'Bank Issuer',
+      'Network',
+      'Card Variant',
+      'Last 4 Digits',
+      'Payment Method',
+      'Card Verified',
+      'Branch',
+    ];
+
+    // Helper to safely escape CSV cells
+    const escapeCSV = (val) => {
+      if (val === null || val === undefined) return '""';
+      const str = String(val).replace(/"/g, '""');
+      return `"${str}"`;
+    };
+
+    // Build CSV Rows
+    const rows = dataToExport.map((tx) => [
+      escapeCSV(tx.date || ''),
+      escapeCSV(tx.client_name || ''),
+      escapeCSV(tx.customer_name || ''),
+      escapeCSV(tx.source_id || ''),
+      escapeCSV(tx.payment_mode || tx.transaction_type || ''),
+      escapeCSV(tx.sub_gateway || ''),
+      escapeCSV(tx.amount || 0),
+      escapeCSV(tx.rate !== undefined && tx.rate !== null ? `${tx.rate}%` : ''),
+      ...(isAdmin
+        ? [
+            escapeCSV(tx.original_charges !== undefined && tx.original_charges !== null ? `${tx.original_charges}%` : ''),
+            escapeCSV(tx.platform_charge || 0),
+            escapeCSV(tx.profit_made || 0),
+          ]
+        : []),
+      escapeCSV(tx.bank_issuer || ''),
+      escapeCSV(tx.network || ''),
+      escapeCSV(tx.card_variant || ''),
+      escapeCSV(tx.last_4_digits || ''),
+      escapeCSV(tx.payout_dest || ''),
+      escapeCSV(tx.is_verified ? 'VERIFIED' : 'UNVERIFIED'),
+      escapeCSV(tx.branch || currentSheet),
+    ]);
+
+    const csvContent = [
+      headers.join(','),
+      ...rows.map((row) => row.join(',')),
+    ].join('\r\n');
+
+    // Create Blob and trigger download with UTF-8 BOM for Excel compatibility
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const monthLabel = selectedMonth === 'ALL' ? 'All_Months' : (MONTHS.find(m => m.id === selectedMonth)?.short || selectedMonth);
+    link.setAttribute(
+      'download',
+      `FastCash_${currentSheet}_${monthLabel}_${new Date().toISOString().split('T')[0]}.csv`
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteTransaction = async (txId) => {
+    if (!txId) {
+      alert('Error: Transaction ID is missing.');
+      return;
+    }
+    if (!window.confirm(`Are you sure you want to delete ledger entry #${txId}?`)) return;
+    try {
+      await axios.delete(`${API_BASE_URL}transactions/${txId}/`);
+      if (reloadData) {
+        await reloadData();
+      }
+    } catch (err) {
+      console.error('Error deleting entry:', err);
+      const errorMsg =
+        err.response?.data?.detail ||
+        (err.response?.data && typeof err.response.data === 'object'
+          ? JSON.stringify(err.response.data)
+          : null) ||
+        err.message ||
+        'Failed to delete transaction.';
+      alert(`Failed to delete transaction: ${errorMsg}`);
+    }
+  };
+
+  const handleToggleVerification = async (tx) => {
+    try {
+      await axios.patch(`${API_BASE_URL}transactions/${tx.id}/`, {
+        is_verified: !tx.is_verified,
+      });
+      if (reloadData) await reloadData();
+    } catch (err) {
+      console.error('Error toggling card verification:', err);
+    }
+  };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('branch', currentSheet);
+
+    setUploading(true);
+    try {
+      const res = await axios.post(`${API_BASE_URL}transactions/upload-csv/`, formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+          'X-User-Role': role,
+          'X-User-Branch': currentSheet,
+        },
+      });
+      alert(`✅ ${res.data.message || `Successfully imported ${res.data.created_count} transaction entries!`}`);
+      if (reloadData) {
+        await reloadData();
+      }
+    } catch (err) {
+      console.error('Error uploading CSV/Excel:', err);
+      const errorMsg =
+        err.response?.data?.detail ||
+        err.response?.data?.message ||
+        err.message ||
+        'Failed to upload CSV file.';
+      alert(`❌ Failed to upload CSV: ${errorMsg}`);
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-6">
+      {/* Header & Action Buttons */}
+      <div className="flex flex-wrap justify-between items-center gap-3">
+        <div>
+          <h3 className="text-xl font-bold text-slate-800">{currentSheet} Branch Ledger Entries</h3>
+          <p className="text-sm text-slate-500">Active Branch: <strong className="text-indigo-600">{currentSheet}</strong></p>
+        </div>
+        <div className="flex items-center space-x-3">
+          {(role === 'admin' || role === 'team_lead') && (
+            <button
+              onClick={handleDownloadCSV}
+              disabled={filteredTransactions.length === 0}
+              className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 px-3.5 py-2 rounded-lg text-sm font-semibold shadow-sm transition duration-150 flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              title="Download transactions as CSV"
+            >
+              <span>📥</span>
+              <span>Download CSV</span>
+            </button>
+          )}
+          {role === 'admin' && (
+            <>
+              <button
+                onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                disabled={uploading}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700 px-3.5 py-2 rounded-lg text-sm font-semibold shadow-sm transition duration-150 flex items-center space-x-2 disabled:opacity-50 cursor-pointer"
+                title="Upload CSV or Excel file directly to database"
+              >
+                <span>📤</span>
+                <span>{uploading ? 'Uploading...' : 'Upload CSV'}</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                data-testid="transactions-csv-upload-input"
+                accept=".csv, .xlsx, .xls, text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+            </>
+          )}
+          <button
+            onClick={handleOpenModal}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow transition duration-150 flex items-center space-x-2"
+          >
+            <span>+ Add New {currentSheet} Ledger Entry</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Month & Year Filter Bar (Admin Only) vs Today-Only Banner (Staff & Team Lead) */}
+      {role === 'admin' ? (
+        <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Year Dropdown */}
+              <div className="flex items-center space-x-1.5">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Year:
+                </span>
+                <select
+                  aria-label="Filter by Year"
+                  value={selectedYear}
+                  onChange={(e) => {
+                    setSelectedYear(e.target.value);
+                    setSelectedDate('');
+                  }}
+                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                >
+                  <option value="ALL">All Years</option>
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={yr}>{yr}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Calendar Date Picker */}
+              <div className="flex items-center space-x-1.5 bg-white border border-slate-300 rounded-lg px-2.5 py-1 shadow-sm">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center space-x-1">
+                  <span>📅</span>
+                  <span>Calendar Date:</span>
+                </span>
+                <input
+                  type="date"
+                  aria-label="Filter by Date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
+                />
+                {selectedDate && (
+                  <button
+                    onClick={() => setSelectedDate('')}
+                    className="ml-1 text-[11px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold transition flex items-center space-x-0.5"
+                    title="Clear calendar date filter"
+                  >
+                    <span>✕</span>
+                    <span>Clear Date</span>
+                  </button>
+                )}
+              </div>
+
+              {(selectedMonth !== 'ALL' || selectedYear !== 'ALL' || selectedDate) && (
+                <button
+                  onClick={() => {
+                    setSelectedDate('');
+                    setSelectedMonth('ALL');
+                    setSelectedYear('ALL');
+                  }}
+                  className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center space-x-1 underline"
+                >
+                  <span>✕</span>
+                  <span>Reset All Filters</span>
+                </button>
+              )}
+            </div>
+
+            {filteredTransactions.length > 0 && (
+              <button
+                onClick={handleDownloadCSV}
+                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-50 border border-slate-300 px-3 py-1.5 rounded-lg transition shadow-sm"
+              >
+                <span>📥</span>
+                <span>Download {selectedDate ? selectedDate : (selectedMonth === 'ALL' ? 'All' : MONTHS.find((m) => m.id === selectedMonth)?.short)} CSV</span>
+              </button>
+            )}
+          </div>
+
+          {/* Scrollable Month Pills */}
+          <div className="flex items-center space-x-1.5 overflow-x-auto pb-1 custom-scrollbar pt-1">
+            <span className="text-xs font-bold uppercase text-slate-500 mr-1 flex-shrink-0">Month:</span>
+            {MONTHS.map((m) => {
+              const count = m.id === 'ALL' ? transactions.length : (monthCounts[m.id] || 0);
+              const isSelected = !selectedDate && selectedMonth === m.id;
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    setSelectedMonth(m.id);
+                    setSelectedDate('');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all duration-150 flex items-center space-x-1.5 flex-shrink-0 ${
+                    isSelected
+                      ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30'
+                      : count > 0
+                      ? 'bg-white text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200 font-medium'
+                      : 'bg-white/60 text-slate-400 hover:bg-slate-100 border border-slate-200/60'
+                  }`}
+                  title={m.label}
+                >
+                  <span>{m.short}</span>
+                  {count > 0 && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                        isSelected
+                          ? 'bg-white/20 text-white'
+                          : 'bg-indigo-50 text-indigo-600 border border-indigo-200/50'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Filter Summary Banner */}
+          <div className="flex flex-wrap items-center justify-between text-xs text-slate-600 pt-2 border-t border-slate-200/70 gap-2">
+            <div className="flex items-center space-x-2">
+              {selectedDate ? (
+                <>
+                  <span className="font-semibold text-slate-800">
+                    📅 Selected Calendar Day:
+                  </span>
+                  <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md flex items-center space-x-1.5">
+                    <span>{selectedDate}</span>
+                    <button
+                      onClick={() => setSelectedDate('')}
+                      className="text-indigo-900 hover:text-red-600 font-bold ml-1 text-sm leading-none"
+                      title="Remove calendar date filter"
+                    >
+                      ×
+                    </button>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="font-semibold text-slate-800">
+                    📅 {selectedMonth === 'ALL' ? 'All Months' : MONTHS.find((m) => m.id === selectedMonth)?.label} {selectedYear !== 'ALL' ? selectedYear : ''} Ledger:
+                  </span>
+                </>
+              )}
+              <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
+                {monthStats.count} {monthStats.count === 1 ? 'Record' : 'Records'}
+              </span>
+              <span>• Volume: <strong>₹{monthStats.volume.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+              <span>• Net Profit: <strong className="text-emerald-600">₹{monthStats.profit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Staff Today-Only Banner */
+        <div className="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center space-x-2">
+            <span className="font-bold text-indigo-900 flex items-center space-x-1.5">
+              <span>📅</span>
+              <span>Today&apos;s Ledger Entries ({new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}):</span>
+            </span>
+            <span className="font-bold text-indigo-700 bg-white border border-indigo-200 px-2.5 py-0.5 rounded-md shadow-sm">
+              {monthStats.count} {monthStats.count === 1 ? 'Record' : 'Records'}
+            </span>
+            <span className="text-slate-600">• Volume: <strong className="text-slate-900">₹{monthStats.volume.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            {isAdmin && (
+              <span className="text-slate-600">• Net Profit: <strong className="text-emerald-700 font-bold">₹{monthStats.profit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            )}
+          </div>
+
+          <div className="flex items-center space-x-2">
+            <span className="text-[11px] font-semibold text-indigo-600 bg-white border border-indigo-200/80 px-2.5 py-1 rounded-lg">
+              {role === 'team_lead' ? "🔒 Team Lead View: Today's Records Only" : "🔒 Staff View: Today's Records Only"}
+            </span>
+            {role === 'team_lead' && filteredTransactions.length > 0 && (
+              <button
+                onClick={handleDownloadCSV}
+                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-100/80 border border-indigo-200/70 px-2.5 py-1 rounded-lg transition"
+              >
+                <span>📥</span>
+                <span>Download Today&apos;s CSV</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Ledger Table View */}
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm text-slate-600">
+          <thead className="bg-slate-900 text-white uppercase text-xs">
+            <tr>
+              <th className="p-3">Date</th>
+              <th className="p-3">Staff</th>
+              <th className="p-3">Customer</th>
+              <th className="p-3">Customer Amt</th>
+              <th className="p-3">Gateway / Sub-Gateway</th>
+              <th className="p-3">Principal</th>
+              <th className="p-3">Cust Chrg (%)</th>
+              {isAdmin && <th className="p-3">Our Chrg (%)</th>}
+              {isAdmin && <th className="p-3">Profit (₹)</th>}
+              <th className="p-3">Bank / Network</th>
+              <th className="p-3">Payment Method</th>
+              <th className="p-3">Card Verification</th>
+              <th className="p-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredTransactions.length > 0 ? (
+              filteredTransactions.map((tx, idx) => (
+                <tr key={tx.id || idx} className="border-b border-slate-100 hover:bg-slate-50 transition text-xs">
+                  <td className="p-3 whitespace-nowrap font-mono text-xs text-slate-600">{tx.date || '—'}</td>
+                  <td className="p-3 font-bold text-slate-800">{tx.client_name || '—'}</td>
+                  <td className="p-3 font-medium text-slate-800">{tx.customer_name || '—'}</td>
+                  <td className="p-3 font-mono font-semibold text-blue-600">
+                    {tx.source_id
+                      ? isNaN(Number(tx.source_id))
+                        ? tx.source_id
+                        : `₹${Number(tx.source_id).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                      : '—'}
+                  </td>
+                  <td className="p-3">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200">
+                      {tx.payment_mode || tx.transaction_type || '—'}
+                    </span>
+                    {tx.sub_gateway && (
+                      <span className="ml-1 inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {tx.sub_gateway}
+                      </span>
+                    )}
+                    {isAdmin && Number(tx.platform_charge || 0) > 0 && (
+                      <span className="block text-[10px] text-rose-600 font-semibold mt-0.5">
+                        -₹{Number(tx.platform_charge).toFixed(2)} chrg
+                      </span>
+                    )}
+                  </td>
+                  <td className="p-3 font-bold text-slate-900">
+                    ₹{Number(tx.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </td>
+                  <td className="p-3">{tx.rate !== undefined && tx.rate !== null && tx.rate !== '' ? `${tx.rate}%` : '—'}</td>
+                  {isAdmin && (
+                    <td className="p-3">{tx.original_charges !== undefined && tx.original_charges !== null && tx.original_charges !== '' ? `${tx.original_charges}%` : '—'}</td>
+                  )}
+                  {isAdmin && (
+                    <td className="p-3 font-bold text-emerald-600">
+                      ₹{Number(tx.profit_made || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                  )}
+                  <td className="p-3">
+                    <span className="font-semibold text-slate-800">{tx.bank_issuer || '—'}</span>
+                    {tx.network ? <span className="text-slate-400"> / {tx.network}</span> : ''}
+                  </td>
+                  <td className="p-3">{tx.payout_dest || '—'}</td>
+                  <td className="p-3">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleVerification(tx)}
+                      className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                        tx.is_verified
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+                      }`}
+                      title="Click to toggle card verification status"
+                    >
+                      <span>{tx.is_verified ? '✓' : '⚠️'}</span>
+                      <span>{tx.is_verified ? 'Verified' : 'Unchecked'}</span>
+                    </button>
+                  </td>
+                  <td className="p-3 text-right">
+                    <button
+                      onClick={() => handleDeleteTransaction(tx.id)}
+                      className="inline-flex items-center space-x-1 text-red-600 hover:text-red-800 hover:bg-red-50 font-semibold px-2.5 py-1 rounded transition text-xs border border-transparent hover:border-red-200"
+                      title="Delete Entry"
+                    >
+                      <span>🗑️</span>
+                      <span>Delete</span>
+                    </button>
+                  </td>
+                </tr>
+              ))
+            ) : (
+              <tr>
+                <td colSpan={isAdmin ? 13 : 11} className="text-center py-12 text-slate-400">
+                  <p className="font-semibold text-slate-600">
+                    No ledger entries found for {selectedDate ? selectedDate : (selectedMonth === 'ALL' ? currentSheet : `${MONTHS.find((m) => m.id === selectedMonth)?.label} (${currentSheet})`)}.
+                  </p>
+                  <p className="text-xs mt-1">
+                    {selectedDate || selectedMonth !== 'ALL' || selectedYear !== 'ALL'
+                      ? 'No entries match this date or month/year filter.'
+                      : `Click "+ Add New ${currentSheet} Ledger Entry" to start recording data.`}
+                  </p>
+                  {(selectedDate || selectedMonth !== 'ALL' || selectedYear !== 'ALL') && (
+                    <button
+                      onClick={() => {
+                        setSelectedDate('');
+                        setSelectedMonth('ALL');
+                        setSelectedYear('ALL');
+                      }}
+                      className="mt-3 inline-flex items-center space-x-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition"
+                    >
+                      <span>✕</span>
+                      <span>Clear All Filters (Show All {currentSheet} Records)</span>
+                    </button>
+                  )}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Add Modal */}
+      {showModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden my-auto border border-slate-200">
+            {/* Modal Header: Permanently pinned at top */}
+            <div className="bg-indigo-900 text-white px-6 py-3.5 flex justify-between items-center shrink-0 border-b border-indigo-950">
+              <h4 className="text-lg font-bold flex items-center space-x-2">
+                <span>📄 Add New {currentSheet} Ledger Entry</span>
+              </h4>
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="text-indigo-200 hover:text-white font-bold text-2xl leading-none p-1 rounded-lg hover:bg-white/10 transition"
+                title="Close"
+              >
+                &times;
+              </button>
+            </div>
+
+            <form onSubmit={handleAddTransaction} className="flex flex-col min-h-0 flex-1 overflow-hidden">
+              <div className="p-6 space-y-4 overflow-y-auto custom-scrollbar flex-1">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Staff / Employee Selection */}
+                <div>
+                  <label htmlFor="swipeStaffSelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Staff / Employee ({currentSheet}) *
+                  </label>
+                  {branchStaffOptions.length > 0 ? (
+                    <select
+                      id="swipeStaffSelect"
+                      aria-label="Staff / Employee"
+                      value={clientName}
+                      onChange={(e) => setClientName(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-bold text-slate-800"
+                      required
+                    >
+                      {branchStaffOptions.map((staff) => (
+                        <option key={staff} value={staff}>{staff}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div>
+                      <input
+                        type="text"
+                        value={clientName}
+                        onChange={(e) => setClientName(e.target.value)}
+                        placeholder={`Enter staff name for ${currentSheet}`}
+                        className="w-full px-3 py-2 border border-amber-300 rounded-lg text-sm bg-amber-50/40 focus:ring-2 focus:ring-indigo-500 font-medium"
+                        required
+                      />
+                      <p className="text-[11px] text-amber-700 mt-1">
+                        No staff registered for {currentSheet} yet. Enter name above or create accounts in <strong>Staff Manager</strong>.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Fixed Today's Transaction Date */}
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Transaction Date * <span className="text-[10px] text-indigo-600 font-bold">(Fixed: Today)</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={entryDate}
+                    disabled
+                    readOnly
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-slate-100 text-slate-600 font-bold cursor-not-allowed"
+                    required
+                  />
+                </div>
+
+                {/* PRIORITY ROW: Customer Mobile Number & Card Last 4 Digits (Side-by-side at top) */}
+                <div className="md:col-span-2 bg-indigo-50/50 border border-indigo-200/80 rounded-xl p-3.5 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-indigo-950 mb-1 flex items-center justify-between">
+                        <span>Customer Mobile Number *</span>
+                        <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100 px-1.5 py-0.5 rounded">
+                          1st Priority
+                        </span>
+                      </label>
+                      <input
+                        type="tel"
+                        value={customerPhone}
+                        onChange={(e) => handlePhoneChange(e.target.value)}
+                        placeholder="e.g. 9876543210 (10 digits)"
+                        className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-semibold focus:ring-2 focus:ring-indigo-500 bg-white"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-indigo-950 mb-1 flex items-center justify-between">
+                        <span>Card Last 4 Digits *</span>
+                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                          ★ Mandatory
+                        </span>
+                      </label>
+                      <input
+                        type="text"
+                        maxLength="4"
+                        value={last4Digits}
+                        onChange={(e) => handleLast4Change(e.target.value)}
+                        placeholder="e.g. 4567"
+                        className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-mono font-bold focus:ring-2 focus:ring-indigo-500 bg-white"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  {/* Customer Auto-Lookup Status (Instant Swipe Allowed for New Customers - No Approval Needed) */}
+                  {lookupFeedback && (
+                    <div>
+                      {lookupFeedback.found ? (
+                        <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-between">
+                          <span className="flex items-center space-x-1.5">
+                            <span>✓</span>
+                            <span>
+                              Existing Customer {lookupFeedback.name ? `(${lookupFeedback.name})` : ''} &bull; {lookupFeedback.swipes} previous swipe{lookupFeedback.swipes !== 1 ? 's' : ''}, {lookupFeedback.bills} previous bill{lookupFeedback.bills !== 1 ? 's' : ''}
+                            </span>
+                          </span>
+                          <div className="flex items-center space-x-2">
+                            <span className="text-[10px] bg-emerald-200 text-emerald-900 font-bold px-2 py-0.5 rounded-full">
+                              Details Auto-Filled
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleClearCustomer}
+                              className="text-[11px] text-red-600 hover:text-red-800 font-bold underline px-1"
+                              title="Clear all auto-filled customer details"
+                            >
+                              ✕ Clear
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="bg-sky-50 border border-sky-300 text-sky-900 px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-between">
+                          <span className="flex items-center space-x-1.5">
+                            <span>✓</span>
+                            <span>
+                              New Customer — Instant swipe permitted. No permission or approval required from Team Lead.
+                            </span>
+                          </span>
+                          <div className="flex items-center space-x-2">
+                            <span className="text-[10px] bg-sky-200 text-sky-900 font-bold px-2 py-0.5 rounded-full">
+                              Ready to Swipe
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleClearCustomer}
+                              className="text-[11px] text-slate-500 hover:text-red-700 font-semibold px-1"
+                              title="Clear fields"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Customer Full Name & Payout Dest */}
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Customer Full Name *</label>
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="e.g. Rajesh Kumar"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="swipePaymentMethodInput" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Payment Method
+                  </label>
+                  <input
+                    id="swipePaymentMethodInput"
+                    type="text"
+                    list="swipe-payment-method-options"
+                    value={payoutDest}
+                    onChange={(e) => setPayoutDest(e.target.value)}
+                    placeholder="e.g. IMPS, NEFT, UPI, Bank Transfer"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium"
+                  />
+                  <datalist id="swipe-payment-method-options">
+                    <option value="IMPS" />
+                    <option value="NEFT" />
+                    <option value="RTGS" />
+                    <option value="UPI" />
+                    <option value="BANK TRANSFER" />
+                    <option value="CASH" />
+                  </datalist>
+                </div>
+
+                {/* Principal Amount & Enlarged Copiable Customer Amount Box */}
+                <div className="flex flex-col justify-between">
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Principal Amount (₹) <span className="text-rose-600 font-black">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={principalAmount}
+                    onChange={(e) => setPrincipalAmount(e.target.value)}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    placeholder="e.g. 99999"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-base font-bold focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    required
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">Total card swipe amount to process.</p>
+                </div>
+
+                {/* Enlarged & Copiable Customer Amount Box */}
+                <div className="bg-gradient-to-br from-blue-50 to-indigo-50/70 border-2 border-blue-400 rounded-xl p-3 shadow-sm flex flex-col justify-between">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-black uppercase text-blue-900 tracking-wider">
+                      Customer Amount (Auto)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleCopyCustomerAmount}
+                      className={`inline-flex items-center space-x-1 px-3 py-1 rounded-lg text-xs font-black shadow-sm transition active:scale-95 ${
+                        copiedAmount
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-blue-600 hover:bg-blue-700 text-white'
+                      }`}
+                      title="Copy customer payout amount to paste into UPI/banking app"
+                    >
+                      <span>{copiedAmount ? '✓' : '📋'}</span>
+                      <span>{copiedAmount ? 'Copied!' : 'Copy Amount'}</span>
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={`₹ ${customerAmount}`}
+                      readOnly
+                      onClick={(e) => {
+                        e.target.select();
+                        handleCopyCustomerAmount();
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-blue-300 text-blue-900 font-black rounded-lg text-2xl tracking-tight font-mono cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-inner"
+                      title="Click to copy amount"
+                    />
+                  </div>
+                  <p className="text-[10px] text-blue-700 font-semibold mt-1">
+                    Net payout to customer. Click &quot;Copy Amount&quot; to paste anywhere.
+                  </p>
+                </div>
+
+                {/* Customer Charges (%) - Mandatory for All */}
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Customer Charges (%) <span className="text-rose-600 font-black">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={customerChargesRate}
+                    onChange={(e) => setCustomerChargesRate(e.target.value)}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    placeholder="e.g. 1.50"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    required
+                  />
+                </div>
+
+                {/* Our Charges (%) - Admin Only */}
+                {isAdmin && (
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                      Our / Original Charges (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={originalChargesRate}
+                      onChange={(e) => setOriginalChargesRate(e.target.value)}
+                      onWheel={(e) => e.currentTarget.blur()}
+                      placeholder="e.g. 0.80"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      required
+                    />
+                  </div>
+                )}
+
+                {/* Gateway (1st Dropdown) & Sub-Gateway (2nd Cascading Dropdown) */}
+                <div>
+                  <label htmlFor="swipeGatewaySelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Gateway <span className="text-rose-600 font-black">*</span>
+                  </label>
+                  <select
+                    id="swipeGatewaySelect"
+                    aria-label="Gateway"
+                    value={paymentMode}
+                    onChange={(e) => setPaymentMode(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800"
+                    required
+                  >
+                    {platformOptions.map((opt) => {
+                      const match = (platformCharges || []).find(
+                        (p) => String(p.name).trim().toUpperCase() === String(opt).trim().toUpperCase()
+                      );
+                      const feeText =
+                        isAdmin && match
+                          ? match.charge_type === 'percent'
+                            ? ` (${match.charge_value}%)`
+                            : Number(match.charge_value) > 0
+                              ? ` (₹${Number(match.charge_value).toFixed(2)} IMPS)`
+                              : ''
+                          : '';
+                      return (
+                        <option key={opt} value={opt}>
+                          {opt}{feeText}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="swipeSubGatewaySelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Sub-Gateway {subGatewayOptions.length > 0 && <span className="text-rose-600 font-black">*</span>}
+                  </label>
+                  <select
+                    id="swipeSubGatewaySelect"
+                    aria-label="Sub-Gateway"
+                    value={subGateway}
+                    onChange={(e) => setSubGateway(e.target.value)}
+                    disabled={subGatewayOptions.length === 0}
+                    required={subGatewayOptions.length > 0}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    {subGatewayOptions.length > 0 ? (
+                      subGatewayOptions.map((sub) => (
+                        <option key={sub.name} value={sub.name}>
+                          {sub.name}{isAdmin ? ` (${Number(sub.charge_percent).toFixed(2)}%)` : ''}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="">No sub-gateways for {paymentMode}</option>
+                    )}
+                  </select>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {isAdmin
+                      ? 'Selecting a sub-gateway auto-fills Our Charges (%).'
+                      : `Sub-options available under ${paymentMode}.`}
+                  </p>
+                </div>
+
+                {isAdmin && (
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-semibold uppercase text-emerald-600 mb-1">
+                      Profit Made (Auto - Net Profit)
+                    </label>
+                    <input
+                      type="text"
+                      value={`₹ ${profitMade}`}
+                      readOnly
+                      className="w-full px-3 py-2 border border-emerald-200 bg-emerald-50 text-emerald-700 font-bold rounded-lg text-sm"
+                    />
+                    {parseFloat(deductedCharge) > 0 ? (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">
+                        Gross ₹{grossProfit} − {paymentMode} fee ₹{deductedCharge} = Net ₹{profitMade}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Gross Spread P&amp;L after gateway deduction.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Bank Issuer & Network */}
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Bank Issuer</label>
+                  <select
+                    value={bankIssuer}
+                    onChange={(e) => setBankIssuer(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-medium"
+                  >
+                    <option value="HDFC">HDFC</option>
+                    <option value="SBI">SBI</option>
+                    <option value="ICICI">ICICI</option>
+                    <option value="AXIS">AXIS</option>
+                    <option value="KOTAK">KOTAK</option>
+                    <option value="RBL">RBL</option>
+                    <option value="YES">YES</option>
+                    <option value="INDUSIND">INDUSIND</option>
+                    <option value="FEDERAL">FEDERAL</option>
+                    <option value="IDFC FIRST">IDFC FIRST</option>
+                    <option value="OTHER">OTHER</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Network</label>
+                  <select
+                    value={network}
+                    onChange={(e) => setNetwork(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-medium"
+                  >
+                    <option value="RUPAY">RUPAY</option>
+                    <option value="VISA">VISA</option>
+                    <option value="MASTER">MASTER</option>
+                  </select>
+                </div>
+
+                {/* Card Variant */}
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Variant</label>
+                  <input
+                    type="text"
+                    value={cardVariant}
+                    onChange={(e) => setCardVariant(e.target.value)}
+                    placeholder="e.g. SIMPLESAVE / MILLENNIA / CORAL"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                {/* Card Details Verification Radio & Checklist */}
+                <div className="md:col-span-2 bg-slate-50 border border-slate-200/90 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                        Card Details Verification
+                      </label>
+                      <p className="text-[11px] text-slate-500">
+                        Check customer cardholder identity and physical card match before processing.
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border transition ${
+                        isVerified
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                          : 'bg-amber-50 text-amber-700 border-amber-300'
+                      }`}
+                    >
+                      {isVerified ? '✓ Card Verified' : '⚠️ Unverified'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <label
+                      className={`flex items-start space-x-3 p-3 rounded-xl border cursor-pointer transition ${
+                        isVerified
+                          ? 'bg-emerald-50/70 border-emerald-300 ring-2 ring-emerald-500/20 shadow-sm'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cardVerificationCheck"
+                        checked={isVerified === true}
+                        onChange={() => setIsVerified(true)}
+                        className="mt-0.5 text-emerald-600 focus:ring-emerald-500 h-4 w-4"
+                      />
+                      <div>
+                        <span className="text-xs font-bold text-slate-900 flex items-center space-x-1">
+                          <span>✅</span>
+                          <span>Verified (Checked)</span>
+                        </span>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          Card physically checked &amp; customer verified.
+                        </p>
+                      </div>
+                    </label>
+
+                    <label
+                      className={`flex items-start space-x-3 p-3 rounded-xl border cursor-pointer transition ${
+                        !isVerified
+                          ? 'bg-amber-50/70 border-amber-300 ring-2 ring-amber-500/20 shadow-sm'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cardVerificationCheck"
+                        checked={isVerified === false}
+                        onChange={() => setIsVerified(false)}
+                        className="mt-0.5 text-amber-600 focus:ring-amber-500 h-4 w-4"
+                      />
+                      <div>
+                        <span className="text-xs font-bold text-slate-900 flex items-center space-x-1">
+                          <span>⏳</span>
+                          <span>Unverified (Unchecked)</span>
+                        </span>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          Card details pending or unverified.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+                </div>
+              </div>
+
+              {/* Modal Footer: Permanently pinned at bottom */}
+              <div className="flex justify-end space-x-3 px-6 py-3.5 bg-slate-50 border-t border-slate-200 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  className="px-5 py-2.5 border border-slate-300 text-slate-700 bg-white hover:bg-slate-100 rounded-lg text-sm font-semibold transition shadow-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold shadow-md transition duration-150 disabled:opacity-50"
+                >
+                  {loading ? 'Saving...' : `Add to ${currentSheet} Ledger`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

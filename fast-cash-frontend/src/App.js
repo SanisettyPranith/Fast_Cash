@@ -1,0 +1,295 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import Login from './components/Login';
+import Sidebar from './components/Sidebar';
+import Header from './components/Header';
+import Dashboard from './components/Dashboard';
+import TransactionsTable from './components/TransactionsTable';
+import BillingManager from './components/BillingManager';
+import ClientsManager from './components/ClientsManager';
+import EmployeeDetails from './components/EmployeeDetails';
+import ChargesManager from './components/ChargesManager';
+import Reports from './components/Reports';
+import { 
+  getTransactions, 
+  getDirectory, 
+  getPlatformCharges, 
+  getBillingTransactions,
+  getBillingApprovals,
+  setAuthHeaders 
+} from './api';
+
+export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [userRole, setUserRole] = useState('admin');
+  const [currentUser, setCurrentUser] = useState('Administrator');
+  const [currentTab, setCurrentTab] = useState('dashboard');
+  const [currentSheet, setCurrentSheet] = useState('Vijayawada');
+  
+  const [transactions, setTransactions] = useState([]);
+  const [billingTransactions, setBillingTransactions] = useState([]);
+  const [directory, setDirectory] = useState([]);
+  const [platformCharges, setPlatformCharges] = useState([]);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  const loadData = useCallback(async () => {
+    const isStaff = userRole === 'staff';
+    const isTeamLead = userRole === 'team_lead';
+    const queryParams = (isStaff || isTeamLead)
+      ? { role: userRole, branch: currentSheet } 
+      : { branch: currentSheet };
+
+    // 1. Fetch transactions
+    try {
+      const txnRes = await getTransactions(queryParams);
+      if (Array.isArray(txnRes.data)) {
+        setTransactions(txnRes.data);
+      }
+    } catch (tErr) {
+      console.warn('Could not fetch transactions:', tErr);
+    }
+
+    // 2. Fetch directory (Admin and Team Lead)
+    if (userRole === 'admin' || userRole === 'team_lead') {
+      try {
+        const dirRes = await getDirectory();
+        if (Array.isArray(dirRes.data)) {
+          setDirectory(dirRes.data);
+        }
+      } catch (dErr) {
+        console.warn('Could not fetch directory:', dErr);
+      }
+    } else {
+      setDirectory([{ id: 1, name: currentUser, username: currentUser, branch: currentSheet, is_active: true }]);
+    }
+
+    // 3. Fetch platform charges
+    try {
+      const chargesRes = await getPlatformCharges();
+      if (Array.isArray(chargesRes.data)) {
+        setPlatformCharges(chargesRes.data);
+      }
+    } catch (cErr) {
+      console.warn('Could not fetch platform charges:', cErr);
+    }
+
+    // 4. Fetch billing transactions
+    try {
+      const billRes = await getBillingTransactions(queryParams);
+      if (Array.isArray(billRes.data)) {
+        setBillingTransactions(billRes.data);
+      }
+    } catch (bErr) {
+      console.warn('Could not fetch billing transactions:', bErr);
+    }
+
+    // 5. Fetch pending new-customer billing approvals count for Admin & Team Lead
+    if (userRole === 'admin' || userRole === 'team_lead') {
+      try {
+        const appRes = await getBillingApprovals({ branch: currentSheet, status: 'PENDING' });
+        if (Array.isArray(appRes.data)) {
+          setPendingApprovalsCount(appRes.data.length);
+        }
+      } catch (aErr) {
+        // ignore silently if offline
+      }
+    } else {
+      setPendingApprovalsCount(0);
+    }
+  }, [userRole, currentSheet, currentUser]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadData();
+    }
+  }, [isAuthenticated, loadData]);
+
+  // Periodically refresh pending approval badge for Admin & Team Lead
+  useEffect(() => {
+    if (!isAuthenticated || (userRole !== 'admin' && userRole !== 'team_lead')) {
+      return;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const appRes = await getBillingApprovals({ branch: currentSheet, status: 'PENDING' });
+        if (Array.isArray(appRes.data)) {
+          setPendingApprovalsCount(appRes.data.length);
+        }
+      } catch (err) {
+        // ignore offline polling errors
+      }
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [isAuthenticated, userRole, currentSheet]);
+
+  // Dynamically filter transactions according to selected branch and role (Staff & Team Lead: today only)
+  const branchTransactions = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return transactions.filter((tx) => {
+      const b = (tx.branch || '').toLowerCase();
+      const target = currentSheet.toLowerCase();
+      const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
+      if (!matchBranch) return false;
+      if (userRole === 'staff' || userRole === 'team_lead') {
+        return tx.date === todayStr;
+      }
+      return true;
+    });
+  }, [transactions, currentSheet, userRole]);
+
+  const branchBillingTransactions = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return billingTransactions.filter((tx) => {
+      const b = (tx.branch || '').toLowerCase();
+      const target = currentSheet.toLowerCase();
+      const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
+      if (!matchBranch) return false;
+      if (userRole === 'staff' || userRole === 'team_lead') {
+        return tx.date === todayStr;
+      }
+      return true;
+    });
+  }, [billingTransactions, currentSheet, userRole]);
+
+  const branchDirectory = useMemo(() => {
+    return directory.filter((d) => {
+      const b = (d.branch || '').toLowerCase();
+      const target = currentSheet.toLowerCase();
+      if (b) {
+        return b.includes(target) || target.includes(b);
+      }
+      return target === 'vijayawada';
+    });
+  }, [directory, currentSheet]);
+
+  const handleLogin = (role, branch, name, username) => {
+    const assignedRole = role || 'staff';
+    const assignedBranch = branch || 'Vijayawada';
+    const assignedName = name || 'Administrator';
+    const loginUser = username || assignedName;
+
+    setUserRole(assignedRole);
+    setCurrentSheet(assignedBranch);
+    setCurrentUser(assignedName);
+    setCurrentTab(assignedRole === 'admin' ? 'dashboard' : 'transactions');
+    setAuthHeaders({
+      role: assignedRole,
+      branch: assignedBranch,
+      username: loginUser,
+    });
+    setIsAuthenticated(true);
+  };
+
+  const handleLogout = () => {
+    setAuthHeaders({});
+    setIsAuthenticated(false);
+    setCurrentTab('dashboard');
+  };
+
+  const handleSetCurrentTab = (tab) => {
+    if (userRole === 'staff' && tab !== 'transactions' && tab !== 'billing') {
+      return;
+    }
+    if (
+      userRole === 'team_lead' &&
+      tab !== 'transactions' &&
+      tab !== 'billing' &&
+      tab !== 'charges'
+    ) {
+      return;
+    }
+    setCurrentTab(tab);
+  };
+
+  // Safe sheet setter: enforces strict branch lock for staff
+  const handleSetCurrentSheet = (newSheet) => {
+    if (userRole === 'staff') {
+      return; // Staff cannot change their branch
+    }
+    setCurrentSheet(newSheet);
+  };
+
+  if (!isAuthenticated) {
+    return <Login onLogin={handleLogin} />;
+  }
+
+  return (
+    <div className="bg-slate-50 text-slate-800 antialiased h-screen flex overflow-hidden w-full">
+      <Sidebar 
+        role={userRole} 
+        user={currentUser}
+        currentTab={currentTab} 
+        setCurrentTab={handleSetCurrentTab} 
+        currentSheet={currentSheet} 
+        setCurrentSheet={handleSetCurrentSheet} 
+        pendingApprovalsCount={pendingApprovalsCount}
+        onLogout={handleLogout} 
+      />
+      <main className="flex-1 flex flex-col min-w-0 bg-slate-100 overflow-hidden">
+        <Header activeBranch={currentSheet} role={userRole} />
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
+          {currentTab === 'dashboard' && userRole === 'admin' && (
+            <Dashboard 
+              transactions={branchTransactions} 
+              billingTransactions={branchBillingTransactions}
+              activeBranch={currentSheet} 
+            />
+          )}
+          {currentTab === 'transactions' && (
+            <TransactionsTable 
+              transactions={branchTransactions} 
+              currentSheet={currentSheet} 
+              role={userRole} 
+              currentUser={currentUser}
+              reloadData={loadData} 
+              directory={branchDirectory}
+              platformCharges={platformCharges}
+            />
+          )}
+          {currentTab === 'billing' && (
+            <BillingManager
+              billingTransactions={branchBillingTransactions}
+              activeBranch={currentSheet}
+              directory={branchDirectory}
+              platformCharges={platformCharges}
+              role={userRole}
+              currentUser={currentUser}
+              reloadData={loadData}
+            />
+          )}
+          {currentTab === 'clients' && userRole === 'admin' && (
+            <ClientsManager 
+              directory={branchDirectory} 
+              activeBranch={currentSheet} 
+              role={userRole}
+              reloadData={loadData} 
+            />
+          )}
+          {currentTab === 'employee-details' && userRole === 'admin' && (
+            <EmployeeDetails
+              directory={directory}
+              transactions={transactions}
+              billingTransactions={billingTransactions}
+              activeBranch={currentSheet}
+              role={userRole}
+            />
+          )}
+          {currentTab === 'charges' && (userRole === 'admin' || userRole === 'team_lead') && (
+            <ChargesManager 
+              platformCharges={platformCharges} 
+              role={userRole} 
+              reloadData={loadData} 
+            />
+          )}
+          {currentTab === 'reports' && userRole === 'admin' && (
+            <Reports 
+              transactions={branchTransactions} 
+              billingTransactions={branchBillingTransactions}
+              activeBranch={currentSheet}
+              role={userRole}
+            />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
