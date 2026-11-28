@@ -1,0 +1,574 @@
+import datetime
+from django.test import TestCase
+from rest_framework.test import APIClient
+from rest_framework import status
+from .models import Transaction, Directory, PlatformCharge, BillingTransaction
+
+class TransactionAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.sample_data = {
+            'title': 'LAKSHMI - Rajesh',
+            'branch': 'Vijayawada',
+            'amount': '10000.00',
+            'transaction_type': 'Credit',
+            'client_name': 'LAKSHMI',
+            'customer_name': 'Rajesh',
+            'source_id': '9850.00',
+            'payment_mode': 'UPI',
+            'rate': '1.50',
+            'original_charges': '0.80',
+            'profit_made': '70.00',
+            'bank_issuer': 'HDFC',
+            'network': 'RUPAY',
+            'card_variant': 'SIMPLESAVE',
+            'last_4_digits': '1234',
+            'payout_dest': 'Lavanya',
+            'date': '2026-11-19',
+            'is_verified': True,
+        }
+
+    def test_create_and_get_transaction(self):
+        response = self.client.post('/api/transactions/', self.sample_data, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        tx_id = response.data['id']
+        self.assertTrue(response.data['is_verified'])
+        self.assertEqual(response.data['client_name'], 'LAKSHMI')
+        self.assertEqual(response.data['customer_name'], 'Rajesh')
+        self.assertEqual(response.data['bank_issuer'], 'HDFC')
+        self.assertEqual(response.data['network'], 'RUPAY')
+        self.assertEqual(response.data['card_variant'], 'SIMPLESAVE')
+        self.assertEqual(response.data['last_4_digits'], '1234')
+        self.assertEqual(response.data['payout_dest'], 'Lavanya')
+        self.assertEqual(response.data['source_id'], '9850.00')
+
+        # Test toggle verification via PATCH
+        patch_res = self.client.patch(f'/api/transactions/{tx_id}/', {'is_verified': False}, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(patch_res.data['is_verified'])
+
+        # GET list (Admin)
+        list_response = self.client.get('/api/transactions/')
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertTrue(any(tx['id'] == tx_id for tx in list_response.data))
+
+        # Test month filter
+        month_response = self.client.get('/api/transactions/?month=11')
+        self.assertEqual(month_response.status_code, status.HTTP_200_OK)
+        self.assertTrue(any(tx['id'] == tx_id for tx in month_response.data))
+
+        dec_response = self.client.get('/api/transactions/?month=12')
+        self.assertEqual(dec_response.status_code, status.HTTP_200_OK)
+        self.assertFalse(any(tx['id'] == tx_id for tx in dec_response.data))
+
+        # GET detail
+        detail_response = self.client.get(f'/api/transactions/{tx_id}/')
+        self.assertEqual(detail_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_response.data['id'], tx_id)
+
+    def test_delete_transaction(self):
+        tx = Transaction.objects.create(
+            title='Delete Me',
+            amount=5000,
+            client_name='KAVYA'
+        )
+        delete_response = self.client.delete(f'/api/transactions/{tx.id}/')
+        self.assertEqual(delete_response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Transaction.objects.filter(id=tx.id).exists())
+
+    def test_login_auth_and_active_toggle(self):
+        # 1. Admin login
+        admin_res = self.client.post('/api/login/', {'username': 'admin', 'password': 'admin123'})
+        self.assertEqual(admin_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(admin_res.data['role'], 'admin')
+
+        # 2. Invalid login
+        bad_res = self.client.post('/api/login/', {'username': 'unknown', 'password': 'wrong'})
+        self.assertEqual(bad_res.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # 3. Create staff and test staff login
+        staff = Directory.objects.create(
+            name='Nithin',
+            username='nithin',
+            password='password123',
+            branch='Vijayawada',
+            category='Staff',
+            is_active=True,
+        )
+        staff_res = self.client.post('/api/login/', {'username': 'nithin', 'password': 'password123'})
+        self.assertEqual(staff_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(staff_res.data['role'], 'staff')
+        self.assertEqual(staff_res.data['branch'], 'Vijayawada')
+
+        # 3b. Create Team Lead (by Admin) and test Team Lead login
+        lead = Directory.objects.create(
+            name='Kiran Lead',
+            username='kiran',
+            password='leadpassword123',
+            branch='Vijayawada',
+            category='Team Lead',
+            is_active=True,
+        )
+        lead_res = self.client.post('/api/login/', {'username': 'kiran', 'password': 'leadpassword123'})
+        self.assertEqual(lead_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(lead_res.data['role'], 'team_lead')
+        self.assertEqual(lead_res.data['category'], 'Team Lead')
+
+        # 3c. Edit Team Lead password via PATCH
+        edit_pwd_res = self.client.patch(f'/api/directory/{lead.id}/', {'password': 'newleadpassword456'}, format='json')
+        self.assertEqual(edit_pwd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(edit_pwd_res.data['password'], 'newleadpassword456')
+
+        # Verify old password rejected & new password accepted for Team Lead
+        old_pwd_res = self.client.post('/api/login/', {'username': 'kiran', 'password': 'leadpassword123'})
+        self.assertEqual(old_pwd_res.status_code, status.HTTP_401_UNAUTHORIZED)
+        new_pwd_res = self.client.post('/api/login/', {'username': 'kiran', 'password': 'newleadpassword456'})
+        self.assertEqual(new_pwd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(new_pwd_res.data['role'], 'team_lead')
+
+        # 3d. Update Admin password via /api/admin-password/
+        admin_pwd_res = self.client.post('/api/admin-password/', {'password': 'newadminpass999'}, format='json')
+        self.assertEqual(admin_pwd_res.status_code, status.HTTP_200_OK)
+
+        # Verify old admin123 rejected and newadminpass999 accepted
+        old_admin_res = self.client.post('/api/login/', {'username': 'admin', 'password': 'admin123'})
+        self.assertEqual(old_admin_res.status_code, status.HTTP_401_UNAUTHORIZED)
+        new_admin_res = self.client.post('/api/login/', {'username': 'admin', 'password': 'newadminpass999'})
+        self.assertEqual(new_admin_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(new_admin_res.data['role'], 'admin')
+
+        # 3e. Test default team lead quick login
+        def_lead_res = self.client.post('/api/login/', {'username': 'teamlead', 'password': 'lead123'})
+        self.assertEqual(def_lead_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(def_lead_res.data['role'], 'team_lead')
+
+        # 4. Toggle staff active login OFF
+        patch_res = self.client.patch(f'/api/directory/{staff.id}/', {'is_active': False}, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(patch_res.data['is_active'])
+
+        # 5. Attempt login with deactivated staff -> Should return 403 Forbidden with clear message
+        deact_res = self.client.post('/api/login/', {'username': 'nithin', 'password': 'password123'})
+        self.assertEqual(deact_res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn('deactivated', deact_res.data['detail'].lower())
+
+    def test_platform_charges_crud_and_edit(self):
+        # 1. Create Platform Charge
+        create_res = self.client.post('/api/platform-charges/', {
+            'name': 'IMPS',
+            'charge_type': 'flat',
+            'charge_value': '5.00',
+        }, format='json')
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        charge_id = create_res.data['id']
+        self.assertEqual(create_res.data['name'], 'IMPS')
+        self.assertEqual(create_res.data['charge_value'], '5.00')
+
+        # 2. Edit / Patch Platform Charge
+        edit_res = self.client.patch(f'/api/platform-charges/{charge_id}/', {
+            'charge_value': '7.50',
+            'description': 'Updated IMPS fee',
+        }, format='json')
+        self.assertEqual(edit_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(edit_res.data['charge_value'], '7.50')
+        self.assertEqual(edit_res.data['description'], 'Updated IMPS fee')
+
+        # 3. List Platform Charges
+        list_res = self.client.get('/api/platform-charges/')
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(any(c['id'] == charge_id for c in list_res.data))
+
+        # 4. Delete Platform Charge
+        del_res = self.client.delete(f'/api/platform-charges/{charge_id}/')
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_staff_scoping_today_and_branch_lock(self):
+        # Create an old transaction in Vijayawada
+        Transaction.objects.create(
+            title='Old Vijayawada',
+            branch='Vijayawada',
+            amount=1000,
+            date=datetime.date(2026, 11, 1),
+        )
+        # Create a today transaction in Vijayawada
+        today_vja = Transaction.objects.create(
+            title='Today Vijayawada',
+            branch='Vijayawada',
+            amount=2000,
+            date=datetime.date.today(),
+        )
+        # Create a today transaction in Guntur
+        today_gnt = Transaction.objects.create(
+            title='Today Guntur',
+            branch='Guntur',
+            amount=3000,
+            date=datetime.date.today(),
+        )
+
+        # Staff user in Vijayawada calls transactions API
+        headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+        }
+        res = self.client.get('/api/transactions/', **headers)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        # Should only contain today's Vijayawada transaction
+        returned_ids = [tx['id'] for tx in res.data]
+        self.assertIn(today_vja.id, returned_ids)
+        self.assertNotIn(today_gnt.id, returned_ids)
+        self.assertEqual(len(returned_ids), 1)
+
+        # Staff user is blocked from DirectoryViewSet
+        dir_res = self.client.get('/api/directory/', **headers)
+        self.assertEqual(dir_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Team Lead user is restricted to today only (cannot see previous transactions), but can access Directory
+        lead_headers = {
+            'HTTP_X_USER_ROLE': 'team_lead',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+        }
+        lead_txn_res = self.client.get('/api/transactions/?branch=Vijayawada', **lead_headers)
+        self.assertEqual(lead_txn_res.status_code, status.HTTP_200_OK)
+        lead_ids = [tx['id'] for tx in lead_txn_res.data]
+        self.assertIn(today_vja.id, lead_ids)
+        # Old transaction is NOT accessible for Team Lead
+        self.assertFalse(any(tx['title'] == 'Old Vijayawada' for tx in lead_txn_res.data))
+
+        lead_dir_res = self.client.get('/api/directory/', **lead_headers)
+        self.assertEqual(lead_dir_res.status_code, status.HTTP_200_OK)
+
+    def test_billing_transaction_crud(self):
+        # 1. Create Billing Record
+        create_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'customer_name': 'Shaik Chinna',
+            'employee_name': 'Lavanya',
+            'total_bill_amount': '148000.00',
+            'bill_splits': [
+                {'id': 1, 'amount': 30000.00, 'gateway': 'CENTRAL QR'},
+                {'id': 2, 'amount': 25000.00, 'gateway': 'N1PAY 9'},
+            ],
+            'cc_bank': 'SBI',
+            'card_type': 'MASTER',
+            'cc_variant': 'PULSE',
+            'cc_last_4': '2409',
+        }, format='json')
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        billing_id = create_res.data['id']
+        self.assertEqual(create_res.data['total_paid_amount'], '55000.00')
+        self.assertEqual(create_res.data['pending_amount'], '93000.00')
+        self.assertEqual(create_res.data['bill_status'], 'PARTIAL')
+
+        # 2. Update/Edit Billing Record: add remaining payment of 93000
+        patch_res = self.client.patch(f'/api/billing/{billing_id}/', {
+            'bill_splits': [
+                {'id': 1, 'amount': 30000.00, 'gateway': 'CENTRAL QR'},
+                {'id': 2, 'amount': 25000.00, 'gateway': 'N1PAY 9'},
+                {'id': 3, 'amount': 93000.00, 'gateway': 'BANK PAY'},
+            ],
+            'swipe_splits': [
+                {'id': 1, 'amount': 148000.00, 'gateway': 'N1PAY 9', 'profit': 2960.00},
+            ],
+        }, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['total_paid_amount'], '148000.00')
+        self.assertEqual(patch_res.data['pending_amount'], '0.00')
+        self.assertEqual(patch_res.data['bill_status'], 'COMPLETED')
+        self.assertEqual(patch_res.data['total_swipe_amount'], '148000.00')
+
+        # 3. Get Billing List (Admin)
+        list_res = self.client.get('/api/billing/?branch=Vijayawada')
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(any(b['id'] == billing_id for b in list_res.data))
+
+        # 4. Attempting to add payment splits exceeding total bill amount returns 400 error
+        over_pay_res = self.client.patch(f'/api/billing/{billing_id}/', {
+            'bill_splits': [
+                {'id': 1, 'amount': 30000.00, 'gateway': 'CENTRAL QR'},
+                {'id': 2, 'amount': 25000.00, 'gateway': 'N1PAY 9'},
+                {'id': 3, 'amount': 400000.00, 'gateway': 'CENTRAL QR'},
+            ]
+        }, format='json')
+        self.assertEqual(over_pay_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('cannot exceed total card bill due', str(over_pay_res.data['detail']))
+
+    def test_customer_lookup_api(self):
+        # Create a billing case and a swipe transaction
+        BillingTransaction.objects.create(
+            branch='Vijayawada',
+            customer_name='Chanti',
+            customer_phone='9704414567',
+            total_bill_amount='50000.00',
+            cc_bank='AXIS',
+            card_type='RUPAY',
+            cc_variant='PULSE',
+            cc_last_4='4567',
+        )
+
+        Transaction.objects.create(
+            branch='Vijayawada',
+            customer_name='Chanti',
+            amount='20000.00',
+            bank_issuer='AXIS',
+            network='RUPAY',
+            card_variant='PULSE',
+            last_4_digits='4567',
+            source_id='9704414567',
+        )
+
+        # Lookup by phone
+        res_phone = self.client.get('/api/customer-lookup/?phone=9704414567')
+        self.assertEqual(res_phone.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_phone.data['found'])
+        self.assertEqual(res_phone.data['previous_bills_count'], 1)
+        self.assertEqual(res_phone.data['customer_name'], 'Chanti')
+        self.assertEqual(res_phone.data['cc_bank'], 'AXIS')
+        self.assertEqual(res_phone.data['cc_last_4'], '4567')
+
+        # Lookup by last 4
+        res_last4 = self.client.get('/api/customer-lookup/?last_4=4567')
+        self.assertEqual(res_last4.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_last4.data['found'])
+        self.assertEqual(res_last4.data['previous_bills_count'], 1)
+        self.assertEqual(res_last4.data['customer_name'], 'Chanti')
+
+        # Lookup unknown customer
+        res_unknown = self.client.get('/api/customer-lookup/?phone=9999999999&last_4=9999')
+        self.assertEqual(res_unknown.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_unknown.data['found'])
+        self.assertEqual(res_unknown.data['previous_bills_count'], 0)
+
+    def test_billing_upload_csv_admin_success(self):
+        import io
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        csv_content = (
+            'Date,Branch,Staff / Employee,Customer Name,Customer Phone,Total Bill Due (₹),Total Paid (₹),Pending Amount (₹),Status,Bill Payment Splits,Total Swiped (₹),Swipe Splits,CC Bank,Card Type,Variant,CC Last 4,Total Profit (₹),Remarks\n'
+            '"2026-11-22","Vijayawada","nithin","Chanti","89783940929","500000.00","500000.00","0.00","COMPLETED","N1PAY 9: ₹50000; EASEBUZZ: ₹450000","549000.00","BANK PAY: ₹49000 (P: ₹406.7); EASEBUZZ: ₹500000 (P: ₹1750)","ICICI","MASTER","PULSE","3007","2156.70","NOT ANSWER"\n'
+            '"2026-11-22","Vijayawada","nithin","Manohar","9888888888","100000.00","30000.00","70000.00","PARTIAL","","49000.00","","ICICI","VISA","PULSE","7890","406.70","CALL BACK"'
+        ).encode('utf-8')
+
+        uploaded_file = SimpleUploadedFile("bills.csv", csv_content, content_type="text/csv")
+        response = self.client.post(
+            '/api/billing/upload-csv/',
+            {'file': uploaded_file},
+            format='multipart',
+            HTTP_X_USER_ROLE='admin',
+            HTTP_X_USER_BRANCH='Vijayawada'
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['created_count'], 2)
+
+        # Verify Chanti record
+        chanti = BillingTransaction.objects.filter(customer_name='Chanti').first()
+        self.assertIsNotNone(chanti)
+        self.assertEqual(float(chanti.total_bill_amount), 500000.00)
+        self.assertEqual(float(chanti.total_paid_amount), 500000.00)
+        self.assertEqual(float(chanti.pending_amount), 0.00)
+        self.assertEqual(chanti.bill_status, 'COMPLETED')
+        self.assertEqual(len(chanti.bill_splits), 2)
+        self.assertEqual(chanti.bill_splits[0]['gateway'], 'N1PAY 9')
+        self.assertEqual(chanti.bill_splits[0]['amount'], 50000.0)
+        self.assertEqual(len(chanti.swipe_splits), 2)
+        self.assertEqual(float(chanti.total_profit), 2156.70)
+
+        # Verify Manohar record (synthesized single tranche & swipe from amounts)
+        manohar = BillingTransaction.objects.filter(customer_name='Manohar').first()
+        self.assertIsNotNone(manohar)
+        self.assertEqual(float(manohar.total_bill_amount), 100000.00)
+        self.assertEqual(float(manohar.total_paid_amount), 30000.00)
+        self.assertEqual(float(manohar.pending_amount), 70000.00)
+        self.assertEqual(manohar.bill_status, 'PARTIAL')
+        self.assertEqual(len(manohar.bill_splits), 1)
+        self.assertEqual(manohar.bill_splits[0]['amount'], 30000.0)
+        self.assertEqual(manohar.remarks, 'CALL BACK')
+
+    def test_billing_upload_csv_staff_forbidden(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        csv_content = b'Date,Customer Name\n2026-11-22,Test Customer'
+        uploaded_file = SimpleUploadedFile("bills.csv", csv_content, content_type="text/csv")
+        response = self.client.post(
+            '/api/billing/upload-csv/',
+            {'file': uploaded_file},
+            format='multipart',
+            HTTP_X_USER_ROLE='staff'
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_transaction_upload_csv_admin_success_and_staff_forbidden(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        csv_content = (
+            'Date,Staff / Employee,Customer Name,Customer Amount (₹),Platform / Website,Principal Amount (₹),Customer Charges (%),Original Charges (%),Platform Charge (₹),Net Profit (₹),Bank Issuer,Network,Card Variant,Last 4 Digits,Payout Destination,Card Verified,Branch\n'
+            '"2026-11-22","Nithin","Vamsi","9876543210","N1 PAY","50000.00","2.4%","1.57%","20.00","406.70","HDFC","VISA","MILLENNIA","1234","Bank Transfer","VERIFIED","Vijayawada"'
+        ).encode('utf-8')
+
+        # 1. Staff is forbidden
+        staff_file = SimpleUploadedFile("swipes.csv", csv_content, content_type="text/csv")
+        res_staff = self.client.post(
+            '/api/transactions/upload-csv/',
+            {'file': staff_file},
+            format='multipart',
+            HTTP_X_USER_ROLE='staff'
+        )
+        self.assertEqual(res_staff.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Admin succeeds
+        admin_file = SimpleUploadedFile("swipes.csv", csv_content, content_type="text/csv")
+        res_admin = self.client.post(
+            '/api/transactions/upload-csv/',
+            {'file': admin_file},
+            format='multipart',
+            HTTP_X_USER_ROLE='admin'
+        )
+        self.assertEqual(res_admin.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_admin.data['created_count'], 1)
+
+        tx = Transaction.objects.filter(customer_name='Vamsi').first()
+        self.assertIsNotNone(tx)
+        self.assertEqual(float(tx.amount), 50000.00)
+        self.assertEqual(tx.bank_issuer, 'HDFC')
+        self.assertEqual(tx.network, 'VISA')
+        self.assertTrue(tx.is_verified)
+
+    def test_sub_gateway_auto_calculation_and_staff_masking(self):
+        # 1. Admin creates N1 PAY with sub-gateways and IMPS ₹20 fee
+        gw_res = self.client.post('/api/platform-charges/', {
+            'name': 'N1 PAY',
+            'charge_type': 'flat',
+            'charge_value': '20.00',
+            'sub_gateways': [
+                {'name': 'N TRAVEL', 'charge_percent': 1.56},
+                {'name': 'E PAY BUSINESS', 'charge_percent': 2.40},
+            ],
+        }, format='json')
+        self.assertEqual(gw_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(gw_res.data['sub_gateways']), 2)
+
+        # 2. Staff creates a Card Swipe without our charges or profit
+        staff_headers = {'HTTP_X_USER_ROLE': 'staff', 'HTTP_X_USER_BRANCH': 'Vijayawada'}
+        swipe_res = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Nithin',
+            'customer_name': 'Ravi',
+            'payment_mode': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'payout_dest': 'IMPS',
+            'amount': '10000.00',
+            'rate': '2.56',
+            'date': datetime.date.today().isoformat(),
+        }, format='json', **staff_headers)
+        self.assertEqual(swipe_res.status_code, status.HTTP_201_CREATED)
+        # Staff response must NOT expose our charges or profit
+        self.assertNotIn('original_charges', swipe_res.data)
+        self.assertNotIn('platform_charge', swipe_res.data)
+        self.assertNotIn('profit_made', swipe_res.data)
+        self.assertEqual(swipe_res.data['sub_gateway'], 'N TRAVEL')
+        self.assertEqual(swipe_res.data['source_id'], '9744.00')
+
+        # Staff GET also omits our charges & profit
+        staff_list = self.client.get('/api/transactions/', **staff_headers)
+        self.assertEqual(staff_list.status_code, status.HTTP_200_OK)
+        self.assertNotIn('original_charges', staff_list.data[0])
+        self.assertNotIn('profit_made', staff_list.data[0])
+
+        # Admin GET sees auto-calculated Our Charge (1.56%), IMPS fee (20.00), and Profit (10000*(2.56-1.56)% - 20 = 80.00)
+        admin_list = self.client.get('/api/transactions/')
+        self.assertEqual(admin_list.status_code, status.HTTP_200_OK)
+        tx_admin = next(t for t in admin_list.data if t['id'] == swipe_res.data['id'])
+        self.assertEqual(tx_admin['original_charges'], '1.56')
+        self.assertEqual(tx_admin['platform_charge'], '20.00')
+        self.assertEqual(tx_admin['profit_made'], '80.00')
+
+        # 3. Staff adds a billing swipe split without orig_rate/profit -> Admin sees calculated profit
+        bill = BillingTransaction.objects.create(
+            branch='Vijayawada',
+            customer_name='Suresh',
+            total_bill_amount='50000.00',
+            date=datetime.date.today(),
+        )
+        patch_res = self.client.patch(f'/api/billing/{bill.id}/', {
+            'swipe_splits': [
+                {
+                    'id': 1,
+                    'amount': 10000,
+                    'gateway': 'N1 PAY',
+                    'sub_gateway': 'N TRAVEL',
+                    'payment_method': 'UPI',
+                    'cust_rate': 2.56,
+                }
+            ]
+        }, format='json', **staff_headers)
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertNotIn('total_profit', patch_res.data)
+        self.assertNotIn('total_pg_charges', patch_res.data)
+        self.assertNotIn('profit', patch_res.data['swipe_splits'][0])
+
+        # Admin GET sees full profit (UPI skips IMPS fee: 10000 * (2.56-1.56)% = 100.00)
+        admin_bill = self.client.get(f'/api/billing/{bill.id}/')
+        self.assertEqual(admin_bill.status_code, status.HTTP_200_OK)
+        self.assertEqual(admin_bill.data['total_profit'], '100.00')
+        self.assertEqual(admin_bill.data['total_pg_charges'], '156.00')
+        self.assertEqual(admin_bill.data['swipe_splits'][0]['orig_rate'], 1.56)
+
+    def test_zero_bill_approval_workflow(self):
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'nithin',
+        }
+        lead_headers = {
+            'HTTP_X_USER_ROLE': 'team_lead',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'teamlead',
+        }
+
+        # 1. Staff cannot create billing case for 0-bill customer without approval
+        blocked_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'customer_name': 'New Client',
+            'customer_phone': '9346097371',
+            'total_bill_amount': '25000.00',
+            'cc_bank': 'HDFC',
+            'cc_last_4': '4567',
+        }, format='json', **staff_headers)
+        self.assertEqual(blocked_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Staff sends approval request
+        req_res = self.client.post('/api/billing-approvals/', {
+            'branch': 'Vijayawada',
+            'customer_name': 'New Client',
+            'customer_phone': '9346097371',
+            'cc_last_4': '4567',
+            'cc_bank': 'HDFC',
+            'total_bill_amount': '25000.00',
+        }, format='json', **staff_headers)
+        self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
+        req_id = req_res.data['id']
+        self.assertEqual(req_res.data['status'], 'PENDING')
+
+        # 3. Staff cannot self-approve
+        self_app = self.client.post(f'/api/billing-approvals/{req_id}/approve/', {}, format='json', **staff_headers)
+        self.assertEqual(self_app.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 4. Team Lead (or Admin) approves the request
+        approve_res = self.client.post(f'/api/billing-approvals/{req_id}/approve/', {}, format='json', **lead_headers)
+        self.assertEqual(approve_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(approve_res.data['status'], 'APPROVED')
+        self.assertEqual(approve_res.data['reviewed_role'], 'team_lead')
+
+        # 5. Customer lookup reflects the APPROVED request
+        lookup_res = self.client.get('/api/customer-lookup/?phone=9346097371&branch=Vijayawada', **staff_headers)
+        self.assertEqual(lookup_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(lookup_res.data['approval_request']['status'], 'APPROVED')
+
+        # 6. Staff can now create the billing case
+        allowed_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'customer_name': 'New Client',
+            'customer_phone': '9346097371',
+            'total_bill_amount': '25000.00',
+            'cc_bank': 'HDFC',
+            'cc_last_4': '4567',
+        }, format='json', **staff_headers)
+        self.assertEqual(allowed_res.status_code, status.HTTP_201_CREATED)
+

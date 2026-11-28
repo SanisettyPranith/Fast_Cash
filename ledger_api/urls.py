@@ -1,0 +1,28 @@
+from django.urls import path, include
+from rest_framework.routers import DefaultRouter
+from .views import (
+    TransactionViewSet,
+    DirectoryViewSet,
+    PlatformChargeViewSet,
+    BillingTransactionViewSet,
+    BillingApprovalRequestViewSet,
+    login_view,
+    customer_lookup_view,
+    admin_password_view,
+)
+
+router = DefaultRouter()
+router.register(r'transactions', TransactionViewSet, basename='transaction')
+router.register(r'directory', DirectoryViewSet, basename='directory')
+router.register(r'platform-charges', PlatformChargeViewSet, basename='platform-charge')
+router.register(r'billing', BillingTransactionViewSet, basename='billing')
+router.register(r'billing-approvals', BillingApprovalRequestViewSet, basename='billing-approval')
+
+urlpatterns = [
+    path('', include(router.urls)),
+    path('login/', login_view, name='login'),
+    path('customer-lookup/', customer_lookup_view, name='customer-lookup'),
+    path('admin-password/', admin_password_view, name='admin-password'),
+]
+
+

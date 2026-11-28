@@ -1,0 +1,128 @@
+from rest_framework import serializers
+from .models import Transaction, Directory, PlatformCharge, BillingTransaction, BillingApprovalRequest
+
+
+def _is_restricted_role(context):
+    request = context.get('request') if context else None
+    if not request:
+        return False
+    role = (request.headers.get('X-User-Role') or request.query_params.get('role') or '').strip().lower()
+    return role in ('staff', 'team_lead')
+
+
+class TransactionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Transaction
+        fields = '__all__'
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if _is_restricted_role(self.context):
+            data.pop('original_charges', None)
+            data.pop('platform_charge', None)
+            data.pop('profit_made', None)
+        return data
+
+
+class DirectorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Directory
+        fields = '__all__'
+
+
+class PlatformChargeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PlatformCharge
+        fields = '__all__'
+
+    def validate_sub_gateways(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise serializers.ValidationError("sub_gateways must be a list.")
+        cleaned = []
+        for item in value:
+            if not isinstance(item, dict):
+                raise serializers.ValidationError("Each sub-gateway entry must be an object.")
+            name = str(item.get('name') or '').strip().upper()
+            if not name:
+                raise serializers.ValidationError("Each sub-gateway must have a name.")
+            try:
+                pct = float(item.get('charge_percent', 0) or 0)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError(f"Invalid charge_percent for sub-gateway '{name}'.")
+            if pct < 0:
+                raise serializers.ValidationError(f"charge_percent for '{name}' cannot be negative.")
+            cleaned.append({
+                'name': name,
+                'charge_percent': round(pct, 4),
+            })
+        return cleaned
+
+
+class BillingTransactionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BillingTransaction
+        fields = '__all__'
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if _is_restricted_role(self.context):
+            data.pop('our_rate', None)
+            data.pop('total_pg_charges', None)
+            data.pop('total_profit', None)
+            if isinstance(data.get('swipe_splits'), list):
+                sanitized_swipes = []
+                for sw in data['swipe_splits']:
+                    if isinstance(sw, dict):
+                        sw_copy = dict(sw)
+                        sw_copy.pop('orig_rate', None)
+                        sw_copy.pop('our_rate', None)
+                        sw_copy.pop('pg_charges', None)
+                        sw_copy.pop('profit', None)
+                        sanitized_swipes.append(sw_copy)
+                    else:
+                        sanitized_swipes.append(sw)
+                data['swipe_splits'] = sanitized_swipes
+        return data
+
+    def validate(self, attrs):
+        total_bill = attrs.get('total_bill_amount')
+        if total_bill is None and self.instance:
+            total_bill = self.instance.total_bill_amount
+
+        bill_splits = attrs.get('bill_splits')
+        if bill_splits is None and self.instance:
+            bill_splits = self.instance.bill_splits
+
+        if bill_splits is not None:
+            if not isinstance(bill_splits, list):
+                raise serializers.ValidationError({"detail": "bill_splits must be a list."})
+            splits_sum = sum(float(s.get('amount', 0)) for s in bill_splits)
+            total_bill_val = float(total_bill or 0)
+            if total_bill_val > 0 and splits_sum > (total_bill_val + 0.01):
+                raise serializers.ValidationError({
+                    "detail": f"Total payment splits (₹{splits_sum:,.2f}) cannot exceed total card bill due of ₹{total_bill_val:,.2f}."
+                })
+
+        swipe_splits = attrs.get('swipe_splits')
+        if swipe_splits is None and self.instance:
+            swipe_splits = self.instance.swipe_splits
+
+        if swipe_splits is not None:
+            if not isinstance(swipe_splits, list):
+                raise serializers.ValidationError({"detail": "swipe_splits must be a list."})
+            swipe_sum = sum(float(s.get('amount', 0)) for s in swipe_splits)
+            total_bill_val = float(total_bill or 0)
+            if total_bill_val > 0 and swipe_sum > (total_bill_val + 0.01):
+                raise serializers.ValidationError({
+                    "detail": f"Total card swipes (₹{swipe_sum:,.2f}) cannot exceed total card bill due of ₹{total_bill_val:,.2f}."
+                })
+
+        return super().validate(attrs)
+
+
+class BillingApprovalRequestSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BillingApprovalRequest
+        fields = '__all__'
