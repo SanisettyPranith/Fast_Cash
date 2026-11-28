@@ -21,6 +21,7 @@ DB_HOST="${DB_HOST:-localhost}"
 DB_PORT="${DB_PORT:-3306}"
 
 FRONTEND_DIR="$APP_DIR/fast-cash-frontend"
+WEB_ROOT="/var/www/${APP_NAME}"
 VENV_DIR="$APP_DIR/venv"
 GUNICORN_SOCK="/run/${APP_NAME}/gunicorn.sock"
 SYSTEMD_FILE="/etc/systemd/system/${APP_NAME}.service"
@@ -146,18 +147,50 @@ systemctl enable "${APP_NAME}.service"
 systemctl restart "${APP_NAME}.service"
 
 echo "==> [7/7] Configuring Nginx reverse proxy & static React build..."
-cat > "$NGINX_SITE" <<NGINX_EOF
+mkdir -p "${WEB_ROOT}/build" "${WEB_ROOT}/staticfiles"
+rm -rf "${WEB_ROOT}/build/"* "${WEB_ROOT}/staticfiles/"*
+cp -a "${FRONTEND_DIR}/build/." "${WEB_ROOT}/build/"
+cp -a "${APP_DIR}/staticfiles/." "${WEB_ROOT}/staticfiles/"
+chown -R root:www-data "${WEB_ROOT}"
+chmod -R a+rX "${WEB_ROOT}"
+
+if [[ "$DOMAIN" == "_" ]]; then
+  LISTEN_DIRECTIVE="80 default_server"
+else
+  LISTEN_DIRECTIVE="80"
+fi
+
+{
+  if [[ "$DOMAIN" != "_" ]]; then
+    cat <<NGINX_REDIRECT
 server {
-    listen 80;
+    listen 80 default_server;
+    server_name _;
+    return 301 http://${DOMAIN}\$request_uri;
+}
+
+NGINX_REDIRECT
+  fi
+  cat <<NGINX_EOF
+server {
+    listen ${LISTEN_DIRECTIVE};
     server_name ${DOMAIN};
 
     client_max_body_size 25M;
 
-    root ${FRONTEND_DIR}/build;
+    root ${WEB_ROOT}/build;
     index index.html;
 
     location /static/ {
-        alias ${APP_DIR}/staticfiles/;
+        root ${WEB_ROOT}/build;
+        try_files \$uri @django_static;
+        expires 30d;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location @django_static {
+        rewrite ^/static/(.*)\$ /\$1 break;
+        root ${WEB_ROOT}/staticfiles;
         expires 30d;
         add_header Cache-Control "public, immutable";
     }
@@ -177,6 +210,7 @@ server {
     }
 }
 NGINX_EOF
+} > "$NGINX_SITE"
 
 ln -sf "$NGINX_SITE" "$NGINX_LINK"
 rm -f /etc/nginx/sites-enabled/default
