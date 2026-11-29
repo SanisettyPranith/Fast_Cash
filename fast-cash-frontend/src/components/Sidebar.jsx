@@ -20,6 +20,8 @@ export default function Sidebar({
     ] : []),
     { id: 'transactions', label: 'Card Swipe', icon: '💳' },
     { id: 'billing', label: 'Bills Management', icon: '🧾' },
+    { id: 'attendance', label: 'Attendance', icon: '🗓️' },
+    { id: 'expenses', label: 'Expenses', icon: '💸' },
     ...(isAdmin ? [
       { id: 'clients', label: 'Employee Management', icon: '👥' },
       { id: 'employee-details', label: 'Employee Details', icon: '🪪' },

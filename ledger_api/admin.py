@@ -1,8 +1,20 @@
 from django.contrib import admin
-from .models import Transaction, Directory, PlatformCharge, BillingTransaction, BillingApprovalRequest
+from .models import (
+    Transaction,
+    Directory,
+    PlatformCharge,
+    BillingTransaction,
+    BillingApprovalRequest,
+    BranchOfficeConfig,
+    AttendanceRecord,
+    Expense,
+)
 
 admin.site.register(Transaction)
 admin.site.register(Directory)
 admin.site.register(PlatformCharge)
 admin.site.register(BillingTransaction)
 admin.site.register(BillingApprovalRequest)
+admin.site.register(BranchOfficeConfig)
+admin.site.register(AttendanceRecord)
+admin.site.register(Expense)

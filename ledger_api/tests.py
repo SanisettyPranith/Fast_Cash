@@ -1,8 +1,18 @@
 import datetime
-from django.test import TestCase
+import tempfile
+from django.test import TestCase, override_settings
+from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APIClient
 from rest_framework import status
-from .models import Transaction, Directory, PlatformCharge, BillingTransaction
+from .models import (
+    Transaction,
+    Directory,
+    PlatformCharge,
+    BillingTransaction,
+    BranchOfficeConfig,
+    AttendanceRecord,
+    Expense,
+)
 
 class TransactionAPITests(TestCase):
     def setUp(self):
@@ -571,4 +581,208 @@ class TransactionAPITests(TestCase):
             'cc_last_4': '4567',
         }, format='json', **staff_headers)
         self.assertEqual(allowed_res.status_code, status.HTTP_201_CREATED)
+
+
+class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin_headers = {
+            'HTTP_X_USER_ROLE': 'admin',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'admin',
+        }
+        self.emp1 = Directory.objects.create(
+            name='Manohar',
+            username='manohar',
+            password='pw1',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='15000.00',
+            is_active=True,
+        )
+        self.emp2 = Directory.objects.create(
+            name='Pranith',
+            username='pranith',
+            password='pw2',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='18000.00',
+            is_active=True,
+        )
+        self.lead = Directory.objects.create(
+            name='Kiran Lead',
+            username='kiranlead',
+            password='pw3',
+            branch='Vijayawada',
+            category='Team Lead',
+            monthly_salary='24000.00',
+            is_active=True,
+        )
+
+    def test_mandatory_monthly_salary_and_strict_visibility(self):
+        # 1. Creating an employee without monthly_salary is rejected
+        bad_res = self.client.post('/api/directory/', {
+            'name': 'No Salary Staff',
+            'username': 'nosalary',
+            'password': '123',
+            'branch': 'Vijayawada',
+            'category': 'Staff',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('monthly_salary', bad_res.data)
+
+        # 2. Creating with monthly_salary succeeds and returns monthly_salary
+        ok_res = self.client.post('/api/directory/', {
+            'name': 'Sanisetty Pranith',
+            'username': 'spranith',
+            'password': '123',
+            'branch': 'Bhavanipuram',
+            'category': 'Staff',
+            'monthly_salary': '15000.00',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ok_res.data['monthly_salary'], '15000.00')
+
+        # 3. Team Lead inspecting Directory cannot see OTHER employees' monthly_salary
+        lead_headers = {
+            'HTTP_X_USER_ROLE': 'team_lead',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'kiranlead',
+        }
+        dir_res = self.client.get('/api/directory/?branch=Vijayawada', **lead_headers)
+        self.assertEqual(dir_res.status_code, status.HTTP_200_OK)
+        for row in dir_res.data:
+            if row['username'] == 'kiranlead':
+                self.assertEqual(row['monthly_salary'], '24000.00')
+            else:
+                self.assertNotIn('monthly_salary', row)
+
+    def test_pro_rated_salary_formula_and_summary_visibility(self):
+        # Nov 2026 has 30 days -> 15000 / 30 = 500/day, 250/half-day
+        AttendanceRecord.objects.create(employee=self.emp1, date=datetime.date(2026, 11, 1), branch='Vijayawada', status='PRESENT')
+        AttendanceRecord.objects.create(employee=self.emp1, date=datetime.date(2026, 11, 2), branch='Vijayawada', status='PRESENT')
+        AttendanceRecord.objects.create(
+            employee=self.emp1,
+            date=datetime.date(2026, 11, 3),
+            branch='Vijayawada',
+            status='HALF_DAY',
+            debits='100.00',
+            bonus='250.00',
+            ot_hours='2.00',
+            ot_wages='200.00',
+        )
+        # 2*500 + 1*250 - 100 + 250 + 200 = 1600.00
+        manohar_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'manohar',
+        }
+        # Self summary works
+        self_sum = self.client.get('/api/attendance/summary/?month=2026-11', **manohar_headers)
+        self.assertEqual(self_sum.status_code, status.HTTP_200_OK)
+        self.assertEqual(self_sum.data['days_in_month'], 30)
+        self.assertEqual(self_sum.data['per_day_salary'], 500.0)
+        self.assertEqual(self_sum.data['half_day_salary'], 250.0)
+        self.assertEqual(self_sum.data['present_days'], 2)
+        self.assertEqual(self_sum.data['half_days'], 1)
+        self.assertEqual(self_sum.data['not_set_days'], 27)
+        self.assertEqual(self_sum.data['earned_salary_till_date'], 1600.0)
+
+        # Manohar cannot view Pranith's summary -> 403
+        other_sum = self.client.get(f'/api/attendance/summary/?employee_id={self.emp2.id}&month=2026-11', **manohar_headers)
+        self.assertEqual(other_sum.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Admin can view Pranith or Manohar summary
+        admin_sum = self.client.get(f'/api/attendance/summary/?employee_id={self.emp1.id}&month=2026-11', **self.admin_headers)
+        self.assertEqual(admin_sum.status_code, status.HTTP_200_OK)
+        self.assertEqual(admin_sum.data['earned_salary_till_date'], 1600.0)
+
+    def test_anti_proxy_device_binding_geofence_and_self_only(self):
+        # Configure Vijayawada geofence (100m radius)
+        BranchOfficeConfig.objects.create(
+            branch='Vijayawada',
+            latitude=16.5062,
+            longitude=80.6480,
+            radius_meters=100,
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'manohar',
+        }
+
+        # 1. Proxy marking another employee's ID is blocked
+        proxy_res = self.client.post('/api/attendance/check-in/', {
+            'employee_id': self.emp2.id,
+            'status': 'PRESENT',
+            'device_id': 'dev-manohar-1',
+            'latitude': 16.5062,
+            'longitude': 80.6480,
+        }, format='json', **staff_headers)
+        self.assertEqual(proxy_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 2. Check-in from > 100m away (~50km away) is blocked even before binding? Actually device binds cleanly or blocked on geofence!
+        far_res = self.client.post('/api/attendance/check-in/', {
+            'status': 'PRESENT',
+            'device_id': 'dev-manohar-1',
+            'latitude': 16.9000,
+            'longitude': 80.9000,
+        }, format='json', **staff_headers)
+        self.assertEqual(far_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 3. Valid check-in inside 100m binds device and succeeds
+        ok_res = self.client.post('/api/attendance/check-in/', {
+            'status': 'PRESENT',
+            'device_id': 'dev-manohar-1',
+            'latitude': 16.50625,
+            'longitude': 80.64805,
+        }, format='json', **staff_headers)
+        self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(ok_res.data['location_verified'])
+        self.emp1.refresh_from_db()
+        self.assertEqual(self.emp1.trusted_device_id, 'dev-manohar-1')
+
+        # 4. Simulate next day login from a friend's unrecognized device -> blocked!
+        AttendanceRecord.objects.filter(employee=self.emp1).delete()
+        bad_dev_res = self.client.post('/api/attendance/check-in/', {
+            'status': 'PRESENT',
+            'device_id': 'friend-phone-999',
+            'latitude': 16.5062,
+            'longitude': 80.6480,
+        }, format='json', **staff_headers)
+        self.assertEqual(bad_dev_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 5. Admin resets bound device -> new device binds cleanly
+        reset_res = self.client.post(f'/api/directory/{self.emp1.id}/reset-device/', {}, format='json', **self.admin_headers)
+        self.assertEqual(reset_res.status_code, status.HTTP_200_OK)
+        new_dev_res = self.client.post('/api/attendance/check-in/', {
+            'status': 'HALF_DAY',
+            'device_id': 'new-manohar-phone',
+            'latitude': 16.5062,
+            'longitude': 80.6480,
+        }, format='json', **staff_headers)
+        self.assertEqual(new_dev_res.status_code, status.HTTP_201_CREATED)
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+    def test_expenses_locked_logged_by_and_receipt_upload(self):
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'manohar',
+        }
+        receipt = SimpleUploadedFile('tea_bill.jpg', b'fake-image-bytes', content_type='image/jpeg')
+        res = self.client.post('/api/expenses/', {
+            'amount': '1000.00',
+            'expense_date': str(datetime.date.today()),
+            'expense_time': '14:57',
+            'remark': 'Tea & Snacks',
+            'logged_by': 'Spoofed Name',  # Must be ignored/overridden server-side
+            'receipt': receipt,
+        }, format='multipart', **staff_headers)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['logged_by'], 'Manohar')
+        self.assertEqual(res.data['logged_by_role'], 'staff')
+        self.assertTrue(bool(res.data['receipt_url']))
+        self.assertEqual(Expense.objects.count(), 1)
+
 

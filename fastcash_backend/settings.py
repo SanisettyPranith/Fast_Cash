@@ -105,6 +105,7 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
     'x-user-role',
     'x-user-branch',
     'x-user-name',
+    'x-device-id',
 ]
 
 CORS_ALLOW_METHODS = list(default_methods) + [
@@ -177,6 +178,8 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
 if importlib.util.find_spec('whitenoise'):
     STORAGES = {
         'staticfiles': {

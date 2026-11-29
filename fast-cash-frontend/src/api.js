@@ -2,15 +2,42 @@ import axios from 'axios';
 
 const rawApiUrl = process.env.REACT_APP_API_URL || 'http://127.0.0.1:8000/api/';
 export const API_BASE_URL = rawApiUrl.endsWith('/') ? rawApiUrl : `${rawApiUrl}/`;
+export const MEDIA_ORIGIN = API_BASE_URL.replace(/\/api\/?$/, '');
+
+export const resolveMediaUrl = (url) => {
+    if (!url) return '';
+    if (/^(https?:|data:|blob:)/i.test(url)) return url;
+    return `${MEDIA_ORIGIN}${url.startsWith('/') ? '' : '/'}${url}`;
+};
+
+export const getDeviceId = () => {
+    const key = 'fastcash_device_id';
+    try {
+        let id = window.localStorage.getItem(key);
+        if (!id) {
+            const rand =
+                typeof crypto !== 'undefined' && crypto.randomUUID
+                    ? crypto.randomUUID()
+                    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+            id = `fc-dev-${rand}`;
+            window.localStorage.setItem(key, id);
+        }
+        return id;
+    } catch {
+        return 'fc-dev-ephemeral';
+    }
+};
 
 const API = axios.create({
     baseURL: API_BASE_URL,
 });
 
 export const setAuthHeaders = ({ role, branch, username } = {}) => {
+    const deviceId = getDeviceId();
     const targets = [API.defaults.headers.common, axios.defaults.headers.common];
     targets.forEach((headers) => {
         if (!headers) return;
+        headers['X-Device-Id'] = deviceId;
         if (role) {
             headers['X-User-Role'] = role;
         } else {
@@ -39,6 +66,7 @@ export const getDirectory = (params) => API.get('directory/', { params });
 export const createDirectory = (data) => API.post('directory/', data);
 export const updateDirectory = (id, data) => API.patch(`directory/${id}/`, data);
 export const deleteDirectory = (id) => API.delete(`directory/${id}/`);
+export const resetEmployeeDevice = (id) => API.post(`directory/${id}/reset-device/`);
 
 export const getPlatformCharges = () => API.get('platform-charges/');
 export const createPlatformCharge = (data) => API.post('platform-charges/', data);
@@ -51,5 +79,19 @@ export const updateBillingTransaction = (id, data) => API.patch(`billing/${id}/`
 export const deleteBillingTransaction = (id) => API.delete(`billing/${id}/`);
 
 export const getBillingApprovals = (params) => API.get('billing-approvals/', { params });
+
+export const getBranchConfigs = (params) => API.get('branch-config/', { params });
+export const updateBranchConfig = (id, data) => API.patch(`branch-config/${id}/`, data);
+export const getMyNetworkIp = () => API.get('branch-config/my-network/');
+
+export const getAttendanceRecords = (params) => API.get('attendance/', { params });
+export const selfCheckInAttendance = (data) => API.post('attendance/check-in/', data);
+export const adminMarkAttendance = (data) => API.post('attendance/admin-mark/', data);
+export const getAttendanceSummary = (params) => API.get('attendance/summary/', { params });
+
+export const getExpenses = (params) => API.get('expenses/', { params });
+export const createExpense = (data) => API.post('expenses/', data);
+export const deleteExpense = (id) => API.delete(`expenses/${id}/`);
+export const setExpenseStatus = (id, status) => API.post(`expenses/${id}/set-status/`, { status });
 
 export default API;

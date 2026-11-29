@@ -2545,6 +2545,131 @@ test('Header hamburger button and Sidebar mobile drawer open and close on tab se
   expect(onClose).toHaveBeenCalledTimes(2);
 });
 
+test('ClientsManager requires SALARY / MONTH (₹) * when adding a new employee account', async () => {
+  const ClientsManager = require('./components/ClientsManager').default;
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({ data: { id: 99 } });
+  const reloadMock = jest.fn();
+
+  render(
+    <ClientsManager
+      directory={[]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={reloadMock}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Employee/i }));
+  const salaryInput = screen.getByLabelText(/SALARY \/ MONTH \(₹\) \*/i);
+  expect(salaryInput).toBeInTheDocument();
+  expect(salaryInput).toBeRequired();
+
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. Suresh Kumar/i), { target: { value: 'Pranith' } });
+  fireEvent.change(screen.getByPlaceholderText(/^e\.g\. suresh$/i), { target: { value: 'pranith' } });
+  fireEvent.change(screen.getByPlaceholderText(/lead123/i), { target: { value: 'secret123' } });
+  fireEvent.change(salaryInput, { target: { value: '15000' } });
+
+  fireEvent.click(screen.getByRole('button', { name: /Save & Activate/i }));
+
+  await waitFor(() => {
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/directory/'),
+      expect.objectContaining({
+        name: 'Pranith',
+        username: 'pranith',
+        monthly_salary: 15000,
+      })
+    );
+  });
+  postSpy.mockRestore();
+});
+
+test('AttendanceSalarySummaryCard enforces visibility and calculates pro-rated ₹ salary accurately', () => {
+  const AttendanceSalarySummaryCard = require('./components/AttendanceSalarySummaryCard').default;
+  const emp = {
+    id: 5,
+    name: 'Manohar',
+    username: 'manohar',
+    monthly_salary: '15000.00',
+    category: 'Staff',
+  };
+  const recs = [
+    { id: 1, employee: 5, date: '2026-11-01', status: 'PRESENT', debits: 0, bonus: 0, ot_hours: 0, ot_wages: 0 },
+    { id: 2, employee: 5, date: '2026-11-02', status: 'HALF_DAY', debits: 50, bonus: 100, ot_hours: 1, ot_wages: 150 },
+  ];
+
+  // Different non-admin employee cannot inspect Manohar's salary
+  const { rerender } = render(
+    <AttendanceSalarySummaryCard
+      employee={emp}
+      role="staff"
+      currentUser="otherstaff"
+      selectedMonth="2026-11"
+      records={recs}
+    />
+  );
+  expect(screen.getByText(/Attendance & Salary Access Restricted/i)).toBeInTheDocument();
+
+  // Self login sees Nov 2026: 1 Present (500) + 1 Half Day (250) - 50 + 100 + 150 = ₹950.00
+  rerender(
+    <AttendanceSalarySummaryCard
+      employee={emp}
+      role="staff"
+      currentUser="manohar"
+      selectedMonth="2026-11"
+      records={recs}
+    />
+  );
+  expect(screen.getByText('₹950.00')).toBeInTheDocument();
+  expect(screen.getByText('28')).toBeInTheDocument(); // 30 - 2 = 28 Not set days
+});
+
+test('ExpensesManager locks Logged By to current user and Reports deducts expenses from Net P&L', async () => {
+  const ExpensesManager = require('./components/ExpensesManager').default;
+  const todayStr = new Date().toISOString().split('T')[0];
+
+  render(
+    <ExpensesManager
+      expenses={[
+        {
+          id: 1,
+          branch: 'Vijayawada',
+          logged_by: 'Manohar',
+          logged_by_role: 'staff',
+          amount: '1000.00',
+          expense_date: todayStr,
+          expense_time: '14:57:00',
+          remark: 'Courier charges',
+          status: 'APPROVED',
+        },
+      ]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="Manohar"
+      reloadData={jest.fn()}
+    />
+  );
+
+  const loggedByInput = screen.getByLabelText(/Logged By \/ Employee Name \*/i);
+  expect(loggedByInput).toHaveValue('Manohar');
+  expect(loggedByInput).toBeDisabled();
+  expect(screen.getByText('Courier charges')).toBeInTheDocument();
+
+  render(
+    <Reports
+      transactions={[{ id: 1, date: '2026-11-29', amount: '50000.00', profit_made: '2500.00' }]}
+      billingTransactions={[]}
+      expenses={[{ id: 1, expense_date: '2026-11-29', amount: '1000.00', status: 'APPROVED' }]}
+      activeBranch="Vijayawada"
+      role="admin"
+    />
+  );
+
+  expect(screen.getByText('Total Branch Expenses')).toBeInTheDocument();
+  expect(screen.getAllByText('₹1,500.00').length).toBeGreaterThan(0); // 2500 profit - 1000 expense
+});
+
+
 
 
 

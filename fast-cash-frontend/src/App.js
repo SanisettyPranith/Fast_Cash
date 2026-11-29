@@ -9,12 +9,15 @@ import ClientsManager from './components/ClientsManager';
 import EmployeeDetails from './components/EmployeeDetails';
 import ChargesManager from './components/ChargesManager';
 import Reports from './components/Reports';
+import AttendanceManager from './components/AttendanceManager';
+import ExpensesManager from './components/ExpensesManager';
 import { 
   getTransactions, 
   getDirectory, 
   getPlatformCharges, 
   getBillingTransactions,
   getBillingApprovals,
+  getExpenses,
   setAuthHeaders 
 } from './api';
 
@@ -22,6 +25,7 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [userRole, setUserRole] = useState('admin');
   const [currentUser, setCurrentUser] = useState('Administrator');
+  const [userProfile, setUserProfile] = useState(null);
   const [currentTab, setCurrentTab] = useState('dashboard');
   const [currentSheet, setCurrentSheet] = useState('Vijayawada');
   
@@ -29,6 +33,7 @@ export default function App() {
   const [billingTransactions, setBillingTransactions] = useState([]);
   const [directory, setDirectory] = useState([]);
   const [platformCharges, setPlatformCharges] = useState([]);
+  const [expenses, setExpenses] = useState([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -96,6 +101,15 @@ export default function App() {
     } else {
       setPendingApprovalsCount(0);
     }
+    // 6. Fetch branch expenses (shared across roles)
+    try {
+      const expRes = await getExpenses(queryParams);
+      if (Array.isArray(expRes.data)) {
+        setExpenses(expRes.data);
+      }
+    } catch (eErr) {
+      console.warn('Could not fetch expenses:', eErr);
+    }
   }, [userRole, currentSheet, currentUser]);
 
   useEffect(() => {
@@ -162,7 +176,21 @@ export default function App() {
     });
   }, [directory, currentSheet]);
 
-  const handleLogin = (role, branch, name, username) => {
+  const branchExpenses = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return expenses.filter((exp) => {
+      const b = (exp.branch || '').toLowerCase();
+      const target = currentSheet.toLowerCase();
+      const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
+      if (!matchBranch) return false;
+      if (userRole === 'staff' || userRole === 'team_lead') {
+        return String(exp.expense_date || '').slice(0, 10) === todayStr;
+      }
+      return true;
+    });
+  }, [expenses, currentSheet, userRole]);
+
+  const handleLogin = (role, branch, name, username, profile = null) => {
     const assignedRole = role || 'staff';
     const assignedBranch = branch || 'Vijayawada';
     const assignedName = name || 'Administrator';
@@ -171,6 +199,7 @@ export default function App() {
     setUserRole(assignedRole);
     setCurrentSheet(assignedBranch);
     setCurrentUser(assignedName);
+    setUserProfile(profile);
     setCurrentTab(assignedRole === 'admin' ? 'dashboard' : 'transactions');
     setAuthHeaders({
       role: assignedRole,
@@ -183,17 +212,26 @@ export default function App() {
   const handleLogout = () => {
     setAuthHeaders({});
     setIsAuthenticated(false);
+    setUserProfile(null);
     setCurrentTab('dashboard');
   };
 
   const handleSetCurrentTab = (tab) => {
-    if (userRole === 'staff' && tab !== 'transactions' && tab !== 'billing') {
+    if (
+      userRole === 'staff' &&
+      tab !== 'transactions' &&
+      tab !== 'billing' &&
+      tab !== 'attendance' &&
+      tab !== 'expenses'
+    ) {
       return;
     }
     if (
       userRole === 'team_lead' &&
       tab !== 'transactions' &&
       tab !== 'billing' &&
+      tab !== 'attendance' &&
+      tab !== 'expenses' &&
       tab !== 'charges'
     ) {
       return;
@@ -263,6 +301,25 @@ export default function App() {
               reloadData={loadData}
             />
           )}
+          {currentTab === 'attendance' && (
+            <AttendanceManager
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              directory={branchDirectory}
+              userProfile={userProfile}
+              reloadData={loadData}
+            />
+          )}
+          {currentTab === 'expenses' && (
+            <ExpensesManager
+              expenses={branchExpenses}
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              reloadData={loadData}
+            />
+          )}
           {currentTab === 'clients' && userRole === 'admin' && (
             <ClientsManager 
               directory={branchDirectory} 
@@ -278,6 +335,7 @@ export default function App() {
               billingTransactions={billingTransactions}
               activeBranch={currentSheet}
               role={userRole}
+              currentUser={currentUser}
             />
           )}
           {currentTab === 'charges' && (userRole === 'admin' || userRole === 'team_lead') && (
@@ -291,6 +349,7 @@ export default function App() {
             <Reports 
               transactions={branchTransactions} 
               billingTransactions={branchBillingTransactions}
+              expenses={branchExpenses}
               activeBranch={currentSheet}
               role={userRole}
             />

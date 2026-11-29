@@ -18,6 +18,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
   const [showAddPassword, setShowAddPassword] = useState(false);
   const [branch, setBranch] = useState(activeBranch);
   const [category, setCategory] = useState('Staff');
+  const [monthlySalary, setMonthlySalary] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
 
@@ -28,6 +29,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
   const [showEditPassword, setShowEditPassword] = useState(false);
   const [editBranch, setEditBranch] = useState('Vijayawada');
   const [editCategory, setEditCategory] = useState('Staff');
+  const [editMonthlySalary, setEditMonthlySalary] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
 
@@ -118,6 +120,11 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
     setShowEditPassword(false);
     setEditBranch(staff.branch || activeBranch);
     setEditCategory(staff.category || 'Staff');
+    setEditMonthlySalary(
+      staff.monthly_salary !== undefined && staff.monthly_salary !== null
+        ? String(staff.monthly_salary)
+        : ''
+    );
     setEditEmail(staff.email || '');
     setEditPhone(staff.phone || '');
   };
@@ -135,6 +142,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
     e.preventDefault();
     const cleanUsername = username.trim().toLowerCase();
     const cleanPassword = password.trim();
+    const salaryNum = parseFloat(monthlySalary);
 
     if (!name.trim() || !cleanUsername || !cleanPassword) {
       alert('Please provide name, username, and password.');
@@ -142,6 +150,10 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
     }
     if (!branch) {
       alert('Please assign a specific branch (e.g. Vijayawada or Bhavanipuram).');
+      return;
+    }
+    if (isNaN(salaryNum) || salaryNum <= 0) {
+      alert('Please enter a valid monthly salary (SALARY / MONTH (₹) *).');
       return;
     }
 
@@ -155,12 +167,14 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
         phone: phone.trim(),
         branch: branch,
         category: category || 'Staff',
+        monthly_salary: salaryNum,
         is_active: true,
       });
       setName('');
       setUsername('');
       setPassword('');
       setCategory('Staff');
+      setMonthlySalary('');
       setEmail('');
       setPhone('');
       setShowAddModal(false);
@@ -168,6 +182,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
     } catch (err) {
       console.error('Error adding employee:', err);
       const msg =
+        err.response?.data?.monthly_salary?.[0] ||
         err.response?.data?.username?.[0] ||
         err.response?.data?.detail ||
         err.message ||
@@ -185,6 +200,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
 
     const cleanUsername = editUsername.trim().toLowerCase();
     const cleanPassword = editPassword.trim();
+    const salaryNum = parseFloat(editMonthlySalary);
 
     if (!editName.trim() || !cleanUsername || !cleanPassword) {
       alert('Please provide name, username, and password.');
@@ -192,6 +208,10 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
     }
     if (!editBranch) {
       alert('Please assign a specific branch (e.g. Vijayawada or Bhavanipuram).');
+      return;
+    }
+    if (isNaN(salaryNum) || salaryNum <= 0) {
+      alert('Please enter a valid monthly salary (SALARY / MONTH (₹) *).');
       return;
     }
 
@@ -205,12 +225,14 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
         phone: editPhone.trim(),
         branch: editBranch,
         category: editCategory || 'Staff',
+        monthly_salary: salaryNum,
       });
       setEditingStaff(null);
       if (reloadData) await reloadData();
     } catch (err) {
       console.error('Error updating employee:', err);
       const msg =
+        err.response?.data?.monthly_salary?.[0] ||
         err.response?.data?.username?.[0] ||
         err.response?.data?.detail ||
         err.message ||
@@ -290,6 +312,20 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
       alert('Failed to update login status. Please ensure backend is reachable.');
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  // Admin: Reset Employee Trusted Device Binding
+  const handleResetDevice = async (staff) => {
+    if (!window.confirm(`Reset trusted attendance device for "${staff.name}"? Their next attendance check-in will bind to the new device.`)) {
+      return;
+    }
+    try {
+      await axios.post(`${API_BASE_URL}directory/${staff.id}/reset-device/`);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      console.error('Error resetting device:', err);
+      alert(err.response?.data?.detail || 'Failed to reset bound device.');
     }
   };
 
@@ -550,7 +586,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                     </div>
                   </div>
 
-                  {/* Contact Details */}
+                  {/* Contact & Salary Details */}
                   <div className="mt-3 space-y-1 text-xs text-slate-600">
                     <p className="flex items-center space-x-1.5 truncate">
                       <span>✉️</span>
@@ -560,6 +596,27 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                       <span>📞</span>
                       <span>{staff.phone || 'No phone provided'}</span>
                     </p>
+                    {isAdmin && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
+                        <span className="inline-flex items-center space-x-1 text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-md">
+                          <span>💰 Salary: ₹{Number(staff.monthly_salary || 0).toLocaleString('en-IN')}/mo</span>
+                        </span>
+                        {staff.trusted_device_id ? (
+                          <button
+                            type="button"
+                            onClick={() => handleResetDevice(staff)}
+                            className="text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-md transition cursor-pointer"
+                            title={`Bound device: ${staff.trusted_device_id}. Click to reset.`}
+                          >
+                            📱 Reset Device
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            📱 Device Unbound
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -753,6 +810,26 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="add-monthly-salary"
+                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1"
+                  >
+                    SALARY / MONTH (₹) *
+                  </label>
+                  <input
+                    id="add-monthly-salary"
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={monthlySalary}
+                    onChange={(e) => setMonthlySalary(e.target.value)}
+                    placeholder="e.g. 15000"
+                    className="w-full px-3 py-2 border border-emerald-300 bg-emerald-50/40 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end space-x-3 pt-4 border-t">
@@ -908,6 +985,26 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                     value={editEmail}
                     onChange={(e) => setEditEmail(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="edit-monthly-salary"
+                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1"
+                  >
+                    SALARY / MONTH (₹) *
+                  </label>
+                  <input
+                    id="edit-monthly-salary"
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={editMonthlySalary}
+                    onChange={(e) => setEditMonthlySalary(e.target.value)}
+                    placeholder="e.g. 15000"
+                    className="w-full px-3 py-2 border border-emerald-300 bg-emerald-50/40 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
                   />
                 </div>
               </div>

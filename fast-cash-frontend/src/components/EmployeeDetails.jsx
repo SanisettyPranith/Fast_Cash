@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
+import AttendanceSalarySummaryCard from './AttendanceSalarySummaryCard';
 
 function formatCurrency(val) {
   return `₹${(Number(val) || 0).toLocaleString('en-IN', {
@@ -15,6 +16,7 @@ export default function EmployeeDetails({
   billingTransactions = [],
   activeBranch = 'Vijayawada',
   role = 'admin',
+  currentUser = '',
 }) {
   const isAdmin = role === 'admin';
 
@@ -98,6 +100,7 @@ export default function EmployeeDetails({
         email: emp.email || '',
         branch: emp.branch || 'Vijayawada',
         category: emp.category || 'Staff',
+        monthly_salary: Number(emp.monthly_salary || 0),
         is_active: emp.is_active !== false,
         aliases,
         fromDirectory: true,
@@ -120,6 +123,7 @@ export default function EmployeeDetails({
         email: '',
         branch: branchName || 'Vijayawada',
         category: 'Historical / Imported',
+        monthly_salary: 0,
         is_active: false,
         aliases: [lower],
         fromDirectory: false,
@@ -613,6 +617,14 @@ export default function EmployeeDetails({
                 </span>
               </div>
             </div>
+
+            {selectedEmployee.fromDirectory && (
+              <AttendanceSalarySummaryCard
+                employee={selectedEmployee}
+                role={role}
+                currentUser={currentUser}
+              />
+            )}
           </>
         ) : (
           <div className="p-8 text-center text-sm text-slate-500 border border-dashed border-slate-300 rounded-xl">

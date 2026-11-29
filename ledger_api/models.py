@@ -35,6 +35,9 @@ class Directory(models.Model):
     email = models.EmailField(blank=True, null=True)
     branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
     category = models.CharField(max_length=50, default='Staff')
+    monthly_salary = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    trusted_device_id = models.CharField(max_length=128, blank=True, default='')
+    device_bound_at = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
 
     def __str__(self):
@@ -159,4 +162,85 @@ class BillingApprovalRequest(models.Model):
 
     def __str__(self):
         return f"[{self.branch}] Approval ({self.status}): {self.customer_phone or self.cc_last_4} by {self.requested_by}"
+
+
+class BranchOfficeConfig(models.Model):
+    branch = models.CharField(max_length=100, unique=True)
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    radius_meters = models.PositiveIntegerField(default=100)
+    allowed_ips = models.CharField(max_length=500, blank=True, default='')
+    require_selfie = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"[{self.branch}] Geofence ({self.radius_meters}m)"
+
+
+class AttendanceRecord(models.Model):
+    STATUS_CHOICES = [
+        ('PRESENT', 'Present'),
+        ('HALF_DAY', 'Half Day'),
+        ('ABSENT', 'Absent'),
+        ('HOLIDAY', 'Holiday'),
+        ('WEEK_OFF', 'Week Off'),
+    ]
+
+    employee = models.ForeignKey(Directory, on_delete=models.CASCADE, related_name='attendance_records')
+    date = models.DateField(default=datetime.date.today)
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PRESENT')
+
+    # Salary adjustments (Admin-controlled)
+    debits = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    bonus = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+    ot_hours = models.DecimalField(max_digits=6, decimal_places=2, default=0.00)
+    ot_wages = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
+
+    # Anti-proxy & audit metadata
+    device_id = models.CharField(max_length=128, blank=True, default='')
+    ip_address = models.CharField(max_length=64, blank=True, default='')
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    location_verified = models.BooleanField(default=False)
+    location_note = models.CharField(max_length=255, blank=True, default='')
+    selfie_photo = models.FileField(upload_to='attendance_selfies/', blank=True, null=True)
+    check_in_time = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    marked_by = models.CharField(max_length=150, blank=True, default='')
+    remarks = models.CharField(max_length=255, blank=True, default='')
+
+    class Meta:
+        unique_together = ('employee', 'date')
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.employee.name} ({self.date}): {self.status}"
+
+
+class Expense(models.Model):
+    STATUS_CHOICES = [
+        ('APPROVED', 'Approved'),
+        ('PENDING', 'Pending'),
+        ('REJECTED', 'Rejected'),
+    ]
+
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    logged_by = models.CharField(max_length=150)
+    logged_by_username = models.CharField(max_length=100, blank=True, default='')
+    logged_by_role = models.CharField(max_length=30, blank=True, default='staff')
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    expense_date = models.DateField(default=datetime.date.today)
+    expense_time = models.TimeField(default=datetime.time(9, 0))
+    remark = models.CharField(max_length=500, blank=True, default='')
+    receipt = models.FileField(upload_to='expense_receipts/', blank=True, null=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='APPROVED')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-expense_date', '-expense_time', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] ₹{self.amount} by {self.logged_by} on {self.expense_date}"
 

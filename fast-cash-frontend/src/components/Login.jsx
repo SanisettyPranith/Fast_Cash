@@ -59,7 +59,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
 
       if (authData) {
         if (onLogin) {
-          onLogin(authData.role, authData.branch, authData.name, authData.username || cleanUser);
+          onLogin(authData.role, authData.branch, authData.name, authData.username || cleanUser, authData);
         }
         if (onLoginSuccess) {
           await onLoginSuccess({ username: cleanUser, password: cleanPass, ...authData });

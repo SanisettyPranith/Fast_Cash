@@ -6,6 +6,9 @@ from .views import (
     PlatformChargeViewSet,
     BillingTransactionViewSet,
     BillingApprovalRequestViewSet,
+    BranchOfficeConfigViewSet,
+    AttendanceRecordViewSet,
+    ExpenseViewSet,
     login_view,
     customer_lookup_view,
     admin_password_view,
@@ -17,6 +20,9 @@ router.register(r'directory', DirectoryViewSet, basename='directory')
 router.register(r'platform-charges', PlatformChargeViewSet, basename='platform-charge')
 router.register(r'billing', BillingTransactionViewSet, basename='billing')
 router.register(r'billing-approvals', BillingApprovalRequestViewSet, basename='billing-approval')
+router.register(r'branch-config', BranchOfficeConfigViewSet, basename='branch-config')
+router.register(r'attendance', AttendanceRecordViewSet, basename='attendance')
+router.register(r'expenses', ExpenseViewSet, basename='expense')
 
 urlpatterns = [
     path('', include(router.urls)),

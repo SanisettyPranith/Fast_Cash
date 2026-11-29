@@ -200,6 +200,12 @@ server {
         proxy_pass http://unix:${GUNICORN_SOCK};
     }
 
+    location /media/ {
+        alias ${APP_DIR}/media/;
+        expires 7d;
+        add_header Cache-Control "public";
+    }
+
     location /admin/ {
         include proxy_params;
         proxy_pass http://unix:${GUNICORN_SOCK};

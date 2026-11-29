@@ -2,21 +2,39 @@ import datetime
 import io
 import csv
 import re
+import math
+import base64
+import uuid
+import calendar
 from decimal import Decimal
 import openpyxl
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from django.core.files.base import ContentFile
 from django.db import models
 from django.utils import timezone
-from .models import Transaction, Directory, PlatformCharge, BillingTransaction, BillingApprovalRequest
+from .models import (
+    Transaction,
+    Directory,
+    PlatformCharge,
+    BillingTransaction,
+    BillingApprovalRequest,
+    BranchOfficeConfig,
+    AttendanceRecord,
+    Expense,
+)
 from .serializers import (
     TransactionSerializer,
     DirectorySerializer,
     PlatformChargeSerializer,
     BillingTransactionSerializer,
     BillingApprovalRequestSerializer,
+    BranchOfficeConfigSerializer,
+    AttendanceRecordSerializer,
+    ExpenseSerializer,
 )
 
 def normalize_col(header):
@@ -478,6 +496,17 @@ class DirectoryViewSet(viewsets.ModelViewSet):
         if branch:
             queryset = queryset.filter(branch__iexact=branch)
         return queryset
+
+    @action(detail=True, methods=['post'], url_path='reset-device')
+    def reset_device(self, request, pk=None):
+        role, _, _ = get_requester_info(request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can reset an employee bound attendance device.')
+        emp = self.get_object()
+        emp.trusted_device_id = ''
+        emp.device_bound_at = None
+        emp.save(update_fields=['trusted_device_id', 'device_bound_at'])
+        return Response(DirectorySerializer(emp, context={'request': request}).data, status=status.HTTP_200_OK)
 
 def ensure_default_platform_charges():
     # Only seed initial defaults if table is completely empty (e.g. first-time setup)
@@ -1082,12 +1111,15 @@ def login_view(request):
 
         return Response({
             'authenticated': True,
+            'id': staff.id,
             'role': assigned_role,
             'username': staff.username or staff.name,
             'name': staff.name,
             'branch': staff.branch or 'Vijayawada',
             'email': staff.email,
             'phone': staff.phone,
+            'monthly_salary': float(staff.monthly_salary or 0),
+            'trusted_device_id': staff.trusted_device_id or '',
             'is_active': staff.is_active,
             'category': staff.category or ('Team Lead' if is_lead else 'Staff'),
         })
@@ -1138,3 +1170,521 @@ def admin_password_view(request):
         'username': 'admin',
         'password': admin_rec.password,
     })
+
+
+def get_client_ip(request):
+    x_forwarded = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    if x_forwarded:
+        ip = x_forwarded.split(',')[0].strip()
+        if ip:
+            return ip
+    return (request.META.get('REMOTE_ADDR') or '').strip()
+
+
+def haversine_meters(lat1, lon1, lat2, lon2):
+    r = 6371000.0
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
+def resolve_logged_in_employee(username):
+    clean = (username or '').strip()
+    if not clean:
+        return None
+    return Directory.objects.filter(
+        models.Q(username__iexact=clean) | models.Q(name__iexact=clean)
+    ).first()
+
+
+def _parse_year_month(month_param):
+    today = datetime.date.today()
+    if month_param and re.match(r'^\d{4}-\d{1,2}$', str(month_param).strip()):
+        y_str, m_str = str(month_param).strip().split('-', 1)
+        y = int(y_str)
+        m = int(m_str)
+        if 1 <= m <= 12:
+            return y, m
+    return today.year, today.month
+
+
+def compute_monthly_salary_summary(employee, year, month):
+    days_in_month = calendar.monthrange(year, month)[1]
+    records = AttendanceRecord.objects.filter(
+        employee=employee,
+        date__year=year,
+        date__month=month,
+    ).order_by('date', 'id')
+
+    present_days = 0
+    half_days = 0
+    absent_days = 0
+    holiday_days = 0
+    week_off_days = 0
+    total_debits = Decimal('0.00')
+    total_bonus = Decimal('0.00')
+    total_ot_hours = Decimal('0.00')
+    total_ot_wages = Decimal('0.00')
+
+    for rec in records:
+        if rec.status == 'PRESENT':
+            present_days += 1
+        elif rec.status == 'HALF_DAY':
+            half_days += 1
+        elif rec.status == 'ABSENT':
+            absent_days += 1
+        elif rec.status == 'HOLIDAY':
+            holiday_days += 1
+        elif rec.status == 'WEEK_OFF':
+            week_off_days += 1
+        total_debits += Decimal(str(rec.debits or 0))
+        total_bonus += Decimal(str(rec.bonus or 0))
+        total_ot_hours += Decimal(str(rec.ot_hours or 0))
+        total_ot_wages += Decimal(str(rec.ot_wages or 0))
+
+    marked_days = present_days + half_days + absent_days + holiday_days + week_off_days
+    not_set_days = max(0, days_in_month - marked_days)
+
+    monthly_salary = Decimal(str(employee.monthly_salary or 0)).quantize(Decimal('0.01'))
+    per_day_salary = (monthly_salary / Decimal(days_in_month)).quantize(Decimal('0.01'))
+    half_day_salary = (per_day_salary / Decimal('2')).quantize(Decimal('0.01'))
+    earned_base = (Decimal(present_days) * per_day_salary) + (Decimal(half_days) * half_day_salary)
+    earned_salary_till_date = (earned_base - total_debits + total_bonus + total_ot_wages).quantize(Decimal('0.01'))
+
+    return {
+        'employee_id': employee.id,
+        'employee_name': employee.name,
+        'employee_username': employee.username or '',
+        'employee_category': employee.category,
+        'branch': employee.branch,
+        'month': f"{year:04d}-{month:02d}",
+        'days_in_month': days_in_month,
+        'monthly_salary': float(monthly_salary),
+        'per_day_salary': float(per_day_salary),
+        'half_day_salary': float(half_day_salary),
+        'present_days': present_days,
+        'half_days': half_days,
+        'absent_days': absent_days,
+        'holiday_days': holiday_days,
+        'week_off_days': week_off_days,
+        'not_set_days': not_set_days,
+        'debits': float(total_debits.quantize(Decimal('0.01'))),
+        'bonus': float(total_bonus.quantize(Decimal('0.01'))),
+        'ot_hours': float(total_ot_hours.quantize(Decimal('0.01'))),
+        'ot_wages': float(total_ot_wages.quantize(Decimal('0.01'))),
+        'earned_salary_till_date': float(earned_salary_till_date),
+    }
+
+
+def _decode_selfie_data(raw_data, filename_prefix='selfie'):
+    s = (raw_data or '').strip()
+    if not s:
+        return None
+    ext = 'jpg'
+    b64 = s
+    if s.startswith('data:') and ',' in s:
+        header, b64 = s.split(',', 1)
+        if 'png' in header.lower():
+            ext = 'png'
+        elif 'webp' in header.lower():
+            ext = 'webp'
+    try:
+        binary = base64.b64decode(b64)
+        return ContentFile(binary, name=f"{filename_prefix}_{uuid.uuid4().hex[:10]}.{ext}")
+    except Exception:
+        return None
+
+
+class BranchOfficeConfigViewSet(viewsets.ModelViewSet):
+    serializer_class = BranchOfficeConfigSerializer
+
+    def _ensure_defaults(self):
+        for b in ('Vijayawada', 'Bhavanipuram'):
+            if not BranchOfficeConfig.objects.filter(branch__iexact=b).exists():
+                BranchOfficeConfig.objects.create(branch=b, radius_meters=100)
+
+    def get_queryset(self):
+        self._ensure_defaults()
+        qs = BranchOfficeConfig.objects.all().order_by('branch')
+        branch = self.request.query_params.get('branch')
+        if branch:
+            qs = qs.filter(branch__iexact=branch)
+        return qs
+
+    def perform_create(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can modify branch geofence or IP settings.')
+        serializer.save()
+
+    def perform_update(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can modify branch geofence or IP settings.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can delete branch location settings.')
+        instance.delete()
+
+    @action(detail=False, methods=['get'], url_path='my-network')
+    def my_network(self, request):
+        return Response({'ip': get_client_ip(request)})
+
+
+class AttendanceRecordViewSet(viewsets.ModelViewSet):
+    serializer_class = AttendanceRecordSerializer
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_queryset(self):
+        qs = AttendanceRecord.objects.select_related('employee').all().order_by('-date', '-id')
+        role, _, username = get_requester_info(self.request)
+
+        if role != 'admin':
+            emp = resolve_logged_in_employee(username)
+            if not emp:
+                return AttendanceRecord.objects.none()
+            req_emp_id = self.request.query_params.get('employee_id')
+            if req_emp_id and str(req_emp_id) != str(emp.id):
+                raise PermissionDenied('Access Denied: You can only view your own attendance records.')
+            qs = qs.filter(employee=emp)
+        else:
+            branch = self.request.query_params.get('branch')
+            if branch:
+                qs = qs.filter(branch__iexact=branch)
+            emp_id = self.request.query_params.get('employee_id')
+            if emp_id:
+                qs = qs.filter(employee_id=emp_id)
+
+        date_param = self.request.query_params.get('date')
+        if date_param:
+            qs = qs.filter(date=date_param)
+        month_param = self.request.query_params.get('month')
+        if month_param and '-' in month_param:
+            y, m = _parse_year_month(month_param)
+            qs = qs.filter(date__year=y, date__month=m)
+        return qs
+
+    def perform_create(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Staff and Team Leads must use self check-in (/api/attendance/check-in/).')
+        serializer.save()
+
+    def perform_update(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can edit attendance records.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can delete attendance records.')
+        instance.delete()
+
+    @action(detail=False, methods=['post'], url_path='check-in')
+    def check_in(self, request):
+        role, user_branch, username = get_requester_info(request)
+        emp = resolve_logged_in_employee(username)
+
+        requested_emp_id = request.data.get('employee_id')
+        if role == 'admin' and requested_emp_id:
+            emp = Directory.objects.filter(id=requested_emp_id).first()
+
+        if not emp:
+            raise PermissionDenied('Employee profile not found for self check-in.')
+
+        if role != 'admin' and requested_emp_id and str(requested_emp_id) != str(emp.id):
+            raise PermissionDenied('Proxy check-in blocked: you can only mark your own attendance.')
+
+        raw_status = str(request.data.get('status') or 'PRESENT').strip().upper().replace(' ', '_')
+        if raw_status not in ('PRESENT', 'HALF_DAY'):
+            return Response(
+                {'detail': 'Self check-in only permits Present or Half Day status.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        today = datetime.date.today()
+        existing_today = AttendanceRecord.objects.filter(employee=emp, date=today).first()
+        if existing_today and role != 'admin':
+            return Response(
+                {'detail': f"Today's attendance is already marked as {existing_today.get_status_display()}. Contact Admin for corrections."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        device_id = str(request.data.get('device_id') or request.headers.get('X-Device-Id') or '').strip()
+        if role != 'admin' and not device_id:
+            return Response(
+                {'detail': 'Trusted Device ID missing. Enable browser storage and retry.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Anti-Proxy 1: Trusted Device Binding
+        if role != 'admin':
+            if emp.trusted_device_id and emp.trusted_device_id != device_id:
+                raise PermissionDenied(
+                    'Unrecognized device! Proxy attendance from another phone/browser is blocked. Contact Administrator to reset your bound device.'
+                )
+            if not emp.trusted_device_id:
+                emp.trusted_device_id = device_id
+                emp.device_bound_at = timezone.now()
+                emp.save(update_fields=['trusted_device_id', 'device_bound_at'])
+
+        # Anti-Proxy 2: Branch Location (100m GPS Geofence) / Allowed IP Verification
+        branch_name = emp.branch or user_branch or 'Vijayawada'
+        cfg = BranchOfficeConfig.objects.filter(branch__iexact=branch_name).first()
+        client_ip = get_client_ip(request)
+
+        def _to_float(val):
+            if val is None or str(val).strip() == '':
+                return None
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return None
+
+        lat = _to_float(request.data.get('latitude'))
+        lng = _to_float(request.data.get('longitude'))
+        allowed_ips = [ip.strip() for ip in (cfg.allowed_ips or '').split(',') if ip.strip()] if cfg else []
+        ip_ok = bool(client_ip and client_ip in allowed_ips)
+
+        location_verified = False
+        location_note = ''
+
+        if role != 'admin':
+            if cfg and cfg.latitude is not None and cfg.longitude is not None:
+                radius = cfg.radius_meters or 100
+                if ip_ok:
+                    location_verified = True
+                    location_note = f"Branch IP verified ({client_ip})"
+                elif lat is not None and lng is not None:
+                    dist = haversine_meters(lat, lng, cfg.latitude, cfg.longitude)
+                    if dist <= radius:
+                        location_verified = True
+                        location_note = f"GPS verified ({dist:.1f}m within {radius}m)"
+                    else:
+                        raise PermissionDenied(
+                            f"Outside {branch_name} geofence ({dist:.0f}m away; max {radius}m allowed) and IP ({client_ip or 'unknown'}) is not whitelisted."
+                        )
+                else:
+                    raise PermissionDenied(
+                        f"Branch location check failed: allow GPS access (within {radius}m of {branch_name}) or connect via branch network IP."
+                    )
+            elif cfg and allowed_ips:
+                if ip_ok:
+                    location_verified = True
+                    location_note = f"Branch IP verified ({client_ip})"
+                else:
+                    raise PermissionDenied(
+                        f"Network IP ({client_ip or 'unknown'}) is not in {branch_name} allowed branch IPs."
+                    )
+            else:
+                if lat is not None and lng is not None:
+                    location_verified = True
+                    location_note = f"GPS logged ({lat:.5f}, {lng:.5f}) • IP {client_ip or 'unknown'}"
+                else:
+                    location_verified = False
+                    location_note = f"IP logged ({client_ip or 'unknown'}) • Configure branch GPS/IP for strict lock"
+        else:
+            location_verified = True
+            location_note = 'Admin check-in'
+
+        # Anti-Proxy 3: Live Camera Selfie Check-In
+        selfie_file = request.FILES.get('selfie_photo')
+        if not selfie_file:
+            selfie_file = _decode_selfie_data(request.data.get('selfie_data'), f"emp_{emp.id}")
+
+        if role != 'admin' and cfg and cfg.require_selfie and not selfie_file:
+            return Response(
+                {'detail': 'Live camera selfie snapshot is required for branch attendance check-in.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        defaults = {
+            'branch': branch_name,
+            'status': raw_status,
+            'device_id': device_id,
+            'ip_address': client_ip,
+            'latitude': lat,
+            'longitude': lng,
+            'location_verified': location_verified,
+            'location_note': location_note,
+            'marked_by': emp.name if role != 'admin' else 'Administrator',
+            'remarks': str(request.data.get('remarks') or '').strip(),
+        }
+        record, _ = AttendanceRecord.objects.update_or_create(
+            employee=emp,
+            date=today,
+            defaults=defaults,
+        )
+        if selfie_file:
+            record.selfie_photo = selfie_file
+            record.save(update_fields=['selfie_photo'])
+
+        return Response(
+            AttendanceRecordSerializer(record, context={'request': request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=False, methods=['post'], url_path='admin-mark')
+    def admin_mark(self, request):
+        role, _, _ = get_requester_info(request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can manually mark or adjust employee attendance.')
+
+        emp_id = request.data.get('employee_id')
+        emp = Directory.objects.filter(id=emp_id).first() if emp_id else None
+        if not emp:
+            return Response({'detail': 'Valid employee_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        target_date = parse_date_str(request.data.get('date'))
+        raw_status = str(request.data.get('status') or 'PRESENT').strip().upper().replace(' ', '_')
+        valid_statuses = {'PRESENT', 'HALF_DAY', 'ABSENT', 'HOLIDAY', 'WEEK_OFF'}
+        if raw_status not in valid_statuses:
+            return Response({'detail': 'Invalid attendance status.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        defaults = {
+            'branch': emp.branch or request.data.get('branch') or 'Vijayawada',
+            'status': raw_status,
+            'debits': parse_decimal_safe(request.data.get('debits')),
+            'bonus': parse_decimal_safe(request.data.get('bonus')),
+            'ot_hours': parse_decimal_safe(request.data.get('ot_hours')),
+            'ot_wages': parse_decimal_safe(request.data.get('ot_wages')),
+            'remarks': str(request.data.get('remarks') or '').strip(),
+            'marked_by': 'Administrator',
+            'ip_address': get_client_ip(request),
+            'location_verified': True,
+            'location_note': 'Admin Entry',
+        }
+        record, _ = AttendanceRecord.objects.update_or_create(
+            employee=emp,
+            date=target_date,
+            defaults=defaults,
+        )
+        return Response(
+            AttendanceRecordSerializer(record, context={'request': request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=['get'], url_path='summary')
+    def summary(self, request):
+        role, _, username = get_requester_info(request)
+        year, month = _parse_year_month(request.query_params.get('month'))
+        emp_id = request.query_params.get('employee_id')
+
+        if role != 'admin':
+            emp = resolve_logged_in_employee(username)
+            if not emp:
+                raise PermissionDenied('Access Denied: Employee profile not found.')
+            if emp_id and str(emp.id) != str(emp_id):
+                raise PermissionDenied('Access Denied: You can only view your own attendance and earned salary.')
+            return Response(compute_monthly_salary_summary(emp, year, month), status=status.HTTP_200_OK)
+
+        if emp_id:
+            emp = Directory.objects.filter(id=emp_id).first()
+            if not emp:
+                return Response({'detail': 'Employee not found.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response(compute_monthly_salary_summary(emp, year, month), status=status.HTTP_200_OK)
+
+        # Admin requesting all branch employees' summaries
+        branch = request.query_params.get('branch')
+        qs = Directory.objects.exclude(category__iexact='Admin').order_by('name')
+        if branch:
+            qs = qs.filter(branch__iexact=branch)
+        summaries = [compute_monthly_salary_summary(e, year, month) for e in qs]
+        return Response(summaries, status=status.HTTP_200_OK)
+
+
+class ExpenseViewSet(viewsets.ModelViewSet):
+    serializer_class = ExpenseSerializer
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_queryset(self):
+        qs = Expense.objects.all().order_by('-expense_date', '-expense_time', '-id')
+        role, user_branch, _ = get_requester_info(self.request)
+
+        if role in ('staff', 'team_lead'):
+            qs = qs.filter(expense_date=datetime.date.today())
+            branch = user_branch if role == 'staff' else (self.request.query_params.get('branch') or user_branch)
+            if branch:
+                qs = qs.filter(branch__iexact=branch)
+            return qs
+
+        branch = self.request.query_params.get('branch')
+        if branch:
+            qs = qs.filter(branch__iexact=branch)
+        year = self.request.query_params.get('year')
+        if year:
+            qs = qs.filter(expense_date__year=year)
+        month = self.request.query_params.get('month')
+        if month:
+            qs = qs.filter(expense_date__month=month)
+        date_param = self.request.query_params.get('date')
+        if date_param:
+            qs = qs.filter(expense_date=date_param)
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            qs = qs.filter(status__iexact=status_param)
+        return qs
+
+    def perform_create(self, serializer):
+        role, user_branch, username = get_requester_info(self.request)
+        emp = resolve_logged_in_employee(username)
+
+        if emp:
+            resolved_name = emp.name
+            resolved_user = emp.username or emp.name
+        elif username:
+            resolved_name = username
+            resolved_user = username
+        else:
+            resolved_name = 'Administrator' if role == 'admin' else 'Staff'
+            resolved_user = resolved_name
+
+        if role == 'staff' and user_branch:
+            branch_val = user_branch
+        else:
+            branch_val = serializer.validated_data.get('branch') or user_branch or 'Vijayawada'
+
+        expense_time = serializer.validated_data.get('expense_time') or timezone.localtime().time().replace(microsecond=0)
+        expense_status = serializer.validated_data.get('status') if role == 'admin' else 'APPROVED'
+
+        serializer.save(
+            branch=branch_val,
+            logged_by=resolved_name,
+            logged_by_username=resolved_user,
+            logged_by_role=role or 'staff',
+            expense_time=expense_time,
+            status=expense_status or 'APPROVED',
+        )
+
+    def perform_update(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can edit or approve/reject expenses.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can delete expense records.')
+        instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='set-status')
+    def set_status(self, request, pk=None):
+        role, _, _ = get_requester_info(request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can approve or reject expenses.')
+        exp = self.get_object()
+        new_status = str(request.data.get('status') or '').strip().upper()
+        if new_status not in ('APPROVED', 'PENDING', 'REJECTED'):
+            return Response({'detail': 'Invalid status.'}, status=status.HTTP_400_BAD_REQUEST)
+        exp.status = new_status
+        exp.save(update_fields=['status'])
+        return Response(ExpenseSerializer(exp, context={'request': request}).data, status=status.HTTP_200_OK)

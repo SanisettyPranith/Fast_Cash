@@ -38,6 +38,7 @@ function formatCurrency(val) {
 export default function Reports({
   transactions = [],
   billingTransactions = [],
+  expenses = [],
   activeBranch = 'Vijayawada',
   role = 'admin',
 }) {
@@ -109,6 +110,20 @@ export default function Reports({
     });
   }, [billingTransactions, fromDate, toDate, isInvalidRange]);
 
+  const filteredExpenses = useMemo(() => {
+    if (isInvalidRange) return [];
+    const hasFilter = Boolean(fromDate || toDate);
+    return (expenses || []).filter((e) => {
+      if (String(e.status || 'APPROVED').toUpperCase() === 'REJECTED') return false;
+      if (!hasFilter) return true;
+      const key = extractDateKey(e.expense_date || e.date || e.created_at);
+      if (!key) return false;
+      if (fromDate && key < fromDate) return false;
+      if (toDate && key > toDate) return false;
+      return true;
+    });
+  }, [expenses, fromDate, toDate, isInvalidRange]);
+
   const summary = useMemo(() => {
     const swipeVolume = filteredSwipes.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
     const billVolume = filteredBills.reduce(
@@ -123,6 +138,8 @@ export default function Reports({
     const swipeProfit = filteredSwipes.reduce((acc, curr) => acc + (Number(curr.profit_made) || 0), 0);
     const billProfit = filteredBills.reduce((acc, curr) => acc + (Number(curr.total_profit) || 0), 0);
     const totalProfit = swipeProfit + billProfit;
+    const totalExpenses = filteredExpenses.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+    const netProfitAfterExpenses = totalProfit - totalExpenses;
     const totalRecords = filteredSwipes.length + filteredBills.length;
 
     return {
@@ -132,9 +149,11 @@ export default function Reports({
       swipeProfit,
       billProfit,
       totalProfit,
+      totalExpenses,
+      netProfitAfterExpenses,
       totalRecords,
     };
-  }, [filteredSwipes, filteredBills]);
+  }, [filteredSwipes, filteredBills, filteredExpenses]);
 
   const dateWiseRows = useMemo(() => {
     const map = {};
@@ -150,8 +169,11 @@ export default function Reports({
           billCount: 0,
           billVolume: 0,
           billProfit: 0,
+          expenseAmount: 0,
+          expenseCount: 0,
           totalVolume: 0,
           totalProfit: 0,
+          netProfitAfterExpenses: 0,
           totalCount: 0,
         };
       }
@@ -168,6 +190,7 @@ export default function Reports({
       day.swipeProfit += prof;
       day.totalVolume += vol;
       day.totalProfit += prof;
+      day.netProfitAfterExpenses += prof;
       day.totalCount += 1;
     });
 
@@ -184,7 +207,17 @@ export default function Reports({
       day.billProfit += prof;
       day.totalVolume += vol;
       day.totalProfit += prof;
+      day.netProfitAfterExpenses += prof;
       day.totalCount += 1;
+    });
+
+    filteredExpenses.forEach((exp) => {
+      const key = extractDateKey(exp.expense_date || exp.date || exp.created_at);
+      const day = ensureDay(key);
+      const amt = Number(exp.amount) || 0;
+      day.expenseAmount += amt;
+      day.expenseCount += 1;
+      day.netProfitAfterExpenses -= amt;
     });
 
     const rows = Object.values(map);
@@ -197,7 +230,7 @@ export default function Reports({
         : a.dateKey.localeCompare(b.dateKey);
     });
     return rows;
-  }, [filteredSwipes, filteredBills, sortOrder]);
+  }, [filteredSwipes, filteredBills, filteredExpenses, sortOrder]);
 
   const activeRangeLabel = useMemo(() => {
     if (isInvalidRange) return 'Invalid Date Range';
@@ -220,9 +253,11 @@ export default function Reports({
       'Bill Count',
       'Bill Volume (INR)',
       'Bill Profit (INR)',
+      'Branch Expenses (INR)',
       'Total Entries',
       'Total Volume (INR)',
-      'Total Profit (INR)',
+      'Gross Profit (INR)',
+      'Net Profit After Expenses (INR)',
     ];
 
     const escapeCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -235,9 +270,11 @@ export default function Reports({
       r.billCount,
       r.billVolume.toFixed(2),
       r.billProfit.toFixed(2),
+      r.expenseAmount.toFixed(2),
       r.totalCount,
       r.totalVolume.toFixed(2),
       r.totalProfit.toFixed(2),
+      r.netProfitAfterExpenses.toFixed(2),
     ]);
 
     const totalRow = [
@@ -248,9 +285,11 @@ export default function Reports({
       filteredBills.length,
       summary.billVolume.toFixed(2),
       summary.billProfit.toFixed(2),
+      summary.totalExpenses.toFixed(2),
       summary.totalRecords,
       summary.totalVolume.toFixed(2),
       summary.totalProfit.toFixed(2),
+      summary.netProfitAfterExpenses.toFixed(2),
     ];
 
     const csvContent = [headers, ...bodyRows, totalRow]
@@ -413,7 +452,7 @@ export default function Reports({
         </div>
 
         {/* Summary KPI Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
             <span className="text-xs text-slate-500 font-semibold uppercase">
               Total Volume Processed
@@ -438,13 +477,27 @@ export default function Reports({
               {summary.billProfit.toLocaleString('en-IN')}
             </span>
           </div>
-          <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
-            <span className="text-xs text-slate-500 font-semibold uppercase">
-              Estimated Revenue (0.5%)
+          <div className="p-4 bg-rose-50/70 rounded-lg border border-rose-200">
+            <span className="text-xs text-rose-700 font-semibold uppercase">
+              Total Branch Expenses
             </span>
-            <h4 className="text-2xl font-bold text-blue-600 mt-1">
-              {formatCurrency(summary.totalVolume * 0.005)}
+            <h4 className="text-2xl font-bold text-rose-700 mt-1">
+              {formatCurrency(summary.totalExpenses)}
             </h4>
+            <span className="text-[11px] text-rose-600 mt-1 block">
+              {filteredExpenses.length} Recorded {filteredExpenses.length === 1 ? 'Expense' : 'Expenses'}
+            </span>
+          </div>
+          <div className="p-4 bg-emerald-50/70 rounded-lg border border-emerald-200">
+            <span className="text-xs text-emerald-800 font-semibold uppercase">
+              Net P&amp;L (After Expenses)
+            </span>
+            <h4 className="text-2xl font-bold text-emerald-700 mt-1">
+              {formatCurrency(summary.netProfitAfterExpenses)}
+            </h4>
+            <span className="text-[11px] text-emerald-700 mt-1 block">
+              Gross Profit minus Expenses
+            </span>
           </div>
           <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
             <span className="text-xs text-slate-500 font-semibold uppercase">
@@ -500,7 +553,9 @@ export default function Reports({
                   <th className="px-5 py-3 text-right">Bill Volume</th>
                   <th className="px-5 py-3 text-right">Bill Profit</th>
                   <th className="px-5 py-3 text-right">Total Volume</th>
-                  <th className="px-5 py-3 text-right">Total Profit</th>
+                  <th className="px-5 py-3 text-right">Gross Profit</th>
+                  <th className="px-5 py-3 text-right">Expenses</th>
+                  <th className="px-5 py-3 text-right">Net P&amp;L</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -536,6 +591,12 @@ export default function Reports({
                     <td className="px-5 py-3 text-right font-bold text-emerald-600 tabular-nums">
                       {formatCurrency(row.totalProfit)}
                     </td>
+                    <td className="px-5 py-3 text-right font-semibold text-rose-600 tabular-nums">
+                      {formatCurrency(row.expenseAmount)}
+                    </td>
+                    <td className="px-5 py-3 text-right font-bold text-emerald-700 tabular-nums">
+                      {formatCurrency(row.netProfitAfterExpenses)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -565,6 +626,12 @@ export default function Reports({
                   </td>
                   <td className="px-5 py-3.5 text-right text-emerald-700 tabular-nums">
                     {formatCurrency(summary.totalProfit)}
+                  </td>
+                  <td className="px-5 py-3.5 text-right text-rose-700 tabular-nums">
+                    {formatCurrency(summary.totalExpenses)}
+                  </td>
+                  <td className="px-5 py-3.5 text-right text-emerald-700 tabular-nums">
+                    {formatCurrency(summary.netProfitAfterExpenses)}
                   </td>
                 </tr>
               </tfoot>

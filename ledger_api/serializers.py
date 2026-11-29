@@ -1,12 +1,27 @@
 from rest_framework import serializers
-from .models import Transaction, Directory, PlatformCharge, BillingTransaction, BillingApprovalRequest
+from .models import (
+    Transaction,
+    Directory,
+    PlatformCharge,
+    BillingTransaction,
+    BillingApprovalRequest,
+    BranchOfficeConfig,
+    AttendanceRecord,
+    Expense,
+)
+
+
+def _requester_meta(context):
+    request = context.get('request') if context else None
+    if not request:
+        return '', ''
+    role = (request.headers.get('X-User-Role') or request.query_params.get('role') or '').strip().lower()
+    username = (request.headers.get('X-User-Name') or request.query_params.get('username') or '').strip()
+    return role, username
 
 
 def _is_restricted_role(context):
-    request = context.get('request') if context else None
-    if not request:
-        return False
-    role = (request.headers.get('X-User-Role') or request.query_params.get('role') or '').strip().lower()
+    role, _ = _requester_meta(context)
     return role in ('staff', 'team_lead')
 
 
@@ -28,6 +43,37 @@ class DirectorySerializer(serializers.ModelSerializer):
     class Meta:
         model = Directory
         fields = '__all__'
+
+    def validate_monthly_salary(self, value):
+        if value is None or value < 0:
+            raise serializers.ValidationError("Monthly salary cannot be negative.")
+        return value
+
+    def validate(self, attrs):
+        # Mandatory monthly_salary (> 0) when creating a new Employee / Team Lead account
+        if self.instance is None:
+            salary = attrs.get('monthly_salary')
+            category = str(attrs.get('category') or 'Staff').strip().lower()
+            if category != 'admin' and (salary is None or float(salary) <= 0):
+                raise serializers.ValidationError({
+                    'monthly_salary': 'SALARY / MONTH (₹) * is mandatory and must be greater than 0.'
+                })
+        return super().validate(attrs)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        role, req_username = _requester_meta(self.context)
+        if role in ('staff', 'team_lead'):
+            own_user = (instance.username or '').strip().lower()
+            own_name = (instance.name or '').strip().lower()
+            req_clean = (req_username or '').strip().lower()
+            is_self = bool(req_clean and req_clean in (own_user, own_name))
+            if not is_self:
+                data.pop('monthly_salary', None)
+                data.pop('trusted_device_id', None)
+                data.pop('device_bound_at', None)
+                data.pop('password', None)
+        return data
 
 
 class PlatformChargeSerializer(serializers.ModelSerializer):
@@ -126,3 +172,49 @@ class BillingApprovalRequestSerializer(serializers.ModelSerializer):
     class Meta:
         model = BillingApprovalRequest
         fields = '__all__'
+
+
+class BranchOfficeConfigSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BranchOfficeConfig
+        fields = '__all__'
+
+
+class AttendanceRecordSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source='employee.name', read_only=True)
+    employee_username = serializers.CharField(source='employee.username', read_only=True)
+    employee_category = serializers.CharField(source='employee.category', read_only=True)
+    selfie_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AttendanceRecord
+        fields = '__all__'
+
+    def get_selfie_url(self, obj):
+        if not obj.selfie_photo:
+            return None
+        url = obj.selfie_photo.url
+        request = self.context.get('request') if self.context else None
+        return request.build_absolute_uri(url) if request else url
+
+
+class ExpenseSerializer(serializers.ModelSerializer):
+    receipt_url = serializers.SerializerMethodField()
+    expense_time = serializers.TimeField(required=False)
+
+    class Meta:
+        model = Expense
+        fields = '__all__'
+        read_only_fields = ('logged_by', 'logged_by_username', 'logged_by_role', 'created_at', 'updated_at')
+
+    def get_receipt_url(self, obj):
+        if not obj.receipt:
+            return None
+        url = obj.receipt.url
+        request = self.context.get('request') if self.context else None
+        return request.build_absolute_uri(url) if request else url
+
+    def validate_amount(self, value):
+        if value is None or float(value) <= 0:
+            raise serializers.ValidationError("Expense amount must be greater than ₹0.")
+        return value
