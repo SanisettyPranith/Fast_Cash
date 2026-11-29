@@ -49,7 +49,7 @@ export default function Sidebar({ role, user, currentTab, setCurrentTab, current
               className="w-full bg-slate-900 text-white text-sm rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium cursor-pointer"
             >
               <option value="Vijayawada">Vijayawada (VJA)</option>
-              <option value="Guntur">Guntur (GNT)</option>
+              <option value="Bhavanipuram">Bhavanipuram (BVP)</option>
             </select>
           ) : (
             <div className="flex items-center space-x-2 bg-slate-900 text-slate-200 text-sm rounded-lg px-3 py-2 border border-slate-700/80 font-medium">

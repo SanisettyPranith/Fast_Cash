@@ -141,7 +141,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
       return;
     }
     if (!branch) {
-      alert('Please assign a specific branch (e.g. Vijayawada or Guntur).');
+      alert('Please assign a specific branch (e.g. Vijayawada or Bhavanipuram).');
       return;
     }
 
@@ -191,7 +191,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
       return;
     }
     if (!editBranch) {
-      alert('Please assign a specific branch (e.g. Vijayawada or Guntur).');
+      alert('Please assign a specific branch (e.g. Vijayawada or Bhavanipuram).');
       return;
     }
 
@@ -724,7 +724,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                     required
                   >
                     <option value="Vijayawada">Vijayawada (VJA)</option>
-                    <option value="Guntur">Guntur (GNT)</option>
+                    <option value="Bhavanipuram">Bhavanipuram (BVP)</option>
                   </select>
                 </div>
 
@@ -883,7 +883,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                     required
                   >
                     <option value="Vijayawada">Vijayawada (VJA)</option>
-                    <option value="Guntur">Guntur (GNT)</option>
+                    <option value="Bhavanipuram">Bhavanipuram (BVP)</option>
                   </select>
                 </div>
 

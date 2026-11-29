@@ -2,22 +2,6 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
 
-const MONTHS = [
-  { id: 'ALL', short: 'All', label: 'All Months' },
-  { id: '01', short: 'Jan', label: 'January' },
-  { id: '02', short: 'Feb', label: 'February' },
-  { id: '03', short: 'Mar', label: 'March' },
-  { id: '04', short: 'Apr', label: 'April' },
-  { id: '05', short: 'May', label: 'May' },
-  { id: '06', short: 'Jun', label: 'June' },
-  { id: '07', short: 'Jul', label: 'July' },
-  { id: '08', short: 'Aug', label: 'August' },
-  { id: '09', short: 'Sep', label: 'September' },
-  { id: '10', short: 'Oct', label: 'October' },
-  { id: '11', short: 'Nov', label: 'November' },
-  { id: '12', short: 'Dec', label: 'December' },
-];
-
 export default function TransactionsTable({ 
   transactions, 
   currentSheet = 'Vijayawada', 
@@ -32,8 +16,7 @@ export default function TransactionsTable({
   const fileInputRef = useRef(null);
   const [uploading, setUploading] = useState(false);
 
-  // Month & Year Filter State
-  const [selectedMonth, setSelectedMonth] = useState('ALL');
+  // Calendar Date & Year Filter State
   const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState('');
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
@@ -75,25 +58,7 @@ export default function TransactionsTable({
     return Array.from(years).sort().reverse();
   }, [transactions]);
 
-  // Counts of transactions in each month
-  const monthCounts = useMemo(() => {
-    const counts = {};
-    (transactions || []).forEach((tx) => {
-      if (tx.date) {
-        const parts = String(tx.date).split('-');
-        const y = parts[0];
-        const m = parts[1];
-        if (selectedYear === 'ALL' || y === selectedYear) {
-          if (m) {
-            counts[m] = (counts[m] || 0) + 1;
-          }
-        }
-      }
-    });
-    return counts;
-  }, [transactions, selectedYear]);
-
-  // Filtered transactions based on role (Staff & Team Lead: Today only; Admin: calendar date or selected month and year)
+  // Filtered transactions based on role (Staff & Team Lead: Today only; Admin: calendar date or selected year)
   const filteredTransactions = useMemo(() => {
     if (role === 'staff' || role === 'team_lead') {
       return (transactions || []).filter((tx) => tx.date === todayStr);
@@ -103,15 +68,12 @@ export default function TransactionsTable({
       if (selectedDate) {
         return tx.date === selectedDate;
       }
-      if (!tx.date) return selectedMonth === 'ALL' && selectedYear === 'ALL';
-      const parts = String(tx.date).split('-');
-      const y = parts[0];
-      const m = parts[1];
+      if (!tx.date) return selectedYear === 'ALL';
+      const y = String(tx.date).split('-')[0];
       if (selectedYear !== 'ALL' && y !== selectedYear) return false;
-      if (selectedMonth !== 'ALL' && m !== selectedMonth) return false;
       return true;
     });
-  }, [transactions, selectedDate, selectedMonth, selectedYear, role, todayStr]);
+  }, [transactions, selectedDate, selectedYear, role, todayStr]);
 
   // Stats for the currently selected month / view
   const monthStats = useMemo(() => {
@@ -563,10 +525,10 @@ export default function TransactionsTable({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    const monthLabel = selectedMonth === 'ALL' ? 'All_Months' : (MONTHS.find(m => m.id === selectedMonth)?.short || selectedMonth);
+    const filterLabel = selectedDate || (selectedYear === 'ALL' ? 'All_Dates' : selectedYear);
     link.setAttribute(
       'download',
-      `FastCash_${currentSheet}_${monthLabel}_${new Date().toISOString().split('T')[0]}.csv`
+      `FastCash_${currentSheet}_${filterLabel}_${new Date().toISOString().split('T')[0]}.csv`
     );
     document.body.appendChild(link);
     link.click();
@@ -747,11 +709,10 @@ export default function TransactionsTable({
                 )}
               </div>
 
-              {(selectedMonth !== 'ALL' || selectedYear !== 'ALL' || selectedDate) && (
+              {(selectedYear !== 'ALL' || selectedDate) && (
                 <button
                   onClick={() => {
                     setSelectedDate('');
-                    setSelectedMonth('ALL');
                     setSelectedYear('ALL');
                   }}
                   className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center space-x-1 underline"
@@ -768,48 +729,9 @@ export default function TransactionsTable({
                 className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-50 border border-slate-300 px-3 py-1.5 rounded-lg transition shadow-sm"
               >
                 <span>📥</span>
-                <span>Download {selectedDate ? selectedDate : (selectedMonth === 'ALL' ? 'All' : MONTHS.find((m) => m.id === selectedMonth)?.short)} CSV</span>
+                <span>Download {selectedDate ? selectedDate : (selectedYear === 'ALL' ? 'All' : selectedYear)} CSV</span>
               </button>
             )}
-          </div>
-
-          {/* Scrollable Month Pills */}
-          <div className="flex items-center space-x-1.5 overflow-x-auto pb-1 custom-scrollbar pt-1">
-            <span className="text-xs font-bold uppercase text-slate-500 mr-1 flex-shrink-0">Month:</span>
-            {MONTHS.map((m) => {
-              const count = m.id === 'ALL' ? transactions.length : (monthCounts[m.id] || 0);
-              const isSelected = !selectedDate && selectedMonth === m.id;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => {
-                    setSelectedMonth(m.id);
-                    setSelectedDate('');
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all duration-150 flex items-center space-x-1.5 flex-shrink-0 ${
-                    isSelected
-                      ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30'
-                      : count > 0
-                      ? 'bg-white text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200 font-medium'
-                      : 'bg-white/60 text-slate-400 hover:bg-slate-100 border border-slate-200/60'
-                  }`}
-                  title={m.label}
-                >
-                  <span>{m.short}</span>
-                  {count > 0 && (
-                    <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                        isSelected
-                          ? 'bg-white/20 text-white'
-                          : 'bg-indigo-50 text-indigo-600 border border-indigo-200/50'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
           </div>
 
           {/* Filter Summary Banner */}
@@ -834,7 +756,7 @@ export default function TransactionsTable({
               ) : (
                 <>
                   <span className="font-semibold text-slate-800">
-                    📅 {selectedMonth === 'ALL' ? 'All Months' : MONTHS.find((m) => m.id === selectedMonth)?.label} {selectedYear !== 'ALL' ? selectedYear : ''} Ledger:
+                    📅 {selectedYear !== 'ALL' ? `${selectedYear} Year` : 'All Dates'} Ledger:
                   </span>
                 </>
               )}
@@ -977,18 +899,17 @@ export default function TransactionsTable({
               <tr>
                 <td colSpan={isAdmin ? 13 : 11} className="text-center py-12 text-slate-400">
                   <p className="font-semibold text-slate-600">
-                    No ledger entries found for {selectedDate ? selectedDate : (selectedMonth === 'ALL' ? currentSheet : `${MONTHS.find((m) => m.id === selectedMonth)?.label} (${currentSheet})`)}.
+                    No ledger entries found for {selectedDate ? selectedDate : `${selectedYear !== 'ALL' ? selectedYear + ' ' : ''}${currentSheet}`}.
                   </p>
                   <p className="text-xs mt-1">
-                    {selectedDate || selectedMonth !== 'ALL' || selectedYear !== 'ALL'
-                      ? 'No entries match this date or month/year filter.'
+                    {selectedDate || selectedYear !== 'ALL'
+                      ? 'No entries match this calendar date or year filter.'
                       : `Click "+ Add New ${currentSheet} Ledger Entry" to start recording data.`}
                   </p>
-                  {(selectedDate || selectedMonth !== 'ALL' || selectedYear !== 'ALL') && (
+                  {(selectedDate || selectedYear !== 'ALL') && (
                     <button
                       onClick={() => {
                         setSelectedDate('');
-                        setSelectedMonth('ALL');
                         setSelectedYear('ALL');
                       }}
                       className="mt-3 inline-flex items-center space-x-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition"

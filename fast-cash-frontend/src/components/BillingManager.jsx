@@ -2,22 +2,6 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
 
-const MONTHS = [
-  { id: 'ALL', short: 'All', label: 'All Months' },
-  { id: '01', short: 'Jan', label: 'January' },
-  { id: '02', short: 'Feb', label: 'February' },
-  { id: '03', short: 'Mar', label: 'March' },
-  { id: '04', short: 'Apr', label: 'April' },
-  { id: '05', short: 'May', label: 'May' },
-  { id: '06', short: 'Jun', label: 'June' },
-  { id: '07', short: 'Jul', label: 'July' },
-  { id: '08', short: 'Aug', label: 'August' },
-  { id: '09', short: 'Sep', label: 'September' },
-  { id: '10', short: 'Oct', label: 'October' },
-  { id: '11', short: 'Nov', label: 'November' },
-  { id: '12', short: 'Dec', label: 'December' },
-];
-
 export default function BillingManager({
   billingTransactions = [],
   activeBranch = 'Vijayawada',
@@ -30,7 +14,6 @@ export default function BillingManager({
   const isAdmin = role === 'admin';
   const canApprove = role === 'admin' || role === 'team_lead';
   // Filters state
-  const [selectedMonth, setSelectedMonth] = useState('ALL');
   const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL, PENDING, COMPLETED
@@ -166,24 +149,6 @@ export default function BillingManager({
     return Array.from(years).sort().reverse();
   }, [billingTransactions]);
 
-  // Counts of billing transactions in each month (scoped to selected year)
-  const monthCounts = useMemo(() => {
-    const counts = {};
-    (billingTransactions || []).forEach((b) => {
-      if (b.date) {
-        const parts = String(b.date).split('-');
-        const y = parts[0];
-        const m = parts[1];
-        if (selectedYear === 'ALL' || y === selectedYear) {
-          if (m) {
-            counts[m] = (counts[m] || 0) + 1;
-          }
-        }
-      }
-    });
-    return counts;
-  }, [billingTransactions, selectedYear]);
-
   // Filtered Billing Records
   const filteredRecords = useMemo(() => {
     return (billingTransactions || []).filter((item) => {
@@ -195,14 +160,11 @@ export default function BillingManager({
         if (selectedDate) {
           if (item.date !== selectedDate) return false;
         } else {
-          // Month & Year filter (Admin only)
+          // Year filter (Admin only)
           if (item.date) {
-            const parts = String(item.date).split('-');
-            const y = parts[0];
-            const m = parts[1];
+            const y = String(item.date).split('-')[0];
             if (selectedYear !== 'ALL' && y !== selectedYear) return false;
-            if (selectedMonth !== 'ALL' && m !== selectedMonth) return false;
-          } else if (selectedMonth !== 'ALL' || selectedYear !== 'ALL') {
+          } else if (selectedYear !== 'ALL') {
             return false;
           }
         }
@@ -231,7 +193,7 @@ export default function BillingManager({
       }
       return true;
     });
-  }, [billingTransactions, selectedDate, selectedMonth, selectedYear, statusFilter, searchQuery, role, todayStr]);
+  }, [billingTransactions, selectedDate, selectedYear, statusFilter, searchQuery, role, todayStr]);
 
   // Summary Metrics
   const metrics = useMemo(() => {
@@ -623,6 +585,9 @@ export default function BillingManager({
           <p className="text-lg font-extrabold text-purple-700 mt-1">
             ₹{metrics.totalSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
+          <span className="text-[11px] font-bold text-amber-700 mt-0.5 block">
+            Left to Swipe: ₹{Math.max(0, metrics.totalDue - metrics.totalSwipe).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </span>
         </div>
         {isAdmin && (
           <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200/80 col-span-2 md:col-span-1">
@@ -687,11 +652,10 @@ export default function BillingManager({
                   )}
                 </div>
 
-                {(selectedMonth !== 'ALL' || selectedYear !== 'ALL' || selectedDate) && (
+                {(selectedYear !== 'ALL' || selectedDate) && (
                   <button
                     onClick={() => {
                       setSelectedDate('');
-                      setSelectedMonth('ALL');
                       setSelectedYear('ALL');
                     }}
                     className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center space-x-1 underline"
@@ -724,45 +688,6 @@ export default function BillingManager({
               </div>
             </div>
 
-            {/* Scrollable Month Pills */}
-            <div className="flex items-center space-x-1.5 overflow-x-auto pb-1 custom-scrollbar pt-1">
-              <span className="text-xs font-bold uppercase text-slate-500 mr-1 flex-shrink-0">Month:</span>
-              {MONTHS.map((m) => {
-                const count = m.id === 'ALL' ? billingTransactions.length : (monthCounts[m.id] || 0);
-                const isSelected = !selectedDate && selectedMonth === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => {
-                      setSelectedMonth(m.id);
-                      setSelectedDate('');
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 flex-shrink-0 ${
-                      isSelected
-                        ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30'
-                        : count > 0
-                        ? 'bg-white text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200 font-medium'
-                        : 'bg-white/60 text-slate-400 hover:bg-slate-100 border border-slate-200/60'
-                    }`}
-                    title={m.label}
-                  >
-                    <span>{m.short}</span>
-                    {count > 0 && (
-                      <span
-                        className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                          isSelected
-                            ? 'bg-white/20 text-white'
-                            : 'bg-indigo-50 text-indigo-600 border border-indigo-200/50'
-                        }`}
-                      >
-                        {count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
             {/* Active Filter Indicator & Summary Banner */}
             <div className="flex flex-wrap items-center justify-between text-xs text-slate-600 pt-2 border-t border-slate-200/70 gap-2">
               <div className="flex items-center space-x-2">
@@ -785,7 +710,7 @@ export default function BillingManager({
                 ) : (
                   <>
                     <span className="font-semibold text-slate-800">
-                      📅 {selectedMonth === 'ALL' ? 'All Months' : MONTHS.find((m) => m.id === selectedMonth)?.label} {selectedYear !== 'ALL' ? selectedYear : ''} Bills Ledger:
+                      📅 {selectedYear !== 'ALL' ? `${selectedYear} Year` : 'All Dates'} Bills Ledger:
                     </span>
                   </>
                 )}
@@ -931,6 +856,25 @@ export default function BillingManager({
                       <div className="font-bold text-purple-800">
                         ₹{Number(item.total_swipe_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
+                      {Number(item.total_bill_amount || 0) > 0 && (() => {
+                        const leftToSwipe = Math.max(
+                          0,
+                          Number(item.total_bill_amount || 0) - Number(item.total_swipe_amount || 0)
+                        );
+                        return leftToSwipe > 0.01 ? (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                              ⏳ ₹{leftToSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} Left to Swipe
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              ✓ Fully Swiped
+                            </span>
+                          </div>
+                        );
+                      })()}
                       {swipeSplits.length > 0 && (
                         <div className="mt-1 space-y-0.5 text-[10px]">
                           {swipeSplits.map((sw, swIdx) => (
@@ -1003,16 +947,15 @@ export default function BillingManager({
                 <td colSpan={isAdmin ? 15 : 13} className="text-center py-12 text-slate-400 font-sans">
                   <p className="font-semibold text-slate-600">
                     No billing records found for {activeBranch}
-                    {selectedDate ? ` on ${selectedDate}` : (selectedMonth !== 'ALL' ? ` in ${MONTHS.find((m) => m.id === selectedMonth)?.label} ${selectedYear !== 'ALL' ? selectedYear : ''}` : '')}.
+                    {selectedDate ? ` on ${selectedDate}` : (selectedYear !== 'ALL' ? ` in ${selectedYear}` : '')}.
                   </p>
                   <p className="text-xs mt-1">
                     Click &quot;+ New Billing Case&quot; above to record credit card bill payment and rolling entries.
                   </p>
-                  {(selectedDate || selectedMonth !== 'ALL' || selectedYear !== 'ALL' || searchQuery || statusFilter !== 'ALL') && (
+                  {(selectedDate || selectedYear !== 'ALL' || searchQuery || statusFilter !== 'ALL') && (
                     <button
                       onClick={() => {
                         setSelectedDate('');
-                        setSelectedMonth('ALL');
                         setSelectedYear('ALL');
                         setSearchQuery('');
                         setStatusFilter('ALL');
@@ -1122,8 +1065,8 @@ function AddBillingModal({
     const activeUser = (currentUser || '').trim();
     if (activeUser) {
       setEmployee(activeUser);
-    } else if (staffOptions.length > 0 && !employee) {
-      setEmployee(staffOptions[0]);
+    } else if (staffOptions.length > 0) {
+      setEmployee((prev) => prev || staffOptions[0]);
     }
   }, [currentUser, staffOptions]);
 

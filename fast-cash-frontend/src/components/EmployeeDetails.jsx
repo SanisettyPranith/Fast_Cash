@@ -26,7 +26,7 @@ export default function EmployeeDetails({
 
   const [employeeSearch, setEmployeeSearch] = useState('');
   const [selectedEmployeeKey, setSelectedEmployeeKey] = useState('');
-  const [branchFilter, setBranchFilter] = useState('ALL'); // 'ALL' | 'Vijayawada' | 'Guntur'
+  const [branchFilter, setBranchFilter] = useState('ALL'); // 'ALL' | 'Vijayawada' | 'Bhavanipuram'
   const [recordTypeFilter, setRecordTypeFilter] = useState('all'); // 'all' | 'swipes' | 'bills'
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -643,7 +643,7 @@ export default function EmployeeDetails({
               >
                 <option value="ALL">All Branches (Career)</option>
                 <option value="Vijayawada">Vijayawada</option>
-                <option value="Guntur">Guntur</option>
+                <option value="Bhavanipuram">Bhavanipuram</option>
               </select>
 
               <select

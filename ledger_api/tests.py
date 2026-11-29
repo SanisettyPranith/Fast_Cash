@@ -197,10 +197,10 @@ class TransactionAPITests(TestCase):
             amount=2000,
             date=datetime.date.today(),
         )
-        # Create a today transaction in Guntur
-        today_gnt = Transaction.objects.create(
-            title='Today Guntur',
-            branch='Guntur',
+        # Create a today transaction in Bhavanipuram
+        today_bvp = Transaction.objects.create(
+            title='Today Bhavanipuram',
+            branch='Bhavanipuram',
             amount=3000,
             date=datetime.date.today(),
         )
@@ -215,7 +215,7 @@ class TransactionAPITests(TestCase):
         # Should only contain today's Vijayawada transaction
         returned_ids = [tx['id'] for tx in res.data]
         self.assertIn(today_vja.id, returned_ids)
-        self.assertNotIn(today_gnt.id, returned_ids)
+        self.assertNotIn(today_bvp.id, returned_ids)
         self.assertEqual(len(returned_ids), 1)
 
         # Staff user is blocked from DirectoryViewSet

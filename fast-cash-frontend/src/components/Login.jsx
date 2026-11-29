@@ -115,7 +115,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
           <div className="mt-10 bg-white/5 backdrop-blur-md border border-white/10 rounded-2xl p-5 shadow-2xl max-w-md space-y-4">
             <div className="flex items-center justify-between text-xs pb-3 border-b border-white/10">
               <span className="text-slate-400 uppercase font-semibold tracking-wider">Active Branches</span>
-              <span className="text-indigo-300 font-bold">Vijayawada &bull; Guntur</span>
+              <span className="text-indigo-300 font-bold">Vijayawada &bull; Bhavanipuram</span>
             </div>
 
             <div className="grid grid-cols-3 gap-3">

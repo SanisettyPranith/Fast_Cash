@@ -107,12 +107,12 @@ test('renders TransactionsTable with staff field, delete action, and branch-spec
   expect(screen.getByDisplayValue('₹ 80.00')).toBeInTheDocument();
 });
 
-test('changes staff options when switching between Vijayawada and Guntur based on directory', () => {
+test('changes staff options when switching between Vijayawada and Bhavanipuram based on directory', () => {
   const sampleDirectoryVijayawada = [
     { id: 1, name: 'NITHIN', branch: 'Vijayawada' },
   ];
-  const sampleDirectoryGuntur = [
-    { id: 2, name: 'KISHORE', branch: 'Guntur' },
+  const sampleDirectoryBhavanipuram = [
+    { id: 2, name: 'KISHORE', branch: 'Bhavanipuram' },
   ];
 
   const { rerender } = render(
@@ -132,14 +132,14 @@ test('changes staff options when switching between Vijayawada and Guntur based o
   rerender(
     <TransactionsTable
       transactions={[]}
-      currentSheet="Guntur"
+      currentSheet="Bhavanipuram"
       role="admin"
-      directory={sampleDirectoryGuntur}
+      directory={sampleDirectoryBhavanipuram}
       reloadData={jest.fn()}
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Guntur Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Bhavanipuram Ledger Entry/i }));
   expect(screen.getByText('KISHORE')).toBeInTheDocument();
   expect(screen.queryByText('RAMYA')).not.toBeInTheDocument();
 });
@@ -196,7 +196,7 @@ test('renders ChargesManager for admin with platform charges and add modal', () 
   expect(screen.getByRole('button', { name: /⚡ Add Platform Charge/i })).toBeInTheDocument();
 });
 
-test('filters transactions by month when clicking month filter buttons', () => {
+test('hides month pill buttons and filters transactions cleanly via calendar date picker', () => {
   const sampleTransactions = [
     {
       id: 1,
@@ -227,26 +227,26 @@ test('filters transactions by month when clicking month filter buttons', () => {
     />
   );
 
-  // Both records visible initially in All Months
+  // Month filter pills are removed
+  expect(screen.queryByText(/^MONTH:$/i)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Nov/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Dec/i })).not.toBeInTheDocument();
+
+  // Both records visible initially across All Years
   expect(screen.getByText('Nov Customer')).toBeInTheDocument();
   expect(screen.getByText('Dec Customer')).toBeInTheDocument();
 
-  // Click on "Nov" button
-  fireEvent.click(screen.getByRole('button', { name: /^Nov/i }));
-
-  // Only Nov Customer should be visible
+  // Filter using Calendar Date picker
+  const dateInput = screen.getByLabelText(/Filter by Date/i);
+  fireEvent.change(dateInput, { target: { value: '2026-11-19' } });
   expect(screen.getByText('Nov Customer')).toBeInTheDocument();
   expect(screen.queryByText('Dec Customer')).not.toBeInTheDocument();
 
-  // Click on "Dec" button
-  fireEvent.click(screen.getByRole('button', { name: /^Dec/i }));
-
-  // Only Dec Customer should be visible
+  fireEvent.change(dateInput, { target: { value: '2026-12-05' } });
   expect(screen.queryByText('Nov Customer')).not.toBeInTheDocument();
   expect(screen.getByText('Dec Customer')).toBeInTheDocument();
 
-  // Click on "All" button
-  fireEvent.click(screen.getByRole('button', { name: /^All/i }));
+  fireEvent.click(screen.getByRole('button', { name: /Clear Date/i }));
   expect(screen.getByText('Nov Customer')).toBeInTheDocument();
   expect(screen.getByText('Dec Customer')).toBeInTheDocument();
 });
@@ -464,7 +464,7 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
       user="Nithin"
       currentTab="transactions"
       setCurrentTab={jest.fn()}
-      currentSheet="Guntur"
+      currentSheet="Bhavanipuram"
       setCurrentSheet={jest.fn()}
       onLogout={jest.fn()}
     />
@@ -480,7 +480,7 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(screen.getByText('Assigned Branch')).toBeInTheDocument();
   expect(screen.getByText('Locked')).toBeInTheDocument();
-  expect(screen.getByText('Guntur')).toBeInTheDocument();
+  expect(screen.getByText('Bhavanipuram')).toBeInTheDocument();
 });
 
 test('restricts staff to today-only transactions and removes Month filter controls', () => {
@@ -795,7 +795,7 @@ test('BillingManager strictly caps card swipe withdrawals to Total Bill Due and 
 
   // Check Swiped Out and remaining swipeable
   expect(screen.getAllByText(/₹49,000\.00/i).length).toBeGreaterThan(0);
-  expect(screen.getByText(/4,51,000\.00 left to swipe/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/4,51,000\.00 left to swipe/i).length).toBeGreaterThan(0);
 
   // Dynamic max label and placeholder check: remaining is 5,00,000 - 49,000 = 4,51,000
   expect(screen.getByText(/max: ₹4,51,000\.00/i)).toBeInTheDocument();
@@ -2341,7 +2341,7 @@ test('BillingManager 0-previous-bills approval flow: Staff sends approval reques
 test('EmployeeDetails lets Admin search an employee and inspect lifetime career work and transactions', async () => {
   const sampleDir = [
     { id: 1, name: 'Nithin Kumar', username: 'nithin', branch: 'Vijayawada', category: 'Staff', is_active: true },
-    { id: 2, name: 'Kishore', username: 'kishore', branch: 'Guntur', category: 'Staff', is_active: true },
+    { id: 2, name: 'Kishore', username: 'kishore', branch: 'Bhavanipuram', category: 'Staff', is_active: true },
   ];
   const sampleSwipes = [
     {
@@ -2361,7 +2361,7 @@ test('EmployeeDetails lets Admin search an employee and inspect lifetime career 
     {
       id: 12,
       date: '2026-02-01',
-      branch: 'Guntur',
+      branch: 'Bhavanipuram',
       client_name: 'Kishore',
       customer_name: 'Suresh',
       payment_mode: 'BANKPAY',
@@ -2420,6 +2420,68 @@ test('EmployeeDetails lets Admin search an employee and inspect lifetime career 
   expect(screen.getByText(/strictly restricted to Administrators/i)).toBeInTheDocument();
 
   getSpy.mockRestore();
+});
+
+test('BillingManager shows remaining Left to Swipe amount when paid bill is partially swiped and Fully Swiped when matched', () => {
+  const bills = [
+    {
+      id: 101,
+      date: '2026-11-28',
+      branch: 'Vijayawada',
+      employee_name: 'NITHIN',
+      customer_name: 'Partial Swipe Client',
+      customer_phone: '9876543210',
+      total_bill_amount: '100000.00',
+      total_paid_amount: '100000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '97000.00',
+      bill_status: 'PENDING',
+      card_bank: 'AXIS',
+      card_network: 'VISA',
+      swipe_splits: [
+        { gateway: 'N1 PAY', sub_gateway: 'N TRAVEL', amount: 49000 },
+        { gateway: 'N1 PAY', sub_gateway: 'N TRAVEL', amount: 48000 },
+      ],
+    },
+    {
+      id: 102,
+      date: '2026-11-28',
+      branch: 'Vijayawada',
+      employee_name: 'NITHIN',
+      customer_name: 'Full Swipe Client',
+      customer_phone: '9876543211',
+      total_bill_amount: '100000.00',
+      total_paid_amount: '100000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '100000.00',
+      bill_status: 'COMPLETED',
+      card_bank: 'AXIS',
+      card_network: 'VISA',
+      swipe_splits: [
+        { gateway: 'BANKPAY', sub_gateway: 'PG 33', amount: 100000 },
+      ],
+    },
+  ];
+
+  render(
+    <BillingManager
+      billingTransactions={bills}
+      activeBranch="Vijayawada"
+      role="admin"
+      directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Month filter pills are also removed in BillingManager
+  expect(screen.queryByText(/^MONTH:$/i)).not.toBeInTheDocument();
+
+  // KPI summary card shows combined remaining Left to Swipe (200,000 - 197,000 = 3,000)
+  expect(screen.getByText(/Left to Swipe: ₹3,000\.00/i)).toBeInTheDocument();
+
+  // Per-row indicators for 97k swiped out of 100k vs 100k swiped out of 100k
+  expect(screen.getByText(/₹3,000\.00 Left to Swipe/i)).toBeInTheDocument();
+  expect(screen.getByText(/✓ Fully Swiped/i)).toBeInTheDocument();
 });
 
 
