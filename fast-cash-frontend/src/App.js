@@ -30,6 +30,7 @@ export default function App() {
   const [directory, setDirectory] = useState([]);
   const [platformCharges, setPlatformCharges] = useState([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     const isStaff = userRole === 'staff';
@@ -213,7 +214,7 @@ export default function App() {
   }
 
   return (
-    <div className="bg-slate-50 text-slate-800 antialiased h-screen flex overflow-hidden w-full">
+    <div className="app-shell bg-slate-50 text-slate-800 antialiased h-screen flex overflow-hidden w-full relative">
       <Sidebar 
         role={userRole} 
         user={currentUser}
@@ -222,11 +223,17 @@ export default function App() {
         currentSheet={currentSheet} 
         setCurrentSheet={handleSetCurrentSheet} 
         pendingApprovalsCount={pendingApprovalsCount}
-        onLogout={handleLogout} 
+        onLogout={handleLogout}
+        isOpen={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
       />
       <main className="flex-1 flex flex-col min-w-0 bg-slate-100 overflow-hidden">
-        <Header activeBranch={currentSheet} role={userRole} />
-        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
+        <Header
+          activeBranch={currentSheet}
+          role={userRole}
+          onMenuClick={() => setMobileMenuOpen((prev) => !prev)}
+        />
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-3 sm:p-6 space-y-4 sm:space-y-6 mobile-main-content">
           {currentTab === 'dashboard' && userRole === 'admin' && (
             <Dashboard 
               transactions={branchTransactions} 

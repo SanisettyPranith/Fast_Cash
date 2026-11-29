@@ -2484,5 +2484,67 @@ test('BillingManager shows remaining Left to Swipe amount when paid bill is part
   expect(screen.getByText(/✓ Fully Swiped/i)).toBeInTheDocument();
 });
 
+test('Header hamburger button and Sidebar mobile drawer open and close on tab selection', () => {
+  const Header = require('./components/Header').default;
+  const Sidebar = require('./components/Sidebar').default;
+  const onMenuClick = jest.fn();
+  const onClose = jest.fn();
+  const setCurrentTab = jest.fn();
+
+  const { rerender } = render(
+    <>
+      <Header activeBranch="Bhavanipuram" role="staff" onMenuClick={onMenuClick} />
+      <Sidebar
+        role="staff"
+        user="nithin"
+        currentTab="transactions"
+        setCurrentTab={setCurrentTab}
+        currentSheet="Bhavanipuram"
+        setCurrentSheet={jest.fn()}
+        onLogout={jest.fn()}
+        isOpen={false}
+        onClose={onClose}
+      />
+    </>
+  );
+
+  // Mobile menu toggle exists on Header and fires onMenuClick
+  fireEvent.click(screen.getByRole('button', { name: /Open navigation menu/i }));
+  expect(onMenuClick).toHaveBeenCalledTimes(1);
+
+  // When closed, drawer has off-screen mobile translate class
+  expect(screen.getByRole('complementary')).toHaveClass('-translate-x-full');
+
+  // Re-render open drawer
+  rerender(
+    <>
+      <Header activeBranch="Bhavanipuram" role="staff" onMenuClick={onMenuClick} />
+      <Sidebar
+        role="staff"
+        user="nithin"
+        currentTab="transactions"
+        setCurrentTab={setCurrentTab}
+        currentSheet="Bhavanipuram"
+        setCurrentSheet={jest.fn()}
+        onLogout={jest.fn()}
+        isOpen={true}
+        onClose={onClose}
+      />
+    </>
+  );
+
+  expect(screen.getByRole('complementary')).toHaveClass('translate-x-0');
+
+  // Selecting Bills Management switches tab and closes mobile drawer
+  fireEvent.click(screen.getByRole('button', { name: /Bills Management/i }));
+  expect(setCurrentTab).toHaveBeenCalledWith('billing');
+  expect(onClose).toHaveBeenCalled();
+
+  // Explicit close button also closes drawer
+  fireEvent.click(screen.getByRole('button', { name: /Close navigation menu/i }));
+  expect(onClose).toHaveBeenCalledTimes(2);
+});
+
+
 
 

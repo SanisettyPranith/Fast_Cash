@@ -322,12 +322,12 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
   );
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-6">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-6 space-y-4 sm:space-y-6">
       {/* Header & Add Button */}
       <div className="flex flex-wrap justify-between items-center gap-3">
         <div>
-          <div className="flex items-center space-x-2">
-            <h3 className="text-xl font-bold text-slate-900">Platform &amp; Gateway Charges</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-lg sm:text-xl font-bold text-slate-900">Platform &amp; Gateway Charges</h3>
             <span className="text-[10px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded border border-indigo-200">
               Admin &amp; Team Lead
             </span>
@@ -335,21 +335,21 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
               {displayCharges.length} Gateways
             </span>
           </div>
-          <p className="text-sm text-slate-500 mt-0.5">
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
             Configure primary gateways (N1 PAY, BANKPAY, DIGISEVA, FINKEDA, PAYBIJILI 9), IMPS transfer fees, and sub-gateway Our Charge (%) rates.
           </p>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Search gateway or sub-gateway..."
-            className="bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm w-44 sm:w-60"
+            className="bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm w-full sm:w-60"
           />
           {canManage && (
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto mobile-stack-actions">
               <button
                 onClick={handleRestoreDefaults}
                 className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 px-3 py-2 rounded-xl text-xs font-semibold shadow-sm transition flex items-center space-x-1.5 whitespace-nowrap cursor-pointer"

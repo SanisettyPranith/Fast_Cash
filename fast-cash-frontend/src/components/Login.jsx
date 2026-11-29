@@ -148,8 +148,8 @@ export default function Login({ onLogin, onLoginSuccess }) {
       </div>
 
       {/* Right Login Form Panel */}
-      <div className="w-full lg:w-1/2 flex items-center justify-center p-6 sm:p-12 xl:p-16 bg-slate-50">
-        <div className="w-full max-w-md bg-white rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-200/80 p-8 sm:p-10 space-y-6">
+      <div className="w-full lg:w-1/2 flex items-center justify-center p-4 sm:p-12 xl:p-16 bg-slate-50">
+        <div className="w-full max-w-md bg-white rounded-2xl sm:rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-200/80 p-5 sm:p-10 space-y-5 sm:space-y-6">
           {/* Mobile brand header */}
           <div className="lg:hidden flex items-center space-x-3 mb-2">
             <div className="h-9 w-9 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white text-base">

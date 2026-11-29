@@ -342,24 +342,24 @@ export default function BillingManager({
   };
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-6">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-6 space-y-4 sm:space-y-6">
       {/* Header & Action Toolbar */}
       <div className="flex flex-wrap justify-between items-center gap-3">
         <div>
-          <div className="flex items-center space-x-2">
-            <h3 className="text-xl font-bold text-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-lg sm:text-xl font-bold text-slate-800">
               {activeBranch} Bills Management &amp; Rolling Ledger
             </h3>
             <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded border border-emerald-200">
               Excel Grid Mode
             </span>
           </div>
-          <p className="text-sm text-slate-500 mt-0.5">
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
             Track multi-split credit card bill payments, live pending balances, and card withdrawal swipes in a single master record.
           </p>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto mobile-stack-actions">
           {(role === 'admin' || role === 'team_lead') && (
             <button
               onClick={handleExportCSV}
@@ -667,11 +667,11 @@ export default function BillingManager({
               </div>
 
               {/* Status & Search Controls */}
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm flex-1 sm:flex-none"
                 >
                   <option value="ALL">All Status</option>
                   <option value="PENDING">Pending Balance (&gt; ₹0)</option>
@@ -683,7 +683,7 @@ export default function BillingManager({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search customer, phone, card..."
-                  className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm w-48 sm:w-60"
+                  className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm w-full sm:w-60"
                 />
               </div>
             </div>
@@ -756,7 +756,7 @@ export default function BillingManager({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search customer, phone, card..."
-                className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 w-48 sm:w-60"
+                className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 w-full sm:w-60"
               />
             </div>
           </div>
@@ -765,7 +765,7 @@ export default function BillingManager({
 
       {/* Excel-like Table View */}
       <div className="overflow-x-auto border border-slate-200 rounded-xl shadow-inner">
-        <table className="w-full text-left text-xs text-slate-700 border-collapse">
+        <table className="w-full text-left text-xs text-slate-700 border-collapse mobile-compact-table">
           {/* Excel-style Header Row */}
           <thead className="bg-[#800000] text-[#ffff00] font-bold uppercase text-[11px] tracking-wider select-none">
             <tr>

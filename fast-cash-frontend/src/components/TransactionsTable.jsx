@@ -609,14 +609,14 @@ export default function TransactionsTable({
   };
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-6">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-6 space-y-4 sm:space-y-6">
       {/* Header & Action Buttons */}
       <div className="flex flex-wrap justify-between items-center gap-3">
         <div>
-          <h3 className="text-xl font-bold text-slate-800">{currentSheet} Branch Ledger Entries</h3>
-          <p className="text-sm text-slate-500">Active Branch: <strong className="text-indigo-600">{currentSheet}</strong></p>
+          <h3 className="text-lg sm:text-xl font-bold text-slate-800">{currentSheet} Branch Ledger Entries</h3>
+          <p className="text-xs sm:text-sm text-slate-500">Active Branch: <strong className="text-indigo-600">{currentSheet}</strong></p>
         </div>
-        <div className="flex items-center space-x-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto mobile-stack-actions">
           {(role === 'admin' || role === 'team_lead') && (
             <button
               onClick={handleDownloadCSV}
@@ -803,8 +803,8 @@ export default function TransactionsTable({
       )}
 
       {/* Ledger Table View */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm text-slate-600">
+      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <table className="w-full text-left text-xs sm:text-sm text-slate-600 mobile-compact-table">
           <thead className="bg-slate-900 text-white uppercase text-xs">
             <tr>
               <th className="p-3">Date</th>

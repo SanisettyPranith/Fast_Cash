@@ -234,7 +234,7 @@ export default function Dashboard({
 
         {items.length > 0 ? (
           <div className="overflow-x-auto pb-2">
-            <div className="min-w-[360px]">
+            <div className="min-w-[280px] sm:min-w-[360px]">
               {/* Plot Area */}
               <div className="flex items-stretch">
                 {/* Y-Axis Numbers */}
@@ -342,7 +342,7 @@ export default function Dashboard({
         </div>
 
         {/* Filter Pills */}
-        <div className="flex items-center space-x-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-sans">
+        <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-sans w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setActivityFilter('all')}

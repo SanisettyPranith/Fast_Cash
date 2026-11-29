@@ -307,7 +307,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
 
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-6">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-6 space-y-4 sm:space-y-6">
       {/* Top Admin Master Account Banner (Only visible to Admin) */}
       {isAdmin && (
         <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-md border border-slate-800">
@@ -316,7 +316,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
               🛡️
             </div>
             <div>
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h4 className="font-bold text-sm text-white">Administrator Master Account</h4>
                 <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">
                   Super Admin
@@ -328,7 +328,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
             </div>
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
             <div className="flex items-center space-x-1.5 bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-700 font-mono text-xs">
               <span className="text-slate-400 font-medium">admin :</span>
               <span className="font-bold text-slate-100">
@@ -373,7 +373,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
         </div>
 
         {/* Action Buttons: Add Team Lead and Add Staff */}
-        <div className="flex items-center space-x-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto mobile-stack-actions">
           {isAdmin && (
             <button
               type="button"
