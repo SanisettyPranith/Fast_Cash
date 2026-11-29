@@ -11,18 +11,8 @@ export default function Login({ onLogin, onLoginSuccess }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const fillDemo = (demoRole) => {
-    setRole(demoRole);
-    if (demoRole === 'admin') {
-      setUsername('admin');
-      setPassword('admin123');
-    } else if (demoRole === 'team_lead') {
-      setUsername('teamlead');
-      setPassword('lead123');
-    } else {
-      setUsername('nithin');
-      setPassword('password123');
-    }
+  const selectRole = (selectedRole) => {
+    setRole(selectedRole);
     setError('');
   };
 
@@ -181,7 +171,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
           <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-slate-100 rounded-xl border border-slate-200 text-xs font-bold">
             <button
               type="button"
-              onClick={() => fillDemo('admin')}
+              onClick={() => selectRole('admin')}
               className={`py-2 px-2 rounded-lg transition-all duration-200 flex items-center justify-center space-x-1 ${
                 role === 'admin'
                   ? 'bg-white text-indigo-600 shadow-sm'
@@ -193,7 +183,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
             </button>
             <button
               type="button"
-              onClick={() => fillDemo('team_lead')}
+              onClick={() => selectRole('team_lead')}
               className={`py-2 px-2 rounded-lg transition-all duration-200 flex items-center justify-center space-x-1 ${
                 role === 'team_lead'
                   ? 'bg-white text-indigo-600 shadow-sm'
@@ -205,7 +195,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
             </button>
             <button
               type="button"
-              onClick={() => fillDemo('staff')}
+              onClick={() => selectRole('staff')}
               className={`py-2 px-2 rounded-lg transition-all duration-200 flex items-center justify-center space-x-1 ${
                 role === 'staff'
                   ? 'bg-white text-indigo-600 shadow-sm'
@@ -215,34 +205,6 @@ export default function Login({ onLogin, onLoginSuccess }) {
               <span>💼</span>
               <span className="truncate">Branch Staff</span>
             </button>
-          </div>
-
-          {/* Quick Demo Pre-fill helper */}
-          <div className="flex items-center justify-between bg-indigo-50/70 border border-indigo-100 rounded-xl px-3.5 py-2 text-xs">
-            <span className="text-indigo-900 font-medium">Quick Fill Credentials:</span>
-            <div className="flex items-center space-x-1.5">
-              <button
-                type="button"
-                onClick={() => fillDemo('admin')}
-                className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-700 font-semibold hover:bg-indigo-600 hover:text-white transition"
-              >
-                admin
-              </button>
-              <button
-                type="button"
-                onClick={() => fillDemo('team_lead')}
-                className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-700 font-semibold hover:bg-indigo-600 hover:text-white transition"
-              >
-                team lead
-              </button>
-              <button
-                type="button"
-                onClick={() => fillDemo('staff')}
-                className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-700 font-semibold hover:bg-indigo-600 hover:text-white transition"
-              >
-                staff
-              </button>
-            </div>
           </div>
 
           {/* Error Notice */}

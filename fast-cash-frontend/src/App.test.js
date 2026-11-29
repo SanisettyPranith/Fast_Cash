@@ -830,18 +830,15 @@ test('BillingManager strictly caps card swipe withdrawals to Total Bill Due and 
   patchSpy.mockRestore();
 });
 
-test('renders Team Lead role and quick-fill on Login page, and pre-fills credentials', () => {
+test('renders Team Lead role switcher on Login page without Quick Fill credentials', () => {
   const Login = require('./components/Login').default;
   render(<Login onLogin={jest.fn()} />);
 
-  // Both segmented switcher and quick fill buttons for Team Lead exist
-  const teamLeadButtons = screen.getAllByRole('button', { name: /Team Lead/i });
-  expect(teamLeadButtons.length).toBe(2);
-
-  // Click quick fill for team lead
-  fireEvent.click(teamLeadButtons[1]);
-  expect(screen.getByDisplayValue('teamlead')).toBeInTheDocument();
-  expect(screen.getByDisplayValue('lead123')).toBeInTheDocument();
+  expect(screen.queryByText(/Quick Fill Credentials/i)).not.toBeInTheDocument();
+  const teamLeadBtn = screen.getByRole('button', { name: /Team Lead/i });
+  fireEvent.click(teamLeadBtn);
+  expect(screen.getByPlaceholderText('team lead')).toBeInTheDocument();
+  expect(screen.getByPlaceholderText('team lead').value).toBe('');
 });
 
 test('restricts staff from downloading CSV in BillingManager and TransactionsTable, while allowing team_lead and admin', () => {
@@ -1986,8 +1983,10 @@ test('Staff login lands directly on Card Swipe and hides Dashboard and Reports &
 
   render(<App />);
 
-  // Click Branch Staff quick-fill and submit login
+  // Select Branch Staff role, enter credentials, and submit login
   fireEvent.click(screen.getByRole('button', { name: /Branch Staff/i }));
+  fireEvent.change(screen.getByPlaceholderText('staff'), { target: { value: 'nithin' } });
+  fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'password123' } });
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
@@ -2014,7 +2013,9 @@ test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bi
 
   render(<App />);
 
-  fireEvent.click(screen.getAllByRole('button', { name: /Team Lead/i })[0]);
+  fireEvent.click(screen.getByRole('button', { name: /Team Lead/i }));
+  fireEvent.change(screen.getByPlaceholderText('team lead'), { target: { value: 'teamlead' } });
+  fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'lead123' } });
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
