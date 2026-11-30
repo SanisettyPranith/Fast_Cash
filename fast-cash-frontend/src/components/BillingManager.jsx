@@ -201,8 +201,23 @@ export default function BillingManager({
     const totalPaid = filteredRecords.reduce((acc, r) => acc + (Number(r.total_paid_amount) || 0), 0);
     const totalPending = filteredRecords.reduce((acc, r) => acc + (Number(r.pending_amount) || 0), 0);
     const totalSwipe = filteredRecords.reduce((acc, r) => acc + (Number(r.total_swipe_amount) || 0), 0);
+    const totalPendingSwipe = filteredRecords.reduce(
+      (acc, r) => acc + Math.max(0, (Number(r.total_bill_amount) || 0) - (Number(r.total_swipe_amount) || 0)),
+      0
+    );
+    const pendingSwipeBillsCount = filteredRecords.filter(
+      (r) => Math.max(0, (Number(r.total_bill_amount) || 0) - (Number(r.total_swipe_amount) || 0)) > 0.01
+    ).length;
     const totalProfit = filteredRecords.reduce((acc, r) => acc + (Number(r.total_profit) || 0), 0);
-    return { totalDue, totalPaid, totalPending, totalSwipe, totalProfit };
+    return {
+      totalDue,
+      totalPaid,
+      totalPending,
+      totalSwipe,
+      totalPendingSwipe,
+      pendingSwipeBillsCount,
+      totalProfit,
+    };
   }, [filteredRecords]);
 
   // Export CSV Handler (Restricted to Admin & Team Lead only)
@@ -561,7 +576,7 @@ export default function BillingManager({
       )}
 
       {/* Overview Metric Cards */}
-      <div className={`grid grid-cols-2 ${isAdmin ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-3.5`}>
+      <div className={`grid grid-cols-2 sm:grid-cols-3 ${isAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-3.5`}>
         <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
           <span className="text-[10px] uppercase font-bold text-slate-500">Total Bill Due</span>
           <p className="text-lg font-extrabold text-slate-800 mt-1">
@@ -585,12 +600,23 @@ export default function BillingManager({
           <p className="text-lg font-extrabold text-purple-700 mt-1">
             ₹{metrics.totalSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
-          <span className="text-[11px] font-bold text-amber-700 mt-0.5 block">
-            Left to Swipe: ₹{Math.max(0, metrics.totalDue - metrics.totalSwipe).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+        </div>
+        <div
+          data-testid="pending-swipe-balance-card"
+          className="bg-orange-50/80 p-3.5 rounded-xl border border-orange-200"
+        >
+          <span className="text-[10px] uppercase font-bold text-orange-800">Pending Swipe Balance</span>
+          <p className="text-lg font-extrabold text-orange-700 mt-1">
+            ₹{metrics.totalPendingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </p>
+          <span className="text-[11px] font-bold text-orange-700 mt-0.5 block">
+            {metrics.totalPendingSwipe > 0.01
+              ? `⏳ ${metrics.pendingSwipeBillsCount} ${metrics.pendingSwipeBillsCount === 1 ? 'bill' : 'bills'} left to swipe`
+              : '✓ All swipes completed'}
           </span>
         </div>
         {isAdmin && (
-          <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200/80 col-span-2 md:col-span-1">
+          <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200/80">
             <span className="text-[10px] uppercase font-bold text-emerald-800">Net Profit Made</span>
             <p className="text-lg font-extrabold text-emerald-700 mt-1">
               ₹{metrics.totalProfit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -718,10 +744,11 @@ export default function BillingManager({
                   {filteredRecords.length} {filteredRecords.length === 1 ? 'Record' : 'Records'}
                 </span>
               </div>
-              <div className="flex items-center space-x-3 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
                 <span>Due: <strong className="text-slate-900">₹{metrics.totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong></span>
                 <span>Paid: <strong className="text-blue-700">₹{metrics.totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong></span>
                 <span>Pending: <strong className="text-amber-700">₹{metrics.totalPending.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong></span>
+                <span>Pending Swipe: <strong className="text-orange-700">₹{metrics.totalPendingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong></span>
                 <span>Profit: <strong className="text-emerald-700">₹{metrics.totalProfit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong></span>
               </div>
             </div>

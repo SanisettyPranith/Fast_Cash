@@ -2476,8 +2476,11 @@ test('BillingManager shows remaining Left to Swipe amount when paid bill is part
   // Month filter pills are also removed in BillingManager
   expect(screen.queryByText(/^MONTH:$/i)).not.toBeInTheDocument();
 
-  // KPI summary card shows combined remaining Left to Swipe (200,000 - 197,000 = 3,000)
-  expect(screen.getByText(/Left to Swipe: ₹3,000\.00/i)).toBeInTheDocument();
+  // KPI summary card shows combined Pending Swipe Balance (200,000 - 197,000 = 3,000)
+  const pendingSwipeCard = screen.getByTestId('pending-swipe-balance-card');
+  expect(pendingSwipeCard).toHaveTextContent('Pending Swipe Balance');
+  expect(pendingSwipeCard).toHaveTextContent('₹3,000.00');
+  expect(pendingSwipeCard).toHaveTextContent(/1 bill left to swipe/i);
 
   // Per-row indicators for 97k swiped out of 100k vs 100k swiped out of 100k
   expect(screen.getByText(/₹3,000\.00 Left to Swipe/i)).toBeInTheDocument();
