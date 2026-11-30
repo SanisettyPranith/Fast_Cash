@@ -244,3 +244,42 @@ class Expense(models.Model):
     def __str__(self):
         return f"[{self.branch}] ₹{self.amount} by {self.logged_by} on {self.expense_date}"
 
+
+class CardToCardPayment(models.Model):
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    date = models.DateField(default=datetime.date.today, blank=True)
+    staff_name = models.CharField(max_length=150, blank=True, default='')
+    customer_name = models.CharField(max_length=150, blank=True, default='')
+    customer_phone = models.CharField(max_length=10, blank=True, default='')
+
+    # Source Card (Swiped Card) & Gateway
+    source_card_bank = models.CharField(max_length=100, blank=True, default='')
+    source_card_network = models.CharField(max_length=100, blank=True, default='')
+    source_card_last4 = models.CharField(max_length=4, blank=True, default='')
+    gateway = models.CharField(max_length=100, blank=True, default='')
+    sub_gateway = models.CharField(max_length=120, blank=True, default='')
+
+    # Target Card (Bill Paid To)
+    target_card_bank = models.CharField(max_length=100, blank=True, default='')
+    target_card_network = models.CharField(max_length=100, blank=True, default='')
+    target_card_last4 = models.CharField(max_length=4, blank=True, default='')
+
+    # Amounts & Charges
+    principal_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    customer_charge_rate = models.DecimalField(max_digits=6, decimal_places=2, default=0.00)
+    customer_payout_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    our_charge_rate = models.DecimalField(max_digits=6, decimal_places=2, default=0.00, blank=True, null=True)
+    platform_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, blank=True, null=True)
+    profit_made = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
+
+    payment_method = models.CharField(max_length=100, blank=True, default='IMPS')
+    remarks = models.CharField(max_length=255, blank=True, default='')
+    is_verified = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] C2C: {self.source_card_last4} -> {self.target_card_last4} (₹{self.principal_amount})"
+

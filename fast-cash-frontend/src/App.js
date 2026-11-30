@@ -11,6 +11,7 @@ import ChargesManager from './components/ChargesManager';
 import Reports from './components/Reports';
 import AttendanceManager from './components/AttendanceManager';
 import ExpensesManager from './components/ExpensesManager';
+import CardToCardPayment from './components/CardToCardPayment';
 import { 
   getTransactions, 
   getDirectory, 
@@ -18,18 +19,20 @@ import {
   getBillingTransactions,
   getBillingApprovals,
   getExpenses,
+  getCardToCardPayments,
   setAuthHeaders 
 } from './api';
 
 const AUTH_SESSION_KEY = 'fastcash_auth_session';
+const SESSION_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour session timeout
 
 const isTabAllowedForRole = (role, tab) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'billing', 'attendance', 'expenses', 'charges'].includes(tab);
+    return ['transactions', 'billing', 'card-to-card', 'attendance', 'expenses', 'charges'].includes(tab);
   }
-  return ['transactions', 'billing', 'attendance', 'expenses'].includes(tab);
+  return ['transactions', 'billing', 'card-to-card', 'attendance', 'expenses'].includes(tab);
 };
 
 const readSavedSession = () => {
@@ -38,7 +41,12 @@ const readSavedSession = () => {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || !parsed.isAuthenticated || !parsed.userRole) return null;
-    return parsed;
+    const expiresAt = parsed.expiresAt || ((parsed.loginTimestamp || 0) + SESSION_TIMEOUT_MS);
+    if (!expiresAt || Date.now() >= expiresAt) {
+      window.localStorage.removeItem(AUTH_SESSION_KEY);
+      return null;
+    }
+    return { ...parsed, expiresAt };
   } catch {
     return null;
   }
@@ -52,6 +60,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(() => savedSession?.currentUser || 'Administrator');
   const [loginUsername, setLoginUsername] = useState(() => savedSession?.loginUsername || '');
   const [userProfile, setUserProfile] = useState(() => savedSession?.userProfile || null);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState(() => savedSession?.expiresAt || 0);
   const [currentSheet, setCurrentSheet] = useState(() => savedSession?.currentSheet || 'Vijayawada');
   const [currentTab, setCurrentTab] = useState(() => {
     const r = savedSession?.userRole || 'admin';
@@ -76,6 +85,7 @@ export default function App() {
   const [directory, setDirectory] = useState([]);
   const [platformCharges, setPlatformCharges] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [cardToCardPayments, setCardToCardPayments] = useState([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -151,6 +161,16 @@ export default function App() {
       }
     } catch (eErr) {
       console.warn('Could not fetch expenses:', eErr);
+    }
+
+    // 7. Fetch Card to Card payments
+    try {
+      const c2cRes = await getCardToCardPayments(queryParams);
+      if (Array.isArray(c2cRes.data)) {
+        setCardToCardPayments(c2cRes.data);
+      }
+    } catch (c2cErr) {
+      console.warn('Could not fetch card-to-card payments:', c2cErr);
     }
   }, [userRole, currentSheet, currentUser]);
 
@@ -232,10 +252,53 @@ export default function App() {
     });
   }, [expenses, currentSheet, userRole]);
 
-  // Persist authenticated session & active tab/branch across page reloads
+  const branchCardToCard = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return cardToCardPayments.filter((rec) => {
+      const b = (rec.branch || '').toLowerCase();
+      const target = currentSheet.toLowerCase();
+      const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
+      if (!matchBranch) return false;
+      if (userRole === 'staff' || userRole === 'team_lead') {
+        return String(rec.date || '').slice(0, 10) === todayStr;
+      }
+      return true;
+    });
+  }, [cardToCardPayments, currentSheet, userRole]);
+
+  const handleLogout = useCallback(() => {
+    try {
+      window.localStorage.removeItem(AUTH_SESSION_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setAuthHeaders({});
+    setIsAuthenticated(false);
+    setLoginUsername('');
+    setUserProfile(null);
+    setSessionExpiresAt(0);
+    setCurrentTab('dashboard');
+  }, []);
+
+  // Automatically log out after 1 hour of login
+  useEffect(() => {
+    if (!isAuthenticated || !sessionExpiresAt) return;
+    const remainingMs = sessionExpiresAt - Date.now();
+    if (remainingMs <= 0) {
+      handleLogout();
+      return;
+    }
+    const timer = setTimeout(() => {
+      handleLogout();
+    }, remainingMs);
+    return () => clearTimeout(timer);
+  }, [isAuthenticated, sessionExpiresAt, handleLogout]);
+
+  // Persist authenticated session & active tab/branch across page reloads (with 1-hr expiry)
   useEffect(() => {
     try {
       if (isAuthenticated) {
+        const exp = sessionExpiresAt || Date.now() + SESSION_TIMEOUT_MS;
         window.localStorage.setItem(
           AUTH_SESSION_KEY,
           JSON.stringify({
@@ -246,6 +309,7 @@ export default function App() {
             userProfile,
             currentTab,
             currentSheet,
+            expiresAt: exp,
           })
         );
       } else {
@@ -254,7 +318,7 @@ export default function App() {
     } catch {
       // ignore storage quota/privacy mode errors
     }
-  }, [isAuthenticated, userRole, currentUser, loginUsername, userProfile, currentTab, currentSheet]);
+  }, [isAuthenticated, userRole, currentUser, loginUsername, userProfile, currentTab, currentSheet, sessionExpiresAt]);
 
   const handleLogin = (role, branch, name, username, profile = null) => {
     const assignedRole = role || 'staff';
@@ -262,12 +326,14 @@ export default function App() {
     const assignedName = name || 'Administrator';
     const loginUser = username || assignedName;
     const defaultTab = assignedRole === 'admin' ? 'dashboard' : 'transactions';
+    const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
 
     setUserRole(assignedRole);
     setCurrentSheet(assignedBranch);
     setCurrentUser(assignedName);
     setLoginUsername(loginUser);
     setUserProfile(profile);
+    setSessionExpiresAt(expiresAt);
     setCurrentTab(defaultTab);
     setAuthHeaders({
       role: assignedRole,
@@ -285,6 +351,7 @@ export default function App() {
           userProfile: profile,
           currentTab: defaultTab,
           currentSheet: assignedBranch,
+          expiresAt,
         })
       );
     } catch {
@@ -293,37 +360,8 @@ export default function App() {
     setIsAuthenticated(true);
   };
 
-  const handleLogout = () => {
-    try {
-      window.localStorage.removeItem(AUTH_SESSION_KEY);
-    } catch {
-      // ignore storage errors
-    }
-    setAuthHeaders({});
-    setIsAuthenticated(false);
-    setLoginUsername('');
-    setUserProfile(null);
-    setCurrentTab('dashboard');
-  };
-
   const handleSetCurrentTab = (tab) => {
-    if (
-      userRole === 'staff' &&
-      tab !== 'transactions' &&
-      tab !== 'billing' &&
-      tab !== 'attendance' &&
-      tab !== 'expenses'
-    ) {
-      return;
-    }
-    if (
-      userRole === 'team_lead' &&
-      tab !== 'transactions' &&
-      tab !== 'billing' &&
-      tab !== 'attendance' &&
-      tab !== 'expenses' &&
-      tab !== 'charges'
-    ) {
+    if (!isTabAllowedForRole(userRole, tab)) {
       return;
     }
     setCurrentTab(tab);
@@ -390,6 +428,17 @@ export default function App() {
               platformCharges={platformCharges}
               role={userRole}
               currentUser={currentUser}
+              reloadData={loadData}
+            />
+          )}
+          {currentTab === 'card-to-card' && (
+            <CardToCardPayment
+              cardToCardPayments={branchCardToCard}
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              directory={branchDirectory}
+              platformCharges={platformCharges}
               reloadData={loadData}
             />
           )}

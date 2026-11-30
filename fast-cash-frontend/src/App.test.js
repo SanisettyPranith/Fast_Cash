@@ -90,7 +90,7 @@ test('renders TransactionsTable with staff field, delete action, and branch-spec
   expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
 
   // Open modal and test auto-calculation
-  const addBtn = screen.getByText(/\+ Add New Vijayawada Ledger Entry/i);
+  const addBtn = screen.getByText(/\+ New Swipe Entry/i);
   fireEvent.click(addBtn);
 
   const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
@@ -125,7 +125,7 @@ test('changes staff options when switching between Vijayawada and Bhavanipuram b
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
   expect(screen.getByText('NITHIN')).toBeInTheDocument();
   expect(screen.queryByText('PRATHYUSHA')).not.toBeInTheDocument();
 
@@ -139,7 +139,7 @@ test('changes staff options when switching between Vijayawada and Bhavanipuram b
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Bhavanipuram Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
   expect(screen.getByText('KISHORE')).toBeInTheDocument();
   expect(screen.queryByText('RAMYA')).not.toBeInTheDocument();
 });
@@ -159,7 +159,7 @@ test('auto-deducts platform charge from profit in TransactionsTable', () => {
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
   const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
   const custRateInput = screen.getByPlaceholderText(/e\.g\. 1\.50/i);
@@ -325,10 +325,10 @@ test('renders BillingManager with Excel grid, pending amount, and status pill', 
   );
 
   // Headers and UI elements
-  expect(screen.getByText(/Vijayawada Bills Management & Rolling Ledger/i)).toBeInTheDocument();
+  expect(screen.getByText(/Vijayawada Credit Bill Payment & Rolling Ledger/i)).toBeInTheDocument();
   expect(screen.getByText('SHAIK CHINNA')).toBeInTheDocument();
   expect(screen.getByText(/48,000.00 PENDING/i)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /\+ New Billing Case/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
 
   // Test opening Edit modal
@@ -450,8 +450,8 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
 
   // Admin sees Dashboard, Card Swipe, Bills Management, Employee Management, Employee Details, Charges, Reports & P&L, and dropdown
   expect(screen.getByText('Dashboard')).toBeInTheDocument();
-  expect(screen.getByText('Card Swipe')).toBeInTheDocument();
-  expect(screen.getByText('Bills Management')).toBeInTheDocument();
+  expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
+  expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
   expect(screen.getByText('Employee Management')).toBeInTheDocument();
   expect(screen.getByText('Employee Details')).toBeInTheDocument();
   expect(screen.getByText('Reports & P&L')).toBeInTheDocument();
@@ -470,8 +470,8 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
     />
   );
 
-  expect(screen.getByText('Card Swipe')).toBeInTheDocument();
-  expect(screen.getByText('Bills Management')).toBeInTheDocument();
+  expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
+  expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
   expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
   expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
   expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
@@ -535,7 +535,7 @@ test('renders card verification radio options in Add Transaction modal', () => {
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
   expect(screen.getByText(/Card Details Verification/i)).toBeInTheDocument();
   expect(screen.getByText(/Verified \(Checked\)/i)).toBeInTheDocument();
   expect(screen.getByText(/Unverified \(Unchecked\)/i)).toBeInTheDocument();
@@ -576,10 +576,10 @@ test('opens New Billing Case with 2-step flow without cancel button and auto-adv
   );
 
   // Click "+ New Billing Case"
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
 
   // Step 1 assertions
-  expect(screen.getByText(/New Credit Card Billing Case/i)).toBeInTheDocument();
+  expect(screen.getByText(/New Credit Card Bill Payment \(Vijayawada\)/i)).toBeInTheDocument();
   expect(screen.getByText(/Step 1 of 2/i)).toBeInTheDocument();
   // Cancel button should NOT exist on this page
   expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument();
@@ -1046,8 +1046,8 @@ test('Team Lead sees Card Swipe, Bills Management, Charges, and branch switcher,
   );
 
   // Team Lead sees Card Swipe, Bills Management, and Charges
-  expect(screen.getByText('Card Swipe')).toBeInTheDocument();
-  expect(screen.getByText('Bills Management')).toBeInTheDocument();
+  expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
+  expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
   expect(screen.getByText('Charges')).toBeInTheDocument();
 
   // Dashboard, Employee Management, Employee Details, and Reports & P&L are hidden for Team Lead
@@ -1094,7 +1094,7 @@ test('BillingManager Step 1: Phone number 1st priority, mandatory Card Last 4 di
   );
 
   // Open modal
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
 
   // 1. Phone number is 1st priority and Last 4 digits is mandatory side-by-side at top
   expect(screen.getByText(/Customer Mobile Number \*/i)).toBeInTheDocument();
@@ -1154,7 +1154,7 @@ test('BillingManager: Restricts Staff from adding case for new customer with 0 p
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
 
   // Enter phone to fetch customer
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
@@ -1182,7 +1182,7 @@ test('BillingManager: Restricts Staff from adding case for new customer with 0 p
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
     target: { value: '9988776655' },
   });
@@ -1302,7 +1302,7 @@ test("TransactionsTable: defaults staff/employee to logged-in currentUser instea
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
   const staffSelect = screen.getByLabelText(/Staff \/ Employee/i);
   expect(staffSelect.value).toBe('Administrator');
@@ -1324,7 +1324,7 @@ test("BillingManager: defaults employee to logged-in currentUser instead of dire
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
 
   const employeeSelect = screen.getByLabelText(/Staff \/ Employee/i);
   expect(employeeSelect.value).toBe('Administrator');
@@ -1350,7 +1350,7 @@ test("Card Swipe Modal: Phone 1st priority & Last 4 digits side-by-side, no perm
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
   // Check Phone number and Last 4 digits are side-by-side priority fields
   expect(screen.getByText(/1st Priority/i)).toBeInTheDocument();
@@ -1387,7 +1387,7 @@ test("Card Swipe Modal: Customer Amount is copiable with copy button and Date is
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
   // Verify date is fixed to today and disabled
   const dateInput = screen.getByDisplayValue(new Date().toISOString().split('T')[0]);
@@ -1424,7 +1424,7 @@ test("Card Swipe Modal: Cancelling resets all form inputs completely so reopenin
   );
 
   // 1. Open modal
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
   const phoneInput = screen.getByPlaceholderText(/10 digits/i);
   const last4Input = screen.getByPlaceholderText(/4567/i);
@@ -1446,13 +1446,13 @@ test("Card Swipe Modal: Cancelling resets all form inputs completely so reopenin
   fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
 
   // Modal should be closed
-  expect(screen.queryByText(/📄 Add New Vijayawada Ledger Entry/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/💳 New Swipe Entry \(Vijayawada\)/i)).not.toBeInTheDocument();
 
   // 4. Click Add New again
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
   // Modal should be open with completely clean fields
-  expect(screen.getByText(/📄 Add New Vijayawada Ledger Entry/i)).toBeInTheDocument();
+  expect(screen.getByText(/💳 New Swipe Entry \(Vijayawada\)/i)).toBeInTheDocument();
   const reopenedPhone = screen.getByPlaceholderText(/10 digits/i);
   const reopenedLast4 = screen.getByPlaceholderText(/4567/i);
   const reopenedCustomerName = screen.getByPlaceholderText(/Rajesh Kumar/i);
@@ -1489,7 +1489,7 @@ test("Card Swipe Modal: Backspacing or clearing phone number allows deletion and
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
   const phoneInput = screen.getByPlaceholderText(/10 digits/i);
   const last4Input = screen.getByPlaceholderText(/4567/i);
@@ -1542,7 +1542,7 @@ test("BillingManager Modal: Backspacing or clearing phone number allows deletion
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
 
   const phoneInput = screen.getByPlaceholderText(/e\.g\. 9704414567/i);
   const last4Input = screen.getByPlaceholderText(/^e\.g\. 4567$/i);
@@ -1991,12 +1991,12 @@ test('Staff login lands directly on Card Swipe and hides Dashboard and Reports &
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
-    expect(screen.getByText('Card Swipe')).toBeInTheDocument();
-    expect(screen.getByText('Bills Management')).toBeInTheDocument();
+    expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
+    expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
     expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
     expect(screen.queryByText(/Today's Transaction Progress/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Vijayawada Branch • Card Swipe & Billing/i)).toBeInTheDocument();
+    expect(screen.getByText(/Vijayawada Branch • Credit Swipe & Credit Bill Payment/i)).toBeInTheDocument();
   });
   unmount();
   window.localStorage.removeItem('fastcash_auth_session');
@@ -2023,13 +2023,13 @@ test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bi
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
-    expect(screen.getByText('Card Swipe')).toBeInTheDocument();
-    expect(screen.getByText('Bills Management')).toBeInTheDocument();
+    expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
+    expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
     expect(screen.getByText('Charges')).toBeInTheDocument();
     expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
     expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
-    expect(screen.getByText(/Vijayawada Branch • Card Swipe, Billing & Charges/i)).toBeInTheDocument();
+    expect(screen.getByText(/Vijayawada Branch • Credit Swipe, Credit Bill Payment & Charges/i)).toBeInTheDocument();
   });
   unmount();
   window.localStorage.removeItem('fastcash_auth_session');
@@ -2082,7 +2082,7 @@ test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin an
   expect(screen.getByText('Payment Method')).toBeInTheDocument();
   expect(screen.getByText('N TRAVEL')).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
   // Sub-gateway N TRAVEL auto-fills Our / Original Charges (%) to 1.56
   expect(screen.getByPlaceholderText(/e\.g\. 0\.80/i).value).toBe('1.56');
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '10000' } });
@@ -2109,7 +2109,7 @@ test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin an
   expect(screen.queryByText('Profit (₹)')).not.toBeInTheDocument();
   expect(screen.queryByText(/Net Profit:/i)).not.toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Vijayawada Ledger Entry/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
   expect(screen.getByLabelText(/^Gateway/i)).toBeInTheDocument();
   expect(screen.getByLabelText(/Sub-Gateway/i)).toBeInTheDocument();
   expect(screen.getByLabelText(/Payment Method/i)).toBeInTheDocument();
@@ -2245,7 +2245,7 @@ test('BillingManager 0-previous-bills approval flow: Staff sends approval reques
     />
   );
 
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Billing Case/i }));
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
     target: { value: '9346097371' },
   });
@@ -2545,7 +2545,7 @@ test('Header hamburger button and Sidebar mobile drawer open and close on tab se
   expect(screen.getByRole('complementary')).toHaveClass('translate-x-0');
 
   // Selecting Bills Management switches tab and closes mobile drawer
-  fireEvent.click(screen.getByRole('button', { name: /Bills Management/i }));
+  fireEvent.click(screen.getByRole('button', { name: /Credit Bill Payment/i }));
   expect(setCurrentTab).toHaveBeenCalledWith('billing');
   expect(onClose).toHaveBeenCalled();
 
@@ -2804,13 +2804,13 @@ test('Reloading page preserves active user session, branch, and current tab inst
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
-    expect(screen.getByText('Bills Management')).toBeInTheDocument();
+    expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
   });
 
-  fireEvent.click(screen.getAllByRole('button', { name: /Bills Management/i })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: /Credit Bill Payment/i })[0]);
   const sidebarSelect = screen.getByRole('complementary').querySelector('select');
   fireEvent.change(sidebarSelect, { target: { value: 'Bhavanipuram' } });
-  expect(screen.getByText(/Bhavanipuram Bills Management & Rolling Ledger/i)).toBeInTheDocument();
+  expect(screen.getByText(/Bhavanipuram Credit Bill Payment & Rolling Ledger/i)).toBeInTheDocument();
 
   // Simulate full browser reload (unmount + remount <App />)
   unmount();
@@ -2818,7 +2818,7 @@ test('Reloading page preserves active user session, branch, and current tab inst
 
   // Should remain on Bhavanipuram Bills Management, NOT redirect to Welcome Back login
   expect(screen.queryByText(/Welcome Back/i)).not.toBeInTheDocument();
-  expect(screen.getByText(/Bhavanipuram Bills Management & Rolling Ledger/i)).toBeInTheDocument();
+  expect(screen.getByText(/Bhavanipuram Credit Bill Payment & Rolling Ledger/i)).toBeInTheDocument();
 
   // Clicking Sign Out clears saved session and returns to Login
   fireEvent.click(screen.getByRole('button', { name: /Sign Out/i }));
@@ -2826,6 +2826,99 @@ test('Reloading page preserves active user session, branch, and current tab inst
   expect(window.localStorage.getItem('fastcash_auth_session')).toBeNull();
 
   postSpy.mockRestore();
+});
+
+test('TransactionsTable strictly limits phone to 10 digits and waits for Customer Charges (%) before showing Customer Amount', () => {
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+
+  // 1. Entering 11+ digits strictly truncates at 10 digits
+  const phoneInput = screen.getByPlaceholderText(/10 digits/i);
+  fireEvent.change(phoneInput, { target: { value: '987654321098' } });
+  expect(phoneInput.value).toBe('9876543210');
+  expect(phoneInput).toHaveAttribute('maxLength', '10');
+
+  // 2. Entering Principal Amount alone keeps Customer Amount empty until Customer Charges (%) is filled
+  const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
+  const custAmountInput = screen.getByPlaceholderText(/Enter Customer Charges %/i);
+  fireEvent.change(principalInput, { target: { value: '10000' } });
+  expect(custAmountInput.value).toBe('');
+
+  // 3. Now enter Customer Charges = 2.5 -> Customer Amount displays ₹ 9750.00
+  const custRateInput = screen.getByPlaceholderText(/e\.g\. 1\.50/i);
+  fireEvent.change(custRateInput, { target: { value: '2.5' } });
+  expect(screen.getByDisplayValue('₹ 9750.00')).toBeInTheDocument();
+});
+
+test('Session expires after 1 hour and redirects back to Login on reload', () => {
+  const expiredTime = Date.now() - 1000;
+  window.localStorage.setItem(
+    'fastcash_auth_session',
+    JSON.stringify({
+      isAuthenticated: true,
+      userRole: 'admin',
+      currentUser: 'Administrator',
+      currentTab: 'billing',
+      currentSheet: 'Vijayawada',
+      expiresAt: expiredTime,
+    })
+  );
+
+  render(<App />);
+  expect(screen.getByText(/Welcome Back/i)).toBeInTheDocument();
+  expect(window.localStorage.getItem('fastcash_auth_session')).toBeNull();
+});
+
+test('CardToCardPayment page renders, enforces 10-digit mobile, and calculates net transfer after Customer Charges %', () => {
+  const CardToCardPayment = require('./components/CardToCardPayment').default;
+  const Sidebar = require('./components/Sidebar').default;
+
+  const { unmount } = render(
+    <Sidebar
+      role="staff"
+      user="nithin"
+      currentTab="card-to-card"
+      setCurrentTab={jest.fn()}
+      currentSheet="Vijayawada"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+  expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
+  expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
+  expect(screen.getByText('Card to Card Payment')).toBeInTheDocument();
+  unmount();
+
+  render(
+    <CardToCardPayment
+      cardToCardPayments={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="nithin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Card to Card Payment/i }));
+  const phoneInput = screen.getByPlaceholderText(/e\.g\. 9876543210/i);
+  fireEvent.change(phoneInput, { target: { value: '91234567899' } });
+  expect(phoneInput.value).toBe('9123456789');
+
+  const principalInput = screen.getByPlaceholderText(/e\.g\. 50000/i);
+  const payoutInput = screen.getByPlaceholderText(/Enter Customer Charges %/i);
+  fireEvent.change(principalInput, { target: { value: '50000' } });
+  expect(payoutInput.value).toBe('');
+
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 2\.50/i), { target: { value: '2.5' } });
+  expect(screen.getByDisplayValue('₹ 48750.00')).toBeInTheDocument();
 });
 
 

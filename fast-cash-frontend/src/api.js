@@ -96,4 +96,8 @@ export const setExpenseStatus = (id, status) => API.post(`expenses/${id}/set-sta
 
 export const getGatewayWallets = (params) => API.get('gateway-wallets/', { params });
 
+export const getCardToCardPayments = (params) => API.get('card-to-card/', { params });
+export const createCardToCardPayment = (data) => API.post('card-to-card/', data);
+export const deleteCardToCardPayment = (id) => API.delete(`card-to-card/${id}/`);
+
 export default API;

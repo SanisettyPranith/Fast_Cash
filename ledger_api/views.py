@@ -25,6 +25,7 @@ from .models import (
     BranchOfficeConfig,
     AttendanceRecord,
     Expense,
+    CardToCardPayment,
 )
 from .serializers import (
     TransactionSerializer,
@@ -35,6 +36,7 @@ from .serializers import (
     BranchOfficeConfigSerializer,
     AttendanceRecordSerializer,
     ExpenseSerializer,
+    CardToCardPaymentSerializer,
 )
 
 def normalize_col(header):
@@ -1801,3 +1803,64 @@ def gateway_wallets_view(request):
         'total_balance': total_balance,
         'wallets': wallets,
     }, status=status.HTTP_200_OK)
+
+
+class CardToCardPaymentViewSet(viewsets.ModelViewSet):
+    serializer_class = CardToCardPaymentSerializer
+
+    def _enrich_data(self, validated_data, role):
+        principal = Decimal(str(validated_data.get('principal_amount') or 0))
+        rate = Decimal(str(validated_data.get('customer_charge_rate') or 0))
+        gateway_name = validated_data.get('gateway') or ''
+        sub_gateway_name = validated_data.get('sub_gateway') or ''
+        payment_method = validated_data.get('payment_method') or ''
+
+        payout = (principal - (principal * (rate / Decimal('100')))).quantize(Decimal('0.01'))
+        validated_data['customer_payout_amount'] = payout
+
+        is_restricted = role in ('staff', 'team_lead')
+        explicit_orig = validated_data.get('our_charge_rate')
+        if is_restricted or explicit_orig is None:
+            our_rate, gateway_fee = resolve_gateway_charges(
+                gateway_name, sub_gateway_name, payment_method, principal
+            )
+            gross_profit = principal * ((rate - our_rate) / Decimal('100'))
+            net_profit = (gross_profit - gateway_fee).quantize(Decimal('0.01'))
+            validated_data['our_charge_rate'] = our_rate
+            validated_data['platform_charge'] = gateway_fee
+            validated_data['profit_made'] = net_profit
+        return validated_data
+
+    def perform_create(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        enriched = self._enrich_data(dict(serializer.validated_data), role)
+        serializer.save(**enriched)
+
+    def perform_update(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role in ('staff', 'team_lead'):
+            enriched = self._enrich_data(dict(serializer.validated_data), role)
+            serializer.save(**enriched)
+        else:
+            serializer.save()
+
+    def get_queryset(self):
+        qs = CardToCardPayment.objects.all().order_by('-date', '-id')
+        role, user_branch, _ = get_requester_info(self.request)
+        if role in ('staff', 'team_lead'):
+            qs = qs.filter(date=datetime.date.today())
+            branch = user_branch if role == 'staff' else self.request.query_params.get('branch')
+            if branch:
+                qs = qs.filter(branch__iexact=branch)
+            return qs
+
+        branch = self.request.query_params.get('branch')
+        if branch:
+            qs = qs.filter(branch__iexact=branch)
+        year = self.request.query_params.get('year')
+        if year:
+            qs = qs.filter(date__year=year)
+        date_param = self.request.query_params.get('date')
+        if date_param:
+            qs = qs.filter(date=date_param)
+        return qs

@@ -130,12 +130,12 @@ export default function TransactionsTable({
   // Track whether phone or last4 were auto-filled by lookup so backspacing can clear cleanly
   const autoFilledRef = useRef({ phone: false, last4: false, details: false });
 
-  // Handle phone input changes with auto-clear of auto-filled data when backspacing
+  // Handle phone input changes: strictly max 10 digits with auto-clear when backspacing
   const handlePhoneChange = (val) => {
-    setCustomerPhone(val);
+    const clean = String(val || '').replace(/\D/g, '').slice(0, 10);
+    setCustomerPhone(clean);
     autoFilledRef.current.phone = false; // User is manually typing/editing phone
 
-    const clean = String(val || '').replace(/\D/g, '');
     if (clean.length < 10) {
       setLookupFeedback(null);
       // If last4 or customer details were auto-filled by the previous phone number, clear them!
@@ -308,23 +308,29 @@ export default function TransactionsTable({
   }, [subGatewayOptions, subGateway]);
 
   // Computed values
-  const [customerAmount, setCustomerAmount] = useState('0.00');
+  const [customerAmount, setCustomerAmount] = useState('');
   const [profitMade, setProfitMade] = useState('0.00');
   const [grossProfit, setGrossProfit] = useState('0.00');
   const [deductedCharge, setDeductedCharge] = useState('0.00');
 
   useEffect(() => {
     const principal = parseFloat(principalAmount) || 0;
-    const custRate = parseFloat(customerChargesRate) || 0;
+    const rawRate = String(customerChargesRate ?? '').trim();
+    const hasCustRate = rawRate !== '' && !isNaN(parseFloat(rawRate));
+    const custRate = hasCustRate ? parseFloat(rawRate) : 0;
     const origRate = parseFloat(originalChargesRate) || 0;
 
-    // Customer Amount = Principal - (Principal * Customer Charges % / 100)
-    const calcCustAmount = principal - (principal * (custRate / 100));
-    setCustomerAmount(principal > 0 ? calcCustAmount.toFixed(2) : '0.00');
+    // Customer Amount is only computed after BOTH Principal and Customer Charges (%) are entered
+    if (principal > 0 && hasCustRate) {
+      const calcCustAmount = principal - (principal * (custRate / 100));
+      setCustomerAmount(calcCustAmount.toFixed(2));
+    } else {
+      setCustomerAmount('');
+    }
 
     // Gross Spread Profit = Principal * ((Customer Charges % - Original Charges %) / 100)
-    const calcGrossProfit = principal * ((custRate - origRate) / 100);
-    setGrossProfit(principal > 0 ? calcGrossProfit.toFixed(2) : '0.00');
+    const calcGrossProfit = principal > 0 && hasCustRate ? principal * ((custRate - origRate) / 100) : 0;
+    setGrossProfit(principal > 0 && hasCustRate ? calcGrossProfit.toFixed(2) : '0.00');
 
     // Look up IMPS / Platform Charge configured by Admin
     let chargeDeduction = 0;
@@ -394,6 +400,11 @@ export default function TransactionsTable({
 
   const handleAddTransaction = async (e) => {
     e.preventDefault();
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    if (phoneDigits.length !== 10) {
+      alert('Customer Mobile Number must be strictly 10 digits.');
+      return;
+    }
     if (!clientName || !clientName.trim()) {
       alert(`Please select or enter a staff member for ${currentSheet}.`);
       return;
@@ -402,19 +413,26 @@ export default function TransactionsTable({
       alert('Please select a platform or website.');
       return;
     }
+    if (String(customerChargesRate ?? '').trim() === '') {
+      alert('Please enter Customer Charges (%) to calculate Customer Amount.');
+      return;
+    }
+    const principalVal = parseFloat(principalAmount) || 0;
+    const rateVal = parseFloat(customerChargesRate) || 0;
+    const computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
     setLoadingState(true);
     try {
       const payload = {
-        title: `${currentSheet} - ${clientName} - ${customerName || 'General'}${customerPhone ? ` (${customerPhone})` : ''}`,
+        title: `${currentSheet} - ${clientName} - ${customerName || 'General'}${phoneDigits ? ` (${phoneDigits})` : ''}`,
         branch: currentSheet,
-        amount: parseFloat(principalAmount) || 0,
+        amount: principalVal,
         transaction_type: paymentMode || 'Credit',
         client_name: clientName,
         customer_name: customerName,
-        source_id: customerAmount.toString(),
+        source_id: computedSourceId.toString(),
         payment_mode: paymentMode,
         sub_gateway: subGateway,
-        rate: parseFloat(customerChargesRate) || 0,
+        rate: rateVal,
         bank_issuer: bankIssuer,
         network: network,
         card_variant: cardVariant,
@@ -615,7 +633,7 @@ export default function TransactionsTable({
       {/* Header & Action Buttons */}
       <div className="flex flex-wrap justify-between items-center gap-3">
         <div>
-          <h3 className="text-lg sm:text-xl font-bold text-slate-800">{currentSheet} Branch Ledger Entries</h3>
+          <h3 className="text-lg sm:text-xl font-bold text-slate-800">{currentSheet} Credit Swipe Entries</h3>
           <p className="text-xs sm:text-sm text-slate-500">Active Branch: <strong className="text-indigo-600">{currentSheet}</strong></p>
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto mobile-stack-actions">
@@ -655,7 +673,7 @@ export default function TransactionsTable({
             onClick={handleOpenModal}
             className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow transition duration-150 flex items-center space-x-2"
           >
-            <span>+ Add New {currentSheet} Ledger Entry</span>
+            <span>+ New Swipe Entry</span>
           </button>
         </div>
       </div>
@@ -945,7 +963,7 @@ export default function TransactionsTable({
             {/* Modal Header: Permanently pinned at top */}
             <div className="bg-indigo-900 text-white px-6 py-3.5 flex justify-between items-center shrink-0 border-b border-indigo-950">
               <h4 className="text-lg font-bold flex items-center space-x-2">
-                <span>📄 Add New {currentSheet} Ledger Entry</span>
+                <span>💳 New Swipe Entry ({currentSheet})</span>
               </h4>
               <button
                 type="button"
@@ -1022,6 +1040,9 @@ export default function TransactionsTable({
                       </label>
                       <input
                         type="tel"
+                        maxLength={10}
+                        inputMode="numeric"
+                        pattern="[0-9]{10}"
                         value={customerPhone}
                         onChange={(e) => handlePhoneChange(e.target.value)}
                         placeholder="e.g. 9876543210 (10 digits)"
@@ -1178,13 +1199,15 @@ export default function TransactionsTable({
                   <div className="relative">
                     <input
                       type="text"
-                      value={`₹ ${customerAmount}`}
+                      value={customerAmount ? `₹ ${customerAmount}` : ''}
+                      placeholder="Enter Customer Charges %"
                       readOnly
                       onClick={(e) => {
+                        if (!customerAmount) return;
                         e.target.select();
                         handleCopyCustomerAmount();
                       }}
-                      className="w-full px-3 py-2 bg-white border border-blue-300 text-blue-900 font-black rounded-lg text-2xl tracking-tight font-mono cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-inner"
+                      className="w-full px-3 py-2 bg-white border border-blue-300 text-blue-900 font-black rounded-lg text-2xl tracking-tight font-mono cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-inner placeholder:text-sm placeholder:font-semibold placeholder:text-slate-400"
                       title="Click to copy amount"
                     />
                   </div>

@@ -810,4 +810,53 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(bankpay['total_balance'], 100.0)
         self.assertNotIn('profit', str(res.data).lower())
 
+    def test_card_to_card_payment_validates_10_digit_phone_and_hides_profit_from_staff(self):
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'manohar',
+        }
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='20.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 1.56}],
+        )
+        # 11 digits rejected
+        bad_res = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'staff_name': 'Manohar',
+            'customer_name': 'Ravi',
+            'customer_phone': '98765432101',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '1111',
+            'target_card_bank': 'ICICI',
+            'target_card_last4': '2222',
+            'gateway': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'principal_amount': '10000.00',
+            'customer_charge_rate': '2.50',
+        }, format='json', **staff_headers)
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Valid 10-digit mobile succeeds, calculates payout, and hides profit/our rate from Staff
+        ok_res = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'staff_name': 'Manohar',
+            'customer_name': 'Ravi',
+            'customer_phone': '9876543210',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '1111',
+            'target_card_bank': 'ICICI',
+            'target_card_last4': '2222',
+            'gateway': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'principal_amount': '10000.00',
+            'customer_charge_rate': '2.50',
+        }, format='json', **staff_headers)
+        self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ok_res.data['customer_payout_amount'], '9750.00')
+        self.assertNotIn('our_charge_rate', ok_res.data)
+        self.assertNotIn('profit_made', ok_res.data)
+
 

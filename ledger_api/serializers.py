@@ -8,6 +8,7 @@ from .models import (
     BranchOfficeConfig,
     AttendanceRecord,
     Expense,
+    CardToCardPayment,
 )
 
 
@@ -218,3 +219,23 @@ class ExpenseSerializer(serializers.ModelSerializer):
         if value is None or float(value) <= 0:
             raise serializers.ValidationError("Expense amount must be greater than ₹0.")
         return value
+
+
+class CardToCardPaymentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CardToCardPayment
+        fields = '__all__'
+
+    def validate_customer_phone(self, value):
+        digits = ''.join(c for c in str(value or '') if c.isdigit())
+        if len(digits) != 10:
+            raise serializers.ValidationError("Customer mobile number must be strictly 10 digits.")
+        return digits
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if _is_restricted_role(self.context):
+            data.pop('our_charge_rate', None)
+            data.pop('platform_charge', None)
+            data.pop('profit_made', None)
+        return data

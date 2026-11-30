@@ -365,7 +365,7 @@ export default function BillingManager({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg sm:text-xl font-bold text-slate-800">
-              {activeBranch} Bills Management &amp; Rolling Ledger
+              {activeBranch} Credit Bill Payment &amp; Rolling Ledger
             </h3>
             <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded border border-emerald-200">
               Excel Grid Mode
@@ -415,7 +415,7 @@ export default function BillingManager({
             }}
             className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow transition flex items-center space-x-2"
           >
-            <span>+ New Billing Case</span>
+            <span>+ New Credit Card Bill Payment</span>
           </button>
         </div>
       </div>
@@ -1187,12 +1187,12 @@ function AddBillingModal({
   // Track whether phone or last4 were auto-filled by lookup so backspacing can clear cleanly
   const autoFilledRef = useRef({ phone: false, last4: false, details: false });
 
-  // Handle phone changes with auto-clear of auto-filled data when backspacing
+  // Handle phone changes: strictly digits only max 10 digits with auto-clear when backspacing
   const handlePhoneChange = (val) => {
-    setPhone(val);
+    const clean = String(val || '').replace(/\D/g, '').slice(0, 10);
+    setPhone(clean);
     autoFilledRef.current.phone = false; // User is manually editing phone
 
-    const clean = String(val || '').replace(/\D/g, '');
     if (clean.length < 10) {
       setPreviousBillsCount(null);
       setPreviousSwipesCount(0);
@@ -1401,8 +1401,9 @@ function AddBillingModal({
     e.preventDefault();
     setError('');
 
-    if (!phone.trim()) {
-      setError('Customer mobile number is mandatory.');
+    const cleanPhone = String(phone || '').replace(/\D/g, '');
+    if (cleanPhone.length !== 10) {
+      setError('Customer mobile number must be strictly 10 digits.');
       return;
     }
 
@@ -1528,7 +1529,7 @@ function AddBillingModal({
           <div>
             <div className="flex items-center space-x-2">
               <h4 className="text-lg font-bold text-slate-900">
-                New Credit Card Billing Case ({activeBranch})
+                New Credit Card Bill Payment ({activeBranch})
               </h4>
               <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
                 Step 1 of 2
@@ -1607,10 +1608,13 @@ function AddBillingModal({
                 <span className="text-[10px] text-indigo-600 font-bold">1st Priority</span>
               </div>
               <input
-                type="text"
+                type="tel"
+                maxLength={10}
+                inputMode="numeric"
+                pattern="[0-9]{10}"
                 value={phone}
                 onChange={(e) => handlePhoneChange(e.target.value)}
-                placeholder="e.g. 9704414567"
+                placeholder="e.g. 9704414567 (10 digits)"
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono font-bold focus:ring-2 focus:ring-indigo-500"
                 required
               />

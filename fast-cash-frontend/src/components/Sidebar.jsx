@@ -18,8 +18,9 @@ export default function Sidebar({
     ...(isAdmin ? [
       { id: 'dashboard', label: 'Dashboard', icon: '📊' },
     ] : []),
-    { id: 'transactions', label: 'Card Swipe', icon: '💳' },
-    { id: 'billing', label: 'Bills Management', icon: '🧾' },
+    { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
+    { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
+    { id: 'card-to-card', label: 'Card to Card Payment', icon: '🔄' },
     { id: 'attendance', label: 'Attendance', icon: '🗓️' },
     { id: 'expenses', label: 'Expenses', icon: '💸' },
     ...(isAdmin ? [

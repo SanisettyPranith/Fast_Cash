@@ -6,9 +6,9 @@ export default function Header({ activeBranch = 'Vijayawada', role = 'admin', on
   });
   const titleSuffix =
     role === 'staff'
-      ? 'Card Swipe & Billing'
+      ? 'Credit Swipe & Credit Bill Payment'
       : role === 'team_lead'
-        ? 'Card Swipe, Billing & Charges'
+        ? 'Credit Swipe, Credit Bill Payment & Charges'
         : 'Dashboard & P&L';
 
   return (

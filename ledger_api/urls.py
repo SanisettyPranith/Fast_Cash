@@ -9,6 +9,7 @@ from .views import (
     BranchOfficeConfigViewSet,
     AttendanceRecordViewSet,
     ExpenseViewSet,
+    CardToCardPaymentViewSet,
     login_view,
     customer_lookup_view,
     admin_password_view,
@@ -24,6 +25,7 @@ router.register(r'billing-approvals', BillingApprovalRequestViewSet, basename='b
 router.register(r'branch-config', BranchOfficeConfigViewSet, basename='branch-config')
 router.register(r'attendance', AttendanceRecordViewSet, basename='attendance')
 router.register(r'expenses', ExpenseViewSet, basename='expense')
+router.register(r'card-to-card', CardToCardPaymentViewSet, basename='card-to-card')
 
 urlpatterns = [
     path('', include(router.urls)),
