@@ -785,4 +785,29 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertTrue(bool(res.data['receipt_url']))
         self.assertEqual(Expense.objects.count(), 1)
 
+    def test_gateway_wallets_endpoint_accessible_to_staff_without_exposing_margins(self):
+        Transaction.objects.create(
+            branch='Vijayawada',
+            payment_mode='BANKPAY',
+            amount='10000.00',
+            profit_made='30.00',
+        )
+        BillingTransaction.objects.create(
+            branch='Vijayawada',
+            total_bill_amount='50000.00',
+            swipe_splits=[{'gateway': 'BANKPAY', 'amount': 20000, 'profit': 70}],
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'manohar',
+        }
+        res = self.client.get('/api/gateway-wallets/?branch=Vijayawada', **staff_headers)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['total_balance'], 100.0)
+        bankpay = next(w for w in res.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bankpay['wallet_title'], 'BANKPAY Wallet')
+        self.assertEqual(bankpay['total_balance'], 100.0)
+        self.assertNotIn('profit', str(res.data).lower())
+
 

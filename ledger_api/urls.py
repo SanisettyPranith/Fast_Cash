@@ -12,6 +12,7 @@ from .views import (
     login_view,
     customer_lookup_view,
     admin_password_view,
+    gateway_wallets_view,
 )
 
 router = DefaultRouter()
@@ -29,6 +30,7 @@ urlpatterns = [
     path('login/', login_view, name='login'),
     path('customer-lookup/', customer_lookup_view, name='customer-lookup'),
     path('admin-password/', admin_password_view, name='admin-password'),
+    path('gateway-wallets/', gateway_wallets_view, name='gateway-wallets'),
 ]
 
 

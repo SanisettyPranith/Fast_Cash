@@ -627,14 +627,15 @@ export default function BillingManager({
         )}
       </div>
 
-      {/* Website Gateway Wallet Profit Grid (Admin Only, Synchronized with Swipe Page) */}
+      {/* Website Gateway Wallet Balances Grid (All Roles, Synchronized with Swipe Page) */}
       <GatewayWalletProfitGrid
         transactions={transactions}
         billingTransactions={billingTransactions}
         platformCharges={platformCharges}
+        activeBranch={activeBranch}
         selectedDate={selectedDate}
         selectedYear={selectedYear}
-        isAdmin={isAdmin}
+        role={role}
       />
 
       {/* Month, Year, Calendar & Status Filter Bar */}

@@ -2672,7 +2672,7 @@ test('ExpensesManager locks Logged By to current user and Reports deducts expens
   expect(screen.getAllByText('₹1,500.00').length).toBeGreaterThan(0); // 2500 profit - 1000 expense
 });
 
-test('TransactionsTable and BillingManager show identical combined Website Gateway Wallet profit cards for Admin and hide from Staff', () => {
+test('TransactionsTable and BillingManager show identical Website Gateway Wallet Balances without "Profit" word for both Admin and Staff', async () => {
   const sampleSwipes = [
     { id: 1, date: '2026-11-30', branch: 'Vijayawada', payment_mode: 'BANKPAY', amount: '10000.00', profit_made: '30.00' },
     { id: 2, date: '2026-11-30', branch: 'Vijayawada', payment_mode: 'N1 PAY', amount: '20000.00', profit_made: '150.00' },
@@ -2712,13 +2712,37 @@ test('TransactionsTable and BillingManager show identical combined Website Gatew
     />
   );
 
-  // Card Swipe page: BANKPAY Wallet = 30 (swipe) + 70 (bill) = ₹100.00
+  // Card Swipe page: BANKPAY Wallet = 30 + 70 = ₹100.00, no "Profit" word inside wallet grid
+  const swipeGrid = screen.getByTestId('gateway-wallet-balance-grid');
+  expect(swipeGrid).toHaveTextContent(/Website Gateway Wallet Balances/i);
+  expect(swipeGrid).toHaveTextContent(/Total Wallet Balance: ₹450\.00/i);
+  expect(swipeGrid.textContent.toLowerCase()).not.toContain('profit');
   expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('BANKPAY Wallet');
   expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
   expect(screen.getByTestId('wallet-card-N1 PAY')).toHaveTextContent('₹150.00');
   expect(screen.getByTestId('wallet-card-PAYBIJILI 9')).toHaveTextContent('₹200.00');
-  expect(screen.getByTestId('wallet-card-DIGISEVA')).toHaveTextContent('₹0.00');
   unmount();
+
+  // Bills Management page for Admin AND Staff both show the wallet balance grid without "Profit"
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (url.includes('gateway-wallets')) {
+      return Promise.resolve({
+        data: {
+          branch: 'Vijayawada',
+          total_balance: 450,
+          wallets: [
+            { gateway: 'N1 PAY', wallet_title: 'N1 PAY Wallet', swipe_balance: 150, bill_balance: 0, total_balance: 150, tx_count: 1 },
+            { gateway: 'BANKPAY', wallet_title: 'BANKPAY Wallet', swipe_balance: 30, bill_balance: 70, total_balance: 100, tx_count: 2 },
+            { gateway: 'DIGISEVA', wallet_title: 'DIGISEVA Wallet', swipe_balance: 0, bill_balance: 0, total_balance: 0, tx_count: 0 },
+            { gateway: 'FINKEDA', wallet_title: 'FINKEDA Wallet', swipe_balance: 0, bill_balance: 0, total_balance: 0, tx_count: 0 },
+            { gateway: 'PAYBIJILI 9', wallet_title: 'PAYBIJILI 9 Wallet', swipe_balance: 0, bill_balance: 200, total_balance: 200, tx_count: 1 },
+          ],
+        },
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
 
   const { rerender } = render(
     <BillingManager
@@ -2731,25 +2755,26 @@ test('TransactionsTable and BillingManager show identical combined Website Gatew
     />
   );
 
-  // Bills Management page shows identical wallet amounts
-  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('BANKPAY Wallet');
   expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
-  expect(screen.getByTestId('wallet-card-N1 PAY')).toHaveTextContent('₹150.00');
-  expect(screen.getByTestId('wallet-card-PAYBIJILI 9')).toHaveTextContent('₹200.00');
-  expect(screen.getByTestId('wallet-card-DIGISEVA')).toHaveTextContent('₹0.00');
+  expect(screen.getByTestId('gateway-wallet-balance-grid').textContent.toLowerCase()).not.toContain('profit');
 
-  // Staff cannot see Gateway Wallet Profit Grid
+  // Staff also sees Gateway Wallet Balances grid populated from gateway-wallets API without "Profit"
   rerender(
     <BillingManager
-      transactions={sampleSwipes}
-      billingTransactions={sampleBills}
+      transactions={[]}
+      billingTransactions={[]}
       activeBranch="Vijayawada"
       role="staff"
       platformCharges={charges}
       reloadData={jest.fn()}
     />
   );
-  expect(screen.queryByTestId('gateway-wallet-profit-grid')).not.toBeInTheDocument();
+
+  await waitFor(() => {
+    expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
+  });
+  expect(screen.getByTestId('gateway-wallet-balance-grid').textContent.toLowerCase()).not.toContain('profit');
+  getSpy.mockRestore();
 });
 
 

@@ -1688,3 +1688,116 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         exp.status = new_status
         exp.save(update_fields=['status'])
         return Response(ExpenseSerializer(exp, context={'request': request}).data, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+def gateway_wallets_view(request):
+    """
+    Return aggregated website gateway wallet balances across Card Swipes and Bills Management.
+    Accessible to all logged-in roles (Admin, Team Lead, Staff) without exposing individual
+    transaction rates, our charges, or customer margins.
+    """
+    role, user_branch, _ = get_requester_info(request)
+    branch_param = (request.query_params.get('branch') or '').strip()
+    if role == 'staff' and user_branch:
+        branch_val = user_branch
+    else:
+        branch_val = branch_param or user_branch
+
+    date_param = (request.query_params.get('date') or '').strip()
+    year_param = (request.query_params.get('year') or '').strip()
+
+    tx_qs = Transaction.objects.all()
+    bill_qs = BillingTransaction.objects.all()
+    if branch_val:
+        tx_qs = tx_qs.filter(branch__iexact=branch_val)
+        bill_qs = bill_qs.filter(branch__iexact=branch_val)
+
+    if date_param:
+        tx_qs = tx_qs.filter(date=date_param)
+        bill_qs = bill_qs.filter(date=date_param)
+    elif year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+        tx_qs = tx_qs.filter(date__year=int(year_param))
+        bill_qs = bill_qs.filter(date__year=int(year_param))
+
+    canonical_by_compact = {}
+    ordered_names = []
+
+    def _register(raw_name):
+        clean = str(raw_name or '').strip().upper()
+        if not clean:
+            return None
+        ck = re.sub(r'[^A-Z0-9]', '', clean)
+        if not ck:
+            return None
+        if ck not in canonical_by_compact:
+            canonical_by_compact[ck] = clean
+            ordered_names.append(clean)
+        return canonical_by_compact[ck]
+
+    for pc in PlatformCharge.objects.all().order_by('name'):
+        _register(pc.name)
+    for default_gw in ('N1 PAY', 'BANKPAY', 'DIGISEVA', 'FINKEDA', 'PAYBIJILI 9'):
+        _register(default_gw)
+
+    buckets = {}
+
+    def _ensure(raw_name):
+        label = _register(raw_name) or 'OTHER'
+        if label not in buckets:
+            buckets[label] = {
+                'gateway': label,
+                'wallet_title': f"{label} Wallet",
+                'swipe_balance': 0.0,
+                'bill_balance': 0.0,
+                'total_balance': 0.0,
+                'tx_count': 0,
+            }
+        return buckets[label]
+
+    for name in ordered_names:
+        _ensure(name)
+
+    for tx in tx_qs:
+        bkt = _ensure(tx.payment_mode or tx.transaction_type or 'OTHER')
+        amt = float(tx.profit_made or 0)
+        bkt['swipe_balance'] = round(bkt['swipe_balance'] + amt, 2)
+        bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
+        bkt['tx_count'] += 1
+
+    for bill in bill_qs:
+        splits = bill.swipe_splits if isinstance(bill.swipe_splits, list) else []
+        if splits:
+            split_profit_used = False
+            for sw in splits:
+                if not isinstance(sw, dict):
+                    continue
+                if sw.get('profit') is not None:
+                    split_profit_used = True
+                bkt = _ensure(sw.get('gateway') or bill.mode_of_pay or 'OTHER')
+                amt = float(sw.get('profit') or 0)
+                bkt['bill_balance'] = round(bkt['bill_balance'] + amt, 2)
+                bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
+                bkt['tx_count'] += 1
+            if not split_profit_used and float(bill.total_profit or 0) != 0.0:
+                first_gw = splits[0].get('gateway') if isinstance(splits[0], dict) else ''
+                bkt = _ensure(first_gw or bill.mode_of_pay or 'OTHER')
+                amt = float(bill.total_profit or 0)
+                bkt['bill_balance'] = round(bkt['bill_balance'] + amt, 2)
+                bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
+        elif float(bill.total_profit or 0) != 0.0:
+            bkt = _ensure(bill.mode_of_pay or 'OTHER')
+            amt = float(bill.total_profit or 0)
+            bkt['bill_balance'] = round(bkt['bill_balance'] + amt, 2)
+            bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
+            bkt['tx_count'] += 1
+
+    all_keys = ordered_names + [k for k in buckets.keys() if k not in ordered_names]
+    wallets = [buckets[k] for k in all_keys if k in buckets]
+    total_balance = round(sum(w['total_balance'] for w in wallets), 2)
+
+    return Response({
+        'branch': branch_val or 'All Branches',
+        'total_balance': total_balance,
+        'wallets': wallets,
+    }, status=status.HTTP_200_OK)

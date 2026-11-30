@@ -94,4 +94,6 @@ export const createExpense = (data) => API.post('expenses/', data);
 export const deleteExpense = (id) => API.delete(`expenses/${id}/`);
 export const setExpenseStatus = (id, status) => API.post(`expenses/${id}/set-status/`, { status });
 
+export const getGatewayWallets = (params) => API.get('gateway-wallets/', { params });
+
 export default API;

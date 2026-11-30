@@ -660,14 +660,15 @@ export default function TransactionsTable({
         </div>
       </div>
 
-      {/* Website Gateway Wallet Profit Grid (Admin Only, Unified Swipes + Bills) */}
+      {/* Website Gateway Wallet Balances Grid (All Roles, Unified Swipes + Bills) */}
       <GatewayWalletProfitGrid
         transactions={transactions}
         billingTransactions={billingTransactions}
         platformCharges={platformCharges}
+        activeBranch={currentSheet}
         selectedDate={selectedDate}
         selectedYear={selectedYear}
-        isAdmin={isAdmin}
+        role={role}
       />
 
       {/* Month & Year Filter Bar (Admin Only) vs Today-Only Banner (Staff & Team Lead) */}
