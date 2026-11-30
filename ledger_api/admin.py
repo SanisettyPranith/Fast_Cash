@@ -10,6 +10,8 @@ from .models import (
     Expense,
     CardToCardPayment,
     WalletLedgerEntry,
+    CustomerDebtCharge,
+    CustomerDebtPayment,
 )
 
 admin.site.register(Transaction)
@@ -22,3 +24,5 @@ admin.site.register(AttendanceRecord)
 admin.site.register(Expense)
 admin.site.register(CardToCardPayment)
 admin.site.register(WalletLedgerEntry)
+admin.site.register(CustomerDebtCharge)
+admin.site.register(CustomerDebtPayment)

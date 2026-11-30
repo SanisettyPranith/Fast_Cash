@@ -87,6 +87,8 @@ class BillingTransaction(models.Model):
     our_rate = models.DecimalField(max_digits=6, decimal_places=2, default=0.00, blank=True, null=True)
     total_pg_charges = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
     total_profit = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
+    total_customer_charges = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
+    charges_payment_mode = models.CharField(max_length=30, blank=True, default='')
 
     remarks = models.CharField(max_length=255, blank=True, default='NOT ANSWER')
     is_verified = models.BooleanField(default=False)
@@ -306,5 +308,50 @@ class WalletLedgerEntry(models.Model):
 
     def __str__(self):
         return f"[{self.branch}] {self.gateway} {self.entry_type} ₹{self.amount} on {self.date}"
+
+
+class CustomerDebtCharge(models.Model):
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    billing_transaction = models.OneToOneField(
+        BillingTransaction,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='debt_charge',
+    )
+    staff_name = models.CharField(max_length=150, blank=True, default='')
+    customer_name = models.CharField(max_length=150, blank=True, default='')
+    customer_phone = models.CharField(max_length=20, blank=True, default='')
+    card_info = models.CharField(max_length=200, blank=True, default='')
+    amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    date = models.DateField(default=datetime.date.today)
+    note = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] Debt: {self.customer_name} ({self.customer_phone}) - ₹{self.amount}"
+
+
+class CustomerDebtPayment(models.Model):
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    customer_name = models.CharField(max_length=150, blank=True, default='')
+    customer_phone = models.CharField(max_length=20, blank=True, default='')
+    staff_name = models.CharField(max_length=150, blank=True, default='')
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    payment_date = models.DateField(default=datetime.date.today)
+    payment_time = models.TimeField(default=datetime.time(9, 0))
+    payment_mode = models.CharField(max_length=50, blank=True, default='CASH')
+    remark = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-payment_date', '-payment_time', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] Debt Paid: {self.customer_name} ₹{self.amount_paid} by {self.staff_name}"
+
 
 

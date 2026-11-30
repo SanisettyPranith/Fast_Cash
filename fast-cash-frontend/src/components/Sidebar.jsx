@@ -23,6 +23,7 @@ export default function Sidebar({
     { id: 'card-to-card', label: 'Card to Card Payment', icon: '🔄' },
     { id: 'attendance', label: 'Attendance', icon: '🗓️' },
     { id: 'expenses', label: 'Expenses', icon: '💸' },
+    { id: 'debts', label: 'Debts', icon: '📒' },
     ...(isAdmin ? [
       { id: 'clients', label: 'Employee Management', icon: '👥' },
       { id: 'employee-details', label: 'Employee Details', icon: '🪪' },

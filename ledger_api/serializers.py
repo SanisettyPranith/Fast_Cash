@@ -10,6 +10,8 @@ from .models import (
     Expense,
     CardToCardPayment,
     WalletLedgerEntry,
+    CustomerDebtCharge,
+    CustomerDebtPayment,
 )
 
 
@@ -251,4 +253,17 @@ class WalletLedgerEntrySerializer(serializers.ModelSerializer):
         if value is None or float(value) <= 0:
             raise serializers.ValidationError("Amount must be greater than ₹0.")
         return value
+
+
+class CustomerDebtChargeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CustomerDebtCharge
+        fields = '__all__'
+
+
+class CustomerDebtPaymentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CustomerDebtPayment
+        fields = '__all__'
+
 

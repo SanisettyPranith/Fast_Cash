@@ -11,11 +11,16 @@ from .views import (
     ExpenseViewSet,
     CardToCardPaymentViewSet,
     WalletLedgerEntryViewSet,
+    CustomerDebtChargeViewSet,
+    CustomerDebtPaymentViewSet,
     login_view,
     customer_lookup_view,
     admin_password_view,
     gateway_wallets_view,
     gateway_wallet_topup_view,
+    debts_summary_view,
+    record_debt_payment_view,
+    add_debt_charge_view,
 )
 
 router = DefaultRouter()
@@ -29,6 +34,8 @@ router.register(r'attendance', AttendanceRecordViewSet, basename='attendance')
 router.register(r'expenses', ExpenseViewSet, basename='expense')
 router.register(r'card-to-card', CardToCardPaymentViewSet, basename='card-to-card')
 router.register(r'wallet-ledger', WalletLedgerEntryViewSet, basename='wallet-ledger')
+router.register(r'debt-charges', CustomerDebtChargeViewSet, basename='debt-charge')
+router.register(r'debt-payments', CustomerDebtPaymentViewSet, basename='debt-payment')
 
 urlpatterns = [
     path('', include(router.urls)),
@@ -37,6 +44,9 @@ urlpatterns = [
     path('admin-password/', admin_password_view, name='admin-password'),
     path('gateway-wallets/', gateway_wallets_view, name='gateway-wallets'),
     path('gateway-wallets/topup/', gateway_wallet_topup_view, name='gateway-wallet-topup'),
+    path('debts/summary/', debts_summary_view, name='debts-summary'),
+    path('debts/record-payment/', record_debt_payment_view, name='debts-record-payment'),
+    path('debts/add-charge/', add_debt_charge_view, name='debts-add-charge'),
 ]
 
 

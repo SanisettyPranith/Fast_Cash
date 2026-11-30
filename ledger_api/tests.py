@@ -920,5 +920,96 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(n1_2['paid_out'], 20000.0)
         self.assertEqual(n1_2['total_balance'], -20000.0)
 
+    def test_billing_customer_charges_employee_visibility_and_same_customer_debt_stacking(self):
+        import datetime
+        today = datetime.date.today()
+        yesterday = today - datetime.timedelta(days=1)
+        admin_headers = {
+            'HTTP_X_USER_ROLE': 'admin',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'Administrator',
+        }
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'gsandeep',
+        }
+        # Existing yesterday bill for PRANITH (9346097375) with ₹5,000 debt
+        BillingTransaction.objects.create(
+            branch='Vijayawada',
+            date=yesterday,
+            employee_name='M SUPRIYA',
+            customer_name='PRANITH',
+            customer_phone='9346097375',
+            total_bill_amount='100000.00',
+            cc_bank='HDFC',
+            card_type='RUPAY',
+            cc_last_4='9999',
+        )
+        # Sync yesterday's bill via Admin PATCH (₹5,000 DEBTS)
+        y_bill = BillingTransaction.objects.first()
+        y_res = self.client.patch(f'/api/billing/{y_bill.id}/', {
+            'swipe_splits': [
+                {'gateway': 'N1 PAY', 'sub_gateway': 'PG 1', 'amount': 100000, 'cust_rate': 5.0},
+            ],
+            'charges_payment_mode': 'DEBTS',
+        }, format='json', **admin_headers)
+        self.assertEqual(y_res.status_code, status.HTTP_200_OK)
+
+        # Today's bill by Staff (G SANDEEP): 1 lakh bill, swipe 50k BANKPAY PG 33 @ 2.45% (1225) + 50k FINKEDA GOLD @ 3% (1500) = 2725 DEBTS
+        b_today = BillingTransaction.objects.create(
+            branch='Vijayawada',
+            date=today,
+            employee_name='G SANDEEP',
+            customer_name='PRANITH',
+            customer_phone='9346097375',
+            total_bill_amount='100000.00',
+            cc_bank='ICICI',
+            card_type='VISA',
+            cc_variant='Pulse',
+            cc_last_4='4567',
+        )
+        patch_res = self.client.patch(f'/api/billing/{b_today.id}/', {
+            'swipe_splits': [
+                {'gateway': 'BANKPAY', 'sub_gateway': 'PG 33', 'amount': 50000, 'cust_rate': 2.45},
+                {'gateway': 'FINKEDA', 'sub_gateway': 'GOLD', 'amount': 50000, 'cust_rate': 3.0},
+            ],
+            'charges_payment_mode': 'DEBTS',
+        }, format='json', **staff_headers)
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(patch_res.data['total_customer_charges']), 2725.0)
+        self.assertEqual(patch_res.data['charges_payment_mode'], 'DEBTS')
+        # Profit stays hidden from staff, while total_customer_charges IS visible to staff
+        self.assertNotIn('total_profit', patch_res.data)
+        self.assertEqual(patch_res.data['swipe_splits'][0]['cust_charge'], 1225.0)
+        self.assertEqual(patch_res.data['swipe_splits'][1]['cust_charge'], 1500.0)
+
+        # Debts summary combines BOTH dates (5000 + 2725 = 7725) under ONE customer for PRANITH
+        sum1 = self.client.get('/api/debts/summary/?branch=Vijayawada', **staff_headers)
+        self.assertEqual(sum1.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(sum1.data['customers']), 1)
+        cust = sum1.data['customers'][0]
+        self.assertEqual(cust['total_charged'], 7725.0)
+        self.assertEqual(cust['pending_amount'], 7725.0)
+        self.assertEqual(len(cust['charges']), 2)
+
+        # Record customized partial payment of ₹5,000 -> pending becomes ₹2,725.00 & staff fetched from session
+        pay_res = self.client.post('/api/debts/record-payment/', {
+            'branch': 'Vijayawada',
+            'customer_name': 'PRANITH',
+            'customer_phone': '9346097375',
+            'amount_paid': '5000.00',
+            'payment_date': today.isoformat(),
+            'payment_time': '11:30',
+            'payment_mode': 'CASH',
+        }, format='json', **staff_headers)
+        self.assertEqual(pay_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(pay_res.data['staff_name'], 'gsandeep')
+
+        sum2 = self.client.get('/api/debts/summary/?branch=Vijayawada', **staff_headers)
+        self.assertEqual(sum2.data['customers'][0]['total_paid'], 5000.0)
+        self.assertEqual(sum2.data['customers'][0]['pending_amount'], 2725.0)
+
+
 
 

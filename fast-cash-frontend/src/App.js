@@ -12,6 +12,7 @@ import Reports from './components/Reports';
 import AttendanceManager from './components/AttendanceManager';
 import ExpensesManager from './components/ExpensesManager';
 import CardToCardPayment from './components/CardToCardPayment';
+import DebtsManager from './components/DebtsManager';
 import { 
   getTransactions, 
   getDirectory, 
@@ -30,9 +31,9 @@ const isTabAllowedForRole = (role, tab) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'billing', 'card-to-card', 'attendance', 'expenses', 'charges'].includes(tab);
+    return ['transactions', 'billing', 'card-to-card', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
   }
-  return ['transactions', 'billing', 'card-to-card', 'attendance', 'expenses'].includes(tab);
+  return ['transactions', 'billing', 'card-to-card', 'attendance', 'expenses', 'debts'].includes(tab);
 };
 
 const readSavedSession = () => {
@@ -455,6 +456,15 @@ export default function App() {
           {currentTab === 'expenses' && (
             <ExpensesManager
               expenses={branchExpenses}
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              reloadData={loadData}
+            />
+          )}
+          {currentTab === 'debts' && (
+            <DebtsManager
+              billingTransactions={branchBillingTransactions}
               activeBranch={currentSheet}
               role={userRole}
               currentUser={currentUser}

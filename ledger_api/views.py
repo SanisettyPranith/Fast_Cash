@@ -27,6 +27,8 @@ from .models import (
     Expense,
     CardToCardPayment,
     WalletLedgerEntry,
+    CustomerDebtCharge,
+    CustomerDebtPayment,
 )
 from .serializers import (
     TransactionSerializer,
@@ -39,6 +41,8 @@ from .serializers import (
     ExpenseSerializer,
     CardToCardPaymentSerializer,
     WalletLedgerEntrySerializer,
+    CustomerDebtChargeSerializer,
+    CustomerDebtPaymentSerializer,
 )
 
 def normalize_col(header):
@@ -703,6 +707,10 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
             sub_gateway_name = item.get('sub_gateway') or ''
             payment_method = item.get('payment_method') or ''
 
+            # Always compute & preserve customer charge (₹) for this swipe so Employees can collect exact amount
+            cust_chrg = (amt * (cust_r / Decimal('100'))).quantize(Decimal('0.01'))
+            item['cust_charge'] = float(cust_chrg)
+
             if is_restricted or item.get('orig_rate') is None or item.get('profit') is None:
                 our_rate, gateway_fee = resolve_gateway_charges(
                     gateway_name, sub_gateway_name, payment_method, amt
@@ -715,6 +723,43 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 item['profit'] = float(profit)
             enriched.append(item)
         return enriched
+
+    def _sync_customer_charges_and_debt(self, billing_obj, explicit_total_charges=False):
+        splits = billing_obj.swipe_splits if isinstance(billing_obj.swipe_splits, list) else []
+        if not explicit_total_charges:
+            auto_total = sum(
+                (Decimal(str(s.get('amount') or 0)) * Decimal(str(s.get('cust_rate') or 0)) / Decimal('100')).quantize(Decimal('0.01'))
+                for s in splits if isinstance(s, dict)
+            )
+            billing_obj.total_customer_charges = Decimal(str(auto_total)).quantize(Decimal('0.01'))
+            billing_obj.save(update_fields=['total_customer_charges'])
+
+        mode = str(billing_obj.charges_payment_mode or '').strip().upper()
+        charges_amt = Decimal(str(billing_obj.total_customer_charges or 0)).quantize(Decimal('0.01'))
+        if mode == 'DEBTS' and charges_amt > Decimal('0.00'):
+            card_parts = [
+                str(billing_obj.cc_bank or '').strip(),
+                str(billing_obj.card_type or '').strip(),
+                str(billing_obj.cc_variant or '').strip(),
+            ]
+            card_desc = ' '.join(p for p in card_parts if p)
+            if billing_obj.cc_last_4:
+                card_desc = f"{card_desc} [{billing_obj.cc_last_4}]".strip()
+            CustomerDebtCharge.objects.update_or_create(
+                billing_transaction=billing_obj,
+                defaults={
+                    'branch': billing_obj.branch or 'Vijayawada',
+                    'staff_name': billing_obj.employee_name or '',
+                    'customer_name': billing_obj.customer_name or '',
+                    'customer_phone': billing_obj.customer_phone or '',
+                    'card_info': card_desc or 'Credit Card',
+                    'amount': charges_amt,
+                    'date': billing_obj.date or datetime.date.today(),
+                    'note': f"Credit Bill ₹{billing_obj.total_bill_amount} charges",
+                },
+            )
+        else:
+            CustomerDebtCharge.objects.filter(billing_transaction=billing_obj).delete()
 
     def perform_create(self, serializer):
         role, user_branch, _ = get_requester_info(self.request)
@@ -750,17 +795,21 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
 
         swipes = serializer.validated_data.get('swipe_splits')
         if swipes is not None:
-            serializer.save(swipe_splits=self._enrich_swipe_splits(swipes, role))
+            obj = serializer.save(swipe_splits=self._enrich_swipe_splits(swipes, role))
         else:
-            serializer.save()
+            obj = serializer.save()
+        explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
+        self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
 
     def perform_update(self, serializer):
         role, _, _ = get_requester_info(self.request)
         swipes = serializer.validated_data.get('swipe_splits')
         if swipes is not None:
-            serializer.save(swipe_splits=self._enrich_swipe_splits(swipes, role))
+            obj = serializer.save(swipe_splits=self._enrich_swipe_splits(swipes, role))
         else:
-            serializer.save()
+            obj = serializer.save()
+        explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
+        self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
 
     def get_queryset(self):
         queryset = BillingTransaction.objects.all().order_by('-date', '-id')
@@ -2083,3 +2132,214 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         if date_param:
             qs = qs.filter(date=date_param)
         return qs
+
+
+def _debt_customer_key(name, phone):
+    digits = re.sub(r'\D', '', str(phone or ''))[-10:]
+    if digits:
+        return f"PHONE:{digits}"
+    clean_name = str(name or '').strip().upper()
+    return f"NAME:{clean_name or 'UNKNOWN'}"
+
+
+def _resolve_session_staff_name(request, fallback=''):
+    role, _, username = get_requester_info(request)
+    if username:
+        emp = Directory.objects.filter(username__iexact=username).first()
+        if emp and emp.name:
+            return emp.name
+        return username
+    if role == 'admin':
+        return 'Administrator'
+    return str(fallback or '').strip() or 'Staff'
+
+
+@api_view(['GET'])
+def debts_summary_view(request):
+    """
+    Aggregate customer debts across dates (same customer's multi-date debts merge
+    into one customer summary) minus customer debt payments received.
+    """
+    role, user_branch, _ = get_requester_info(request)
+    branch_param = (request.query_params.get('branch') or '').strip()
+    if role == 'staff' and user_branch:
+        branch_val = user_branch
+    else:
+        branch_val = branch_param or user_branch
+
+    charges_qs = CustomerDebtCharge.objects.all().order_by('-date', '-id')
+    payments_qs = CustomerDebtPayment.objects.all().order_by('-payment_date', '-payment_time', '-id')
+    if branch_val:
+        charges_qs = charges_qs.filter(branch__iexact=branch_val)
+        payments_qs = payments_qs.filter(branch__iexact=branch_val)
+
+    grouped = {}
+
+    def _ensure_group(name, phone):
+        key = _debt_customer_key(name, phone)
+        if key not in grouped:
+            grouped[key] = {
+                'customer_key': key,
+                'customer_name': str(name or '').strip() or 'Customer',
+                'customer_phone': str(phone or '').strip(),
+                'staff_names': [],
+                'cards': [],
+                'latest_date': '',
+                'total_charged': 0.0,
+                'total_paid': 0.0,
+                'pending_amount': 0.0,
+                'charges': [],
+                'payments': [],
+            }
+        else:
+            if name and (grouped[key]['customer_name'] == 'Customer' or not grouped[key]['customer_name']):
+                grouped[key]['customer_name'] = str(name).strip()
+            if phone and not grouped[key]['customer_phone']:
+                grouped[key]['customer_phone'] = str(phone).strip()
+        return grouped[key]
+
+    for ch in charges_qs:
+        g = _ensure_group(ch.customer_name, ch.customer_phone)
+        ch_data = CustomerDebtChargeSerializer(ch).data
+        g['charges'].append(ch_data)
+        amt = float(ch.amount or 0)
+        g['total_charged'] = round(g['total_charged'] + amt, 2)
+        if ch.staff_name and ch.staff_name not in g['staff_names']:
+            g['staff_names'].append(ch.staff_name)
+        if ch.card_info and ch.card_info not in g['cards']:
+            g['cards'].append(ch.card_info)
+        dt_str = str(ch.date or '')
+        if dt_str and dt_str > g['latest_date']:
+            g['latest_date'] = dt_str
+
+    for pay in payments_qs:
+        g = _ensure_group(pay.customer_name, pay.customer_phone)
+        pay_data = CustomerDebtPaymentSerializer(pay).data
+        g['payments'].append(pay_data)
+        amt = float(pay.amount_paid or 0)
+        g['total_paid'] = round(g['total_paid'] + amt, 2)
+
+    customers = []
+    for g in grouped.values():
+        g['pending_amount'] = round(max(0.0, g['total_charged'] - g['total_paid']), 2)
+        customers.append(g)
+
+    customers.sort(key=lambda c: (0 if c['pending_amount'] > 0.01 else 1, -c['pending_amount'], c['customer_name']))
+
+    total_charged = round(sum(c['total_charged'] for c in customers), 2)
+    total_paid = round(sum(c['total_paid'] for c in customers), 2)
+    total_pending = round(sum(c['pending_amount'] for c in customers), 2)
+
+    return Response({
+        'branch': branch_val or 'All Branches',
+        'total_charged': total_charged,
+        'total_paid': total_paid,
+        'total_pending': total_pending,
+        'customers': customers,
+        'recent_payments': CustomerDebtPaymentSerializer(payments_qs, many=True).data,
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+def record_debt_payment_view(request):
+    """Record a customized partial or full debt payment received from a customer."""
+    role, user_branch, _ = get_requester_info(request)
+    branch_val = (user_branch if role == 'staff' and user_branch else (request.data.get('branch') or user_branch or 'Vijayawada')).strip()
+    customer_name = str(request.data.get('customer_name') or '').strip()
+    customer_phone = str(request.data.get('customer_phone') or '').strip()
+    amount_paid = parse_decimal_safe(request.data.get('amount_paid')).quantize(Decimal('0.01'))
+    payment_date = parse_date_str(request.data.get('payment_date')) or datetime.date.today()
+
+    raw_time = str(request.data.get('payment_time') or '').strip()
+    payment_time = None
+    if raw_time:
+        for fmt in ('%H:%M:%S', '%H:%M'):
+            try:
+                payment_time = datetime.datetime.strptime(raw_time, fmt).time()
+                break
+            except ValueError:
+                pass
+    if payment_time is None:
+        payment_time = datetime.datetime.now().time().replace(microsecond=0)
+
+    payment_mode = str(request.data.get('payment_mode') or 'CASH').strip().upper()
+    remark = str(request.data.get('remark') or '').strip()
+    staff_name = _resolve_session_staff_name(request, fallback=request.data.get('staff_name'))
+
+    if not customer_name and not customer_phone:
+        return Response({'detail': 'Please select or enter a customer.'}, status=status.HTTP_400_BAD_REQUEST)
+    if amount_paid <= Decimal('0.00'):
+        return Response({'detail': 'Amount received must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    payment = CustomerDebtPayment.objects.create(
+        branch=branch_val,
+        customer_name=customer_name or 'Customer',
+        customer_phone=customer_phone,
+        staff_name=staff_name,
+        amount_paid=amount_paid,
+        payment_date=payment_date,
+        payment_time=payment_time,
+        payment_mode=payment_mode,
+        remark=remark,
+    )
+    return Response(CustomerDebtPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+def add_debt_charge_view(request):
+    """Manually add a pending debt charge for a customer."""
+    role, user_branch, _ = get_requester_info(request)
+    branch_val = (user_branch if role == 'staff' and user_branch else (request.data.get('branch') or user_branch or 'Vijayawada')).strip()
+    customer_name = str(request.data.get('customer_name') or '').strip()
+    customer_phone = str(request.data.get('customer_phone') or '').strip()
+    card_info = str(request.data.get('card_info') or '').strip()
+    amount = parse_decimal_safe(request.data.get('amount')).quantize(Decimal('0.01'))
+    date_val = parse_date_str(request.data.get('date')) or datetime.date.today()
+    note = str(request.data.get('note') or '').strip()
+    staff_name = _resolve_session_staff_name(request, fallback=request.data.get('staff_name'))
+
+    if not customer_name and not customer_phone:
+        return Response({'detail': 'Customer name or phone is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    if amount <= Decimal('0.00'):
+        return Response({'detail': 'Debt amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    charge = CustomerDebtCharge.objects.create(
+        branch=branch_val,
+        staff_name=staff_name,
+        customer_name=customer_name or 'Customer',
+        customer_phone=customer_phone,
+        card_info=card_info or 'Credit Card',
+        amount=amount,
+        date=date_val,
+        note=note,
+    )
+    return Response(CustomerDebtChargeSerializer(charge).data, status=status.HTTP_201_CREATED)
+
+
+class CustomerDebtChargeViewSet(viewsets.ModelViewSet):
+    serializer_class = CustomerDebtChargeSerializer
+
+    def get_queryset(self):
+        role, user_branch, _ = get_requester_info(self.request)
+        qs = CustomerDebtCharge.objects.all().order_by('-date', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if role == 'staff' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param:
+            qs = qs.filter(branch__iexact=branch_param)
+        return qs
+
+
+class CustomerDebtPaymentViewSet(viewsets.ModelViewSet):
+    serializer_class = CustomerDebtPaymentSerializer
+
+    def get_queryset(self):
+        role, user_branch, _ = get_requester_info(self.request)
+        qs = CustomerDebtPayment.objects.all().order_by('-payment_date', '-payment_time', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if role == 'staff' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param:
+            qs = qs.filter(branch__iexact=branch_param)
+        return qs
+

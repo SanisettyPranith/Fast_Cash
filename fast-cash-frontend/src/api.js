@@ -103,4 +103,10 @@ export const getCardToCardPayments = (params) => API.get('card-to-card/', { para
 export const createCardToCardPayment = (data) => API.post('card-to-card/', data);
 export const deleteCardToCardPayment = (id) => API.delete(`card-to-card/${id}/`);
 
+export const getDebtsSummary = (params) => API.get('debts/summary/', { params });
+export const recordDebtPayment = (data) => API.post('debts/record-payment/', data);
+export const addDebtCharge = (data) => API.post('debts/add-charge/', data);
+export const deleteDebtCharge = (id) => API.delete(`debt-charges/${id}/`);
+export const deleteDebtPayment = (id) => API.delete(`debt-payments/${id}/`);
+
 export default API;

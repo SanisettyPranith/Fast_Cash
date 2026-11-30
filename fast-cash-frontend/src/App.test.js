@@ -625,7 +625,8 @@ test('opens New Billing Case with 2-step flow without cancel button and auto-adv
   expect(manageTitle).toBeInTheDocument();
   expect(screen.getByText(/1\. Bill Payment Tranches/i)).toBeInTheDocument();
   expect(screen.getByText(/2\. Card Swipes & Withdrawals/i)).toBeInTheDocument();
-  expect(screen.getByText(/3\. Customer & Card Reference Information/i)).toBeInTheDocument();
+  expect(screen.getByText(/3\. Customer Charges to Collect & Payment Status/i)).toBeInTheDocument();
+  expect(screen.getByText(/4\. Customer & Card Reference Information/i)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Done & Close/i })).toBeInTheDocument();
 
   postSpy.mockRestore();
@@ -2997,6 +2998,115 @@ test('Payment Method is placed below Customer Amount and supports Split Payout +
   fireEvent.click(screen.getByRole('button', { name: /\+ Add Payment/i }));
   expect(screen.getByText(/Sent ₹30,000 from BANKPAY/i)).toBeInTheDocument();
   expect(screen.getByText(/₹20,000\.00 will stay as "Pending to Pay"/i)).toBeInTheDocument();
+});
+
+test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves Section 4 down, and Debts page merges same customer multi-date debts', () => {
+  const Sidebar = require('./components/Sidebar').default;
+  const DebtsManager = require('./components/DebtsManager').default;
+
+  // 1. Sidebar includes Debts tab for Staff
+  const { unmount } = render(
+    <Sidebar
+      role="staff"
+      user="G SANDEEP"
+      currentTab="debts"
+      setCurrentTab={jest.fn()}
+      currentSheet="Vijayawada"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+  expect(screen.getByText('Debts')).toBeInTheDocument();
+  unmount();
+
+  // 2. Credit Bill Payment Edit modal for Staff shows ₹1,225 + ₹1,500 = ₹2,725, Cash/Central QR/Debts options, and Section 4 at bottom
+  const billingTodayStr = new Date().toISOString().split('T')[0];
+  const sampleBill = {
+    id: 88,
+    branch: 'Vijayawada',
+    date: billingTodayStr,
+    employee_name: 'G SANDEEP',
+    customer_name: 'PRANITH',
+    customer_phone: '9346097375',
+    total_bill_amount: '100000.00',
+    total_paid_amount: '100000.00',
+    pending_amount: '0.00',
+    bill_splits: [{ id: 1, amount: 100000, gateway: 'DIGISEVA', date: billingTodayStr }],
+    swipe_splits: [
+      { id: 10, amount: 50000, gateway: 'BANKPAY', sub_gateway: 'PG 33', payment_method: 'IMPS', cust_rate: 2.45 },
+      { id: 11, amount: 50000, gateway: 'FINKEDA', sub_gateway: 'GOLD', payment_method: 'IMPS', cust_rate: 3.0 },
+    ],
+    cc_bank: 'ICICI',
+    card_type: 'VISA',
+    cc_variant: 'Pulse',
+    cc_last_4: '4567',
+    charges_payment_mode: 'DEBTS',
+    remarks: 'COMPLETED',
+  };
+
+  const { unmount: unmountBill } = render(
+    <BillingManager
+      billingTransactions={[sampleBill]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="G SANDEEP"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+  expect(screen.getByText(/Take From Customer: ₹2,725\.00/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Total Charges/i).value).toBe('2725.00');
+  expect(screen.getByRole('button', { name: /💵 Cash/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /📱 Central QR/i })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /📝 Debts/i })).toBeInTheDocument();
+  const sec3Heading = screen.getByText(/3\. Customer Charges to Collect & Payment Status/i);
+  const sec4Heading = screen.getByText(/4\. Customer & Card Reference Information/i);
+  expect(sec3Heading.compareDocumentPosition(sec4Heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  unmountBill();
+
+  // 3. DebtsManager combines two different-date DEBTS bills (5k + 2k = 7k) for same customer & locks Staff Name to login user
+  render(
+    <DebtsManager
+      billingTransactions={[
+        {
+          id: 101,
+          date: '2026-11-30',
+          employee_name: 'G SANDEEP',
+          customer_name: 'RAVI',
+          customer_phone: '9876543210',
+          cc_bank: 'HDFC',
+          card_type: 'VISA',
+          cc_last_4: '1234',
+          total_customer_charges: '5000.00',
+          charges_payment_mode: 'DEBTS',
+        },
+        {
+          id: 102,
+          date: '2026-12-01',
+          employee_name: 'M SUPRIYA',
+          customer_name: 'RAVI',
+          customer_phone: '9876543210',
+          cc_bank: 'ICICI',
+          card_type: 'RUPAY',
+          cc_last_4: '5678',
+          total_customer_charges: '2000.00',
+          charges_payment_mode: 'DEBTS',
+        },
+      ]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="G SANDEEP"
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText(/1\. Pending Charges From Customers \(1\)/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/₹7,000\.00/).length).toBeGreaterThan(0);
+  expect(screen.getByText(/2 Combined Bills/i)).toBeInTheDocument();
+  expect(screen.getByText(/2\. Debt Payments Received History/i)).toBeInTheDocument();
+  expect(screen.getByText(/3\. Receive Customized Debt Payment/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Staff Name \(Auto-Fetched from Login\)/i).value).toBe('G SANDEEP');
 });
 
 
