@@ -1970,6 +1970,7 @@ test('Reports supports date-range filtering and displays date-wise profit breakd
 });
 
 test('Staff login lands directly on Card Swipe and hides Dashboard and Reports & P&L', async () => {
+  window.localStorage.removeItem('fastcash_auth_session');
   jest.spyOn(axios, 'post').mockResolvedValueOnce({
     data: {
       authenticated: true,
@@ -1981,7 +1982,7 @@ test('Staff login lands directly on Card Swipe and hides Dashboard and Reports &
     },
   });
 
-  render(<App />);
+  const { unmount } = render(<App />);
 
   // Select Branch Staff role, enter credentials, and submit login
   fireEvent.click(screen.getByRole('button', { name: /Branch Staff/i }));
@@ -1997,9 +1998,12 @@ test('Staff login lands directly on Card Swipe and hides Dashboard and Reports &
     expect(screen.queryByText(/Today's Transaction Progress/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Vijayawada Branch • Card Swipe & Billing/i)).toBeInTheDocument();
   });
+  unmount();
+  window.localStorage.removeItem('fastcash_auth_session');
 });
 
 test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bills Management, and Charges', async () => {
+  window.localStorage.removeItem('fastcash_auth_session');
   jest.spyOn(axios, 'post').mockResolvedValueOnce({
     data: {
       authenticated: true,
@@ -2011,7 +2015,7 @@ test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bi
     },
   });
 
-  render(<App />);
+  const { unmount } = render(<App />);
 
   fireEvent.click(screen.getByRole('button', { name: /Team Lead/i }));
   fireEvent.change(screen.getByPlaceholderText('team lead'), { target: { value: 'teamlead' } });
@@ -2027,6 +2031,8 @@ test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bi
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
     expect(screen.getByText(/Vijayawada Branch • Card Swipe, Billing & Charges/i)).toBeInTheDocument();
   });
+  unmount();
+  window.localStorage.removeItem('fastcash_auth_session');
 });
 
 test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin and hides Our Charges & Profit from Staff', () => {
@@ -2775,6 +2781,51 @@ test('TransactionsTable and BillingManager show identical Website Gateway Wallet
   });
   expect(screen.getByTestId('gateway-wallet-balance-grid').textContent.toLowerCase()).not.toContain('profit');
   getSpy.mockRestore();
+});
+
+test('Reloading page preserves active user session, branch, and current tab instead of redirecting to Login', async () => {
+  window.localStorage.removeItem('fastcash_auth_session');
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: {
+      authenticated: true,
+      role: 'admin',
+      username: 'admin',
+      name: 'Administrator',
+      branch: 'Vijayawada',
+      category: 'Admin',
+    },
+  });
+
+  const { unmount } = render(<App />);
+
+  // Log in as Admin and navigate to Bills Management + switch branch to Bhavanipuram
+  fireEvent.change(screen.getByPlaceholderText('admin'), { target: { value: 'admin' } });
+  fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'admin123' } });
+  fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
+
+  await waitFor(() => {
+    expect(screen.getByText('Bills Management')).toBeInTheDocument();
+  });
+
+  fireEvent.click(screen.getAllByRole('button', { name: /Bills Management/i })[0]);
+  const sidebarSelect = screen.getByRole('complementary').querySelector('select');
+  fireEvent.change(sidebarSelect, { target: { value: 'Bhavanipuram' } });
+  expect(screen.getByText(/Bhavanipuram Bills Management & Rolling Ledger/i)).toBeInTheDocument();
+
+  // Simulate full browser reload (unmount + remount <App />)
+  unmount();
+  render(<App />);
+
+  // Should remain on Bhavanipuram Bills Management, NOT redirect to Welcome Back login
+  expect(screen.queryByText(/Welcome Back/i)).not.toBeInTheDocument();
+  expect(screen.getByText(/Bhavanipuram Bills Management & Rolling Ledger/i)).toBeInTheDocument();
+
+  // Clicking Sign Out clears saved session and returns to Login
+  fireEvent.click(screen.getByRole('button', { name: /Sign Out/i }));
+  expect(screen.getByText(/Welcome Back/i)).toBeInTheDocument();
+  expect(window.localStorage.getItem('fastcash_auth_session')).toBeNull();
+
+  postSpy.mockRestore();
 });
 
 

@@ -21,13 +21,55 @@ import {
   setAuthHeaders 
 } from './api';
 
+const AUTH_SESSION_KEY = 'fastcash_auth_session';
+
+const isTabAllowedForRole = (role, tab) => {
+  if (!tab) return false;
+  if (role === 'admin') return true;
+  if (role === 'team_lead') {
+    return ['transactions', 'billing', 'attendance', 'expenses', 'charges'].includes(tab);
+  }
+  return ['transactions', 'billing', 'attendance', 'expenses'].includes(tab);
+};
+
+const readSavedSession = () => {
+  try {
+    const raw = window.localStorage.getItem(AUTH_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.isAuthenticated || !parsed.userRole) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [userRole, setUserRole] = useState('admin');
-  const [currentUser, setCurrentUser] = useState('Administrator');
-  const [userProfile, setUserProfile] = useState(null);
-  const [currentTab, setCurrentTab] = useState('dashboard');
-  const [currentSheet, setCurrentSheet] = useState('Vijayawada');
+  const savedSession = useMemo(() => readSavedSession(), []);
+
+  const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(savedSession?.isAuthenticated));
+  const [userRole, setUserRole] = useState(() => savedSession?.userRole || 'admin');
+  const [currentUser, setCurrentUser] = useState(() => savedSession?.currentUser || 'Administrator');
+  const [loginUsername, setLoginUsername] = useState(() => savedSession?.loginUsername || '');
+  const [userProfile, setUserProfile] = useState(() => savedSession?.userProfile || null);
+  const [currentSheet, setCurrentSheet] = useState(() => savedSession?.currentSheet || 'Vijayawada');
+  const [currentTab, setCurrentTab] = useState(() => {
+    const r = savedSession?.userRole || 'admin';
+    const t = savedSession?.currentTab;
+    if (isTabAllowedForRole(r, t)) return t;
+    return r === 'admin' ? 'dashboard' : 'transactions';
+  });
+
+  // Restore API auth headers immediately when reloading an authenticated session
+  useMemo(() => {
+    if (savedSession?.isAuthenticated) {
+      setAuthHeaders({
+        role: savedSession.userRole,
+        branch: savedSession.currentSheet || 'Vijayawada',
+        username: savedSession.loginUsername || savedSession.currentUser || 'Administrator',
+      });
+    }
+  }, [savedSession]);
   
   const [transactions, setTransactions] = useState([]);
   const [billingTransactions, setBillingTransactions] = useState([]);
@@ -190,28 +232,76 @@ export default function App() {
     });
   }, [expenses, currentSheet, userRole]);
 
+  // Persist authenticated session & active tab/branch across page reloads
+  useEffect(() => {
+    try {
+      if (isAuthenticated) {
+        window.localStorage.setItem(
+          AUTH_SESSION_KEY,
+          JSON.stringify({
+            isAuthenticated: true,
+            userRole,
+            currentUser,
+            loginUsername,
+            userProfile,
+            currentTab,
+            currentSheet,
+          })
+        );
+      } else {
+        window.localStorage.removeItem(AUTH_SESSION_KEY);
+      }
+    } catch {
+      // ignore storage quota/privacy mode errors
+    }
+  }, [isAuthenticated, userRole, currentUser, loginUsername, userProfile, currentTab, currentSheet]);
+
   const handleLogin = (role, branch, name, username, profile = null) => {
     const assignedRole = role || 'staff';
     const assignedBranch = branch || 'Vijayawada';
     const assignedName = name || 'Administrator';
     const loginUser = username || assignedName;
+    const defaultTab = assignedRole === 'admin' ? 'dashboard' : 'transactions';
 
     setUserRole(assignedRole);
     setCurrentSheet(assignedBranch);
     setCurrentUser(assignedName);
+    setLoginUsername(loginUser);
     setUserProfile(profile);
-    setCurrentTab(assignedRole === 'admin' ? 'dashboard' : 'transactions');
+    setCurrentTab(defaultTab);
     setAuthHeaders({
       role: assignedRole,
       branch: assignedBranch,
       username: loginUser,
     });
+    try {
+      window.localStorage.setItem(
+        AUTH_SESSION_KEY,
+        JSON.stringify({
+          isAuthenticated: true,
+          userRole: assignedRole,
+          currentUser: assignedName,
+          loginUsername: loginUser,
+          userProfile: profile,
+          currentTab: defaultTab,
+          currentSheet: assignedBranch,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
     setIsAuthenticated(true);
   };
 
   const handleLogout = () => {
+    try {
+      window.localStorage.removeItem(AUTH_SESSION_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setAuthHeaders({});
     setIsAuthenticated(false);
+    setLoginUsername('');
     setUserProfile(null);
     setCurrentTab('dashboard');
   };
