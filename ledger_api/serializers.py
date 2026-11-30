@@ -9,6 +9,7 @@ from .models import (
     AttendanceRecord,
     Expense,
     CardToCardPayment,
+    WalletLedgerEntry,
 )
 
 
@@ -239,3 +240,15 @@ class CardToCardPaymentSerializer(serializers.ModelSerializer):
             data.pop('platform_charge', None)
             data.pop('profit_made', None)
         return data
+
+
+class WalletLedgerEntrySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = WalletLedgerEntry
+        fields = '__all__'
+
+    def validate_amount(self, value):
+        if value is None or float(value) <= 0:
+            raise serializers.ValidationError("Amount must be greater than ₹0.")
+        return value
+

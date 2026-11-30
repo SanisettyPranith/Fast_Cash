@@ -8,6 +8,11 @@ import BillingManager from './components/BillingManager';
 import Reports from './components/Reports';
 import EmployeeDetails from './components/EmployeeDetails';
 
+const getLocalTodayStr = () => {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+};
+
 test('renders Fast Cash Login by default', () => {
   render(<App />);
   const brandElements = screen.getAllByText(/FAST CASH/i);
@@ -27,7 +32,7 @@ test('renders Dashboard with progress bar chart and staff leaderboard', () => {
       rate: '2.00',
       original_charges: '1.20',
       profit_made: '400.00',
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalTodayStr(),
     },
     {
       id: 2,
@@ -39,7 +44,7 @@ test('renders Dashboard with progress bar chart and staff leaderboard', () => {
       rate: '1.80',
       original_charges: '1.00',
       profit_made: '200.00',
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalTodayStr(),
     },
   ];
 
@@ -704,7 +709,7 @@ test('prevents adding payment tranche exceeding the remaining bill due', async (
 });
 
 test('renders Dashboard with bills management activity, showing staff, volume, and profit for today', () => {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalTodayStr();
   const sampleBilling = [
     {
       id: 1,
@@ -1244,7 +1249,7 @@ test('BillingManager Step 2: Provides Back to Step 1 button, Swipe Amount copy b
 });
 
 test('Dashboard: Differentiates Card Swipes from Bills Management with separate graphs and metrics', () => {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalTodayStr();
   const sampleSwipes = [
     {
       id: 1,
@@ -2919,6 +2924,79 @@ test('CardToCardPayment page renders, enforces 10-digit mobile, and calculates n
 
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 2\.50/i), { target: { value: '2.5' } });
   expect(screen.getByDisplayValue('₹ 48750.00')).toBeInTheDocument();
+});
+
+test('Payment Method is placed below Customer Amount and supports Split Payout + Pay Pending + Wallet Deduction', () => {
+  const GatewayWalletProfitGrid = require('./components/GatewayWalletProfitGrid');
+  const { computeGatewayWalletProfits } = GatewayWalletProfitGrid;
+  const computed = computeGatewayWalletProfits({
+    transactions: [
+      {
+        id: 501,
+        payment_mode: 'BANKPAY',
+        profit_made: 100,
+        date: new Date().toISOString().split('T')[0],
+        payout_splits: [{ gateway: 'BANKPAY', payment_method: 'IMPS', amount: 30000 }],
+      },
+    ],
+  });
+  const bpWallet = computed.find((w) => w.gateway === 'BANKPAY');
+  expect(bpWallet.paidOut).toBe(30000);
+  expect(bpWallet.totalBalance).toBe(-29900);
+
+  const pendingRowTx = {
+    id: 501,
+    date: new Date().toISOString().split('T')[0],
+    client_name: 'Manohar',
+    customer_name: 'Ravi',
+    amount: '50000.00',
+    source_id: '50000.00',
+    payment_mode: 'BANKPAY',
+    rate: '0.00',
+    payout_splits: [{ gateway: 'BANKPAY', payment_method: 'IMPS', amount: 30000 }],
+    total_customer_paid: '30000.00',
+    pending_customer_payout: '20000.00',
+  };
+
+  const { container } = render(
+    <TransactionsTable
+      transactions={[pendingRowTx]}
+      currentSheet="Vijayawada"
+      role="staff"
+      currentUser="Manohar"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Zero "Profit" wording inside Wallet Balance Grid
+  const walletGrid = screen.getByTestId('gateway-wallet-balance-grid');
+  expect(walletGrid.textContent).not.toMatch(/profit/i);
+  expect(screen.getByRole('button', { name: /\+ Add Wallet Money/i })).toBeInTheDocument();
+
+  // Table row shows Pending: ₹20,000.00 and Pay Pending button
+  expect(screen.getByText(/Pending: ₹20,000\.00/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Pay Pending/i }));
+  expect(screen.getByText(/Pay Pending Money to Customer/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Pending Amount Sending Now/i).value).toBe('20000.00');
+  fireEvent.click(screen.getAllByRole('button', { name: /Cancel/i })[0]);
+
+  // Open + New Swipe Entry and verify Payment Method appears AFTER Customer Amount (Auto)
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+  const custAmtEl = screen.getByPlaceholderText(/Enter Customer Charges %/i);
+  const paymentMethodEl = container.querySelector('#swipePaymentMethodInput');
+  expect(paymentMethodEl).toBeInTheDocument();
+  const orderMask = custAmtEl.compareDocumentPosition(paymentMethodEl);
+  expect(orderMask & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  // Enter ₹50,000 principal @ 0% -> Customer Amount ₹ 50000.00, switch to Pay in Parts & pay ₹30,000
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '50000' } });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '0' } });
+  fireEvent.click(screen.getByRole('button', { name: /Pay in Parts \/ Pending/i }));
+  fireEvent.change(screen.getByLabelText(/Part Payout Website/i), { target: { value: 'BANKPAY' } });
+  fireEvent.change(screen.getByLabelText(/Part Payout Amount/i), { target: { value: '30000' } });
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add Payment/i }));
+  expect(screen.getByText(/Sent ₹30,000 from BANKPAY/i)).toBeInTheDocument();
+  expect(screen.getByText(/₹20,000\.00 will stay as "Pending to Pay"/i)).toBeInTheDocument();
 });
 
 

@@ -60,6 +60,8 @@ export const loginUser = (data) => API.post('login/', data);
 
 export const getTransactions = (params) => API.get('transactions/', { params });
 export const createTransaction = (data) => API.post('transactions/', data);
+export const updateTransaction = (id, data) => API.patch(`transactions/${id}/`, data);
+export const addTransactionPayout = (id, data) => API.post(`transactions/${id}/add-payout/`, data);
 export const deleteTransaction = (id) => API.delete(`transactions/${id}/`);
 
 export const getDirectory = (params) => API.get('directory/', { params });
@@ -95,6 +97,7 @@ export const deleteExpense = (id) => API.delete(`expenses/${id}/`);
 export const setExpenseStatus = (id, status) => API.post(`expenses/${id}/set-status/`, { status });
 
 export const getGatewayWallets = (params) => API.get('gateway-wallets/', { params });
+export const topUpGatewayWallet = (data) => API.post('gateway-wallets/topup/', data);
 
 export const getCardToCardPayments = (params) => API.get('card-to-card/', { params });
 export const createCardToCardPayment = (data) => API.post('card-to-card/', data);

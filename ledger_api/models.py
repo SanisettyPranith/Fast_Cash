@@ -21,6 +21,9 @@ class Transaction(models.Model):
     card_variant = models.CharField(max_length=100, blank=True, default='')
     last_4_digits = models.CharField(max_length=20, blank=True, default='')
     payout_dest = models.CharField(max_length=150, blank=True, default='')
+    payout_splits = models.JSONField(default=list, blank=True)
+    total_customer_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     date = models.DateField(default=datetime.date.today, blank=True)
     is_verified = models.BooleanField(default=False)
 
@@ -282,4 +285,26 @@ class CardToCardPayment(models.Model):
 
     def __str__(self):
         return f"[{self.branch}] C2C: {self.source_card_last4} -> {self.target_card_last4} (₹{self.principal_amount})"
+
+
+class WalletLedgerEntry(models.Model):
+    ENTRY_TYPE_CHOICES = [
+        ('ADD', 'Add Money'),
+        ('DEDUCT', 'Deduct Money'),
+    ]
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    gateway = models.CharField(max_length=100)
+    entry_type = models.CharField(max_length=20, choices=ENTRY_TYPE_CHOICES, default='ADD')
+    amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    note = models.CharField(max_length=255, blank=True, default='')
+    created_by = models.CharField(max_length=150, blank=True, default='')
+    date = models.DateField(default=datetime.date.today)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.gateway} {self.entry_type} ₹{self.amount} on {self.date}"
+
 

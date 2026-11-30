@@ -26,6 +26,7 @@ from .models import (
     AttendanceRecord,
     Expense,
     CardToCardPayment,
+    WalletLedgerEntry,
 )
 from .serializers import (
     TransactionSerializer,
@@ -37,6 +38,7 @@ from .serializers import (
     AttendanceRecordSerializer,
     ExpenseSerializer,
     CardToCardPaymentSerializer,
+    WalletLedgerEntrySerializer,
 )
 
 def normalize_col(header):
@@ -344,13 +346,62 @@ class TransactionViewSet(viewsets.ModelViewSet):
             validated_data['profit_made'] = net_profit
         return validated_data
 
+    def _compute_payout_summary(self, cust_amt, raw_splits, explicit_splits_provided, fallback_date='', default_user=''):
+        cust_amt_dec = Decimal(str(cust_amt or 0)).quantize(Decimal('0.01'))
+        if not explicit_splits_provided:
+            return [], cust_amt_dec, Decimal('0.00')
+
+        clean_splits = []
+        total_paid = Decimal('0.00')
+        if isinstance(raw_splits, list):
+            for s in raw_splits:
+                if not isinstance(s, dict):
+                    continue
+                amt = parse_decimal_safe(s.get('amount'))
+                if amt <= Decimal('0.00'):
+                    continue
+                gw = str(s.get('gateway') or '').strip().upper()
+                pm = str(s.get('payment_method') or '').strip().upper()
+                dt = str(s.get('date') or fallback_date or datetime.date.today().isoformat()).strip()
+                by = str(s.get('added_by') or default_user or '').strip()
+                clean_splits.append({
+                    'gateway': gw,
+                    'payment_method': pm,
+                    'amount': float(amt.quantize(Decimal('0.01'))),
+                    'date': dt,
+                    'added_by': by,
+                })
+                total_paid += amt.quantize(Decimal('0.01'))
+
+        total_paid = total_paid.quantize(Decimal('0.01'))
+        pending = max(Decimal('0.00'), (cust_amt_dec - total_paid).quantize(Decimal('0.01')))
+        return clean_splits, total_paid, pending
+
     def perform_create(self, serializer):
-        role, _, _ = get_requester_info(self.request)
+        role, _, username = get_requester_info(self.request)
         enriched = self._enrich_transaction_data(dict(serializer.validated_data), role)
+        cust_amt = parse_decimal_safe(enriched.get('source_id')) or (
+            Decimal(str(enriched.get('amount') or 0))
+            - (Decimal(str(enriched.get('amount') or 0)) * (Decimal(str(enriched.get('rate') or 0)) / Decimal('100')))
+        ).quantize(Decimal('0.01'))
+        explicit_splits_provided = 'payout_splits' in self.request.data
+        raw_splits = serializer.validated_data.get('payout_splits') if explicit_splits_provided else []
+        tx_date = enriched.get('date') or datetime.date.today()
+        date_str = tx_date.isoformat() if hasattr(tx_date, 'isoformat') else str(tx_date)
+        clean_splits, total_paid, pending = self._compute_payout_summary(
+            cust_amt, raw_splits, explicit_splits_provided, fallback_date=date_str, default_user=username
+        )
+        enriched['payout_splits'] = clean_splits
+        enriched['total_customer_paid'] = total_paid
+        enriched['pending_customer_payout'] = pending
+        if clean_splits and not enriched.get('payout_dest'):
+            methods = [s['payment_method'] for s in clean_splits if s.get('payment_method')]
+            if methods:
+                enriched['payout_dest'] = ', '.join(dict.fromkeys(methods))
         serializer.save(**enriched)
 
     def perform_update(self, serializer):
-        role, _, _ = get_requester_info(self.request)
+        role, _, username = get_requester_info(self.request)
         instance = serializer.instance
         merged = {
             'amount': serializer.validated_data.get('amount', instance.amount),
@@ -361,9 +412,27 @@ class TransactionViewSet(viewsets.ModelViewSet):
             'source_id': serializer.validated_data.get('source_id', instance.source_id),
             'original_charges': serializer.validated_data.get('original_charges', instance.original_charges),
         }
+        save_kwargs = {}
         if role in ('staff', 'team_lead'):
-            enriched = self._enrich_transaction_data(merged, role)
-            serializer.save(**enriched)
+            save_kwargs.update(self._enrich_transaction_data(merged, role))
+
+        if 'payout_splits' in self.request.data:
+            cust_amt = parse_decimal_safe(save_kwargs.get('source_id') or merged['source_id']) or (
+                Decimal(str(merged['amount'] or 0))
+                - (Decimal(str(merged['amount'] or 0)) * (Decimal(str(merged['rate'] or 0)) / Decimal('100')))
+            ).quantize(Decimal('0.01'))
+            raw_splits = serializer.validated_data.get('payout_splits')
+            tx_date = serializer.validated_data.get('date', instance.date) or datetime.date.today()
+            date_str = tx_date.isoformat() if hasattr(tx_date, 'isoformat') else str(tx_date)
+            clean_splits, total_paid, pending = self._compute_payout_summary(
+                cust_amt, raw_splits, True, fallback_date=date_str, default_user=username
+            )
+            save_kwargs['payout_splits'] = clean_splits
+            save_kwargs['total_customer_paid'] = total_paid
+            save_kwargs['pending_customer_payout'] = pending
+
+        if save_kwargs:
+            serializer.save(**save_kwargs)
         else:
             serializer.save()
 
@@ -478,6 +547,66 @@ class TransactionViewSet(viewsets.ModelViewSet):
             'created_count': created_count,
             'errors': errors,
         }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='add-payout')
+    def add_payout(self, request, pk=None):
+        """
+        Record a customer payout installment sent from a Website Wallet (e.g. ₹20,000 from N1 PAY)
+        against an existing Credit Swipe transaction with pending customer payout.
+        """
+        tx = self.get_object()
+        _, _, username = get_requester_info(request)
+
+        gateway = str(request.data.get('gateway') or '').strip().upper()
+        payment_method = str(request.data.get('payment_method') or '').strip().upper()
+        amt = parse_decimal_safe(request.data.get('amount')).quantize(Decimal('0.01'))
+        date_str = str(request.data.get('date') or datetime.date.today().isoformat()).strip()
+        added_by = str(request.data.get('added_by') or username or tx.client_name or '').strip()
+
+        if not gateway:
+            return Response({'detail': 'Please select which Website Wallet you are paying from.'}, status=status.HTTP_400_BAD_REQUEST)
+        if amt <= Decimal('0.00'):
+            return Response({'detail': 'Payout amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        cust_amt = parse_decimal_safe(tx.source_id)
+        if cust_amt <= Decimal('0.00'):
+            cust_amt = (
+                Decimal(str(tx.amount or 0))
+                - (Decimal(str(tx.amount or 0)) * (Decimal(str(tx.rate or 0)) / Decimal('100')))
+            ).quantize(Decimal('0.01'))
+
+        existing_splits = list(tx.payout_splits) if isinstance(tx.payout_splits, list) else []
+        current_paid = sum((parse_decimal_safe(s.get('amount')) for s in existing_splits if isinstance(s, dict)), Decimal('0.00')).quantize(Decimal('0.01'))
+        current_pending = max(Decimal('0.00'), (cust_amt - current_paid).quantize(Decimal('0.01')))
+        if current_pending <= Decimal('0.00') and tx.pending_customer_payout > Decimal('0.00'):
+            current_pending = Decimal(str(tx.pending_customer_payout)).quantize(Decimal('0.01'))
+
+        if amt > current_pending + Decimal('0.01'):
+            return Response({
+                'detail': f'Cannot pay ₹{amt} — pending amount to customer is only ₹{current_pending}.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        existing_splits.append({
+            'gateway': gateway,
+            'payment_method': payment_method,
+            'amount': float(amt),
+            'date': date_str,
+            'added_by': added_by,
+        })
+        new_total_paid = (current_paid + amt).quantize(Decimal('0.01'))
+        new_pending = max(Decimal('0.00'), (cust_amt - new_total_paid).quantize(Decimal('0.01')))
+
+        tx.payout_splits = existing_splits
+        tx.total_customer_paid = new_total_paid
+        tx.pending_customer_payout = new_pending
+        if payment_method:
+            existing_methods = [m.strip() for m in str(tx.payout_dest or '').split(',') if m.strip()]
+            if payment_method not in existing_methods:
+                existing_methods.append(payment_method)
+            tx.payout_dest = ', '.join(existing_methods)
+        tx.save()
+
+        return Response(TransactionSerializer(tx, context={'request': request}).data, status=status.HTTP_200_OK)
 
 class DirectoryViewSet(viewsets.ModelViewSet):
     serializer_class = DirectorySerializer
@@ -1695,9 +1824,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
 @api_view(['GET'])
 def gateway_wallets_view(request):
     """
-    Return aggregated website gateway wallet balances across Card Swipes and Bills Management.
-    Accessible to all logged-in roles (Admin, Team Lead, Staff) without exposing individual
-    transaction rates, our charges, or customer margins.
+    Return aggregated website gateway wallet balances across Added Money, Card Swipes,
+    Bills Management, and Customer Payout Splits sent from each Website Wallet.
+    Accessible to all logged-in roles (Admin, Team Lead, Staff).
     """
     role, user_branch, _ = get_requester_info(request)
     branch_param = (request.query_params.get('branch') or '').strip()
@@ -1711,16 +1840,22 @@ def gateway_wallets_view(request):
 
     tx_qs = Transaction.objects.all()
     bill_qs = BillingTransaction.objects.all()
+    wallet_qs = WalletLedgerEntry.objects.all()
+    branch_tx_for_splits = Transaction.objects.all()
     if branch_val:
         tx_qs = tx_qs.filter(branch__iexact=branch_val)
         bill_qs = bill_qs.filter(branch__iexact=branch_val)
+        wallet_qs = wallet_qs.filter(branch__iexact=branch_val)
+        branch_tx_for_splits = branch_tx_for_splits.filter(branch__iexact=branch_val)
 
     if date_param:
         tx_qs = tx_qs.filter(date=date_param)
         bill_qs = bill_qs.filter(date=date_param)
+        wallet_qs = wallet_qs.filter(date=date_param)
     elif year_param and year_param.upper() != 'ALL' and year_param.isdigit():
         tx_qs = tx_qs.filter(date__year=int(year_param))
         bill_qs = bill_qs.filter(date__year=int(year_param))
+        wallet_qs = wallet_qs.filter(date__year=int(year_param))
 
     canonical_by_compact = {}
     ordered_names = []
@@ -1750,8 +1885,11 @@ def gateway_wallets_view(request):
             buckets[label] = {
                 'gateway': label,
                 'wallet_title': f"{label} Wallet",
+                'added_balance': 0.0,
                 'swipe_balance': 0.0,
                 'bill_balance': 0.0,
+                'earned_balance': 0.0,
+                'paid_out': 0.0,
                 'total_balance': 0.0,
                 'tx_count': 0,
             }
@@ -1760,10 +1898,21 @@ def gateway_wallets_view(request):
     for name in ordered_names:
         _ensure(name)
 
+    for w_entry in wallet_qs:
+        bkt = _ensure(w_entry.gateway or 'OTHER')
+        amt = float(w_entry.amount or 0)
+        if w_entry.entry_type == 'DEDUCT':
+            bkt['added_balance'] = round(bkt['added_balance'] - amt, 2)
+            bkt['total_balance'] = round(bkt['total_balance'] - amt, 2)
+        else:
+            bkt['added_balance'] = round(bkt['added_balance'] + amt, 2)
+            bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
+
     for tx in tx_qs:
         bkt = _ensure(tx.payment_mode or tx.transaction_type or 'OTHER')
         amt = float(tx.profit_made or 0)
         bkt['swipe_balance'] = round(bkt['swipe_balance'] + amt, 2)
+        bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
         bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
         bkt['tx_count'] += 1
 
@@ -1779,6 +1928,7 @@ def gateway_wallets_view(request):
                 bkt = _ensure(sw.get('gateway') or bill.mode_of_pay or 'OTHER')
                 amt = float(sw.get('profit') or 0)
                 bkt['bill_balance'] = round(bkt['bill_balance'] + amt, 2)
+                bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
                 bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
                 bkt['tx_count'] += 1
             if not split_profit_used and float(bill.total_profit or 0) != 0.0:
@@ -1786,23 +1936,92 @@ def gateway_wallets_view(request):
                 bkt = _ensure(first_gw or bill.mode_of_pay or 'OTHER')
                 amt = float(bill.total_profit or 0)
                 bkt['bill_balance'] = round(bkt['bill_balance'] + amt, 2)
+                bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
                 bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
         elif float(bill.total_profit or 0) != 0.0:
             bkt = _ensure(bill.mode_of_pay or 'OTHER')
             amt = float(bill.total_profit or 0)
             bkt['bill_balance'] = round(bkt['bill_balance'] + amt, 2)
+            bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
             bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
             bkt['tx_count'] += 1
+
+    for tx in branch_tx_for_splits:
+        p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+        if not p_splits:
+            continue
+        fallback_dt = str(tx.date or '')
+        for sp in p_splits:
+            if not isinstance(sp, dict):
+                continue
+            sp_date = str(sp.get('date') or fallback_dt).strip()
+            if date_param and sp_date != date_param:
+                continue
+            if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+                if not sp_date.startswith(year_param):
+                    continue
+            amt = float(sp.get('amount') or 0)
+            if amt <= 0:
+                continue
+            bkt = _ensure(sp.get('gateway') or tx.payment_mode or 'OTHER')
+            bkt['paid_out'] = round(bkt['paid_out'] + amt, 2)
+            bkt['total_balance'] = round(bkt['total_balance'] - amt, 2)
 
     all_keys = ordered_names + [k for k in buckets.keys() if k not in ordered_names]
     wallets = [buckets[k] for k in all_keys if k in buckets]
     total_balance = round(sum(w['total_balance'] for w in wallets), 2)
+    recent_topups = WalletLedgerEntrySerializer(wallet_qs[:15], many=True).data
 
     return Response({
         'branch': branch_val or 'All Branches',
         'total_balance': total_balance,
         'wallets': wallets,
+        'recent_topups': recent_topups,
     }, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+def gateway_wallet_topup_view(request):
+    """Add or deduct balance in a Website Wallet (e.g., adding ₹30,000 opening cash to BANKPAY Wallet)."""
+    role, user_branch, username = get_requester_info(request)
+    branch_val = (user_branch if role == 'staff' and user_branch else (request.data.get('branch') or user_branch or 'Vijayawada')).strip()
+    gateway = str(request.data.get('gateway') or '').strip().upper()
+    entry_type = str(request.data.get('entry_type') or 'ADD').strip().upper()
+    if entry_type not in ('ADD', 'DEDUCT'):
+        entry_type = 'ADD'
+    amt = parse_decimal_safe(request.data.get('amount')).quantize(Decimal('0.01'))
+    note = str(request.data.get('note') or '').strip()
+    date_val = parse_date_str(request.data.get('date')) or datetime.date.today()
+
+    if not gateway:
+        return Response({'detail': 'Please select a Website Wallet.'}, status=status.HTTP_400_BAD_REQUEST)
+    if amt <= Decimal('0.00'):
+        return Response({'detail': 'Amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    entry = WalletLedgerEntry.objects.create(
+        branch=branch_val,
+        gateway=gateway,
+        entry_type=entry_type,
+        amount=amt,
+        note=note or ('Money Added to Wallet' if entry_type == 'ADD' else 'Money Removed from Wallet'),
+        created_by=str(request.data.get('created_by') or username or role or '').strip(),
+        date=date_val,
+    )
+    return Response(WalletLedgerEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
+
+
+class WalletLedgerEntryViewSet(viewsets.ModelViewSet):
+    serializer_class = WalletLedgerEntrySerializer
+
+    def get_queryset(self):
+        role, user_branch, _ = get_requester_info(self.request)
+        qs = WalletLedgerEntry.objects.all().order_by('-date', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if role == 'staff' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param:
+            qs = qs.filter(branch__iexact=branch_param)
+        return qs
 
 
 class CardToCardPaymentViewSet(viewsets.ModelViewSet):

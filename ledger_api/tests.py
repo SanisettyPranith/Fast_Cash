@@ -859,4 +859,66 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertNotIn('our_charge_rate', ok_res.data)
         self.assertNotIn('profit_made', ok_res.data)
 
+    def test_wallet_topup_split_payout_and_pay_pending_reduces_wallet_balance(self):
+        admin_headers = {
+            'HTTP_X_USER_ROLE': 'admin',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'Administrator',
+        }
+        # 1. Load ₹30,000 into BANKPAY Wallet
+        topup_res = self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'gateway': 'BANKPAY',
+            'entry_type': 'ADD',
+            'amount': '30000.00',
+            'note': 'Opening wallet balance',
+        }, format='json', **admin_headers)
+        self.assertEqual(topup_res.status_code, status.HTTP_201_CREATED)
+
+        # 2. Swipe ₹50,000 via BANKPAY (₹100 profit) and pay customer ₹30,000 from BANKPAY -> ₹20,000 pending
+        tx_res = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Manohar',
+            'customer_name': 'Ravi',
+            'amount': '50000.00',
+            'source_id': '50000.00',
+            'payment_mode': 'BANKPAY',
+            'rate': '0.20',
+            'original_charges': '0.00',
+            'platform_charge': '0.00',
+            'profit_made': '100.00',
+            'payout_splits': [
+                {'gateway': 'BANKPAY', 'payment_method': 'IMPS', 'amount': 30000}
+            ],
+        }, format='json', **admin_headers)
+        self.assertEqual(tx_res.status_code, status.HTTP_201_CREATED)
+        tx_id = tx_res.data['id']
+        self.assertEqual(float(tx_res.data['total_customer_paid']), 30000.0)
+        self.assertEqual(float(tx_res.data['pending_customer_payout']), 20000.0)
+
+        # Check BANKPAY Wallet: ₹30,000 added + ₹100 swipe earned - ₹30,000 paid out = ₹100.00
+        w_res1 = self.client.get('/api/gateway-wallets/?branch=Vijayawada', **admin_headers)
+        self.assertEqual(w_res1.status_code, status.HTTP_200_OK)
+        bp1 = next(w for w in w_res1.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bp1['added_balance'], 30000.0)
+        self.assertEqual(bp1['paid_out'], 30000.0)
+        self.assertEqual(bp1['total_balance'], 100.0)
+
+        # 3. Pay remaining ₹20,000 from N1 PAY -> pending becomes 0 & N1 PAY wallet reduces by ₹20,000
+        pay_res = self.client.post(f'/api/transactions/{tx_id}/add-payout/', {
+            'gateway': 'N1 PAY',
+            'payment_method': 'NEFT',
+            'amount': '20000.00',
+        }, format='json', **admin_headers)
+        self.assertEqual(pay_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(pay_res.data['total_customer_paid']), 50000.0)
+        self.assertEqual(float(pay_res.data['pending_customer_payout']), 0.0)
+        self.assertEqual(len(pay_res.data['payout_splits']), 2)
+
+        w_res2 = self.client.get('/api/gateway-wallets/?branch=Vijayawada', **admin_headers)
+        n1_2 = next(w for w in w_res2.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_2['paid_out'], 20000.0)
+        self.assertEqual(n1_2['total_balance'], -20000.0)
+
+
 

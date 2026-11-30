@@ -1,5 +1,7 @@
-import React, { useMemo, useState, useEffect } from 'react';
-import { getGatewayWallets } from '../api';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
+import { getGatewayWallets, topUpGatewayWallet } from '../api';
+
+const EMPTY_LIST = [];
 
 const DEFAULT_WEBSITE_GATEWAYS = [
   'N1 PAY',
@@ -56,8 +58,11 @@ export function computeGatewayWalletProfits({
       buckets[label] = {
         gateway: label,
         walletTitle: `${label} Wallet`,
+        addedBalance: 0,
         swipeBalance: 0,
         billBalance: 0,
+        earnedBalance: 0,
+        paidOut: 0,
         totalBalance: 0,
         txCount: 0,
       };
@@ -79,15 +84,29 @@ export function computeGatewayWalletProfits({
     return true;
   };
 
-  // 1. Aggregate wallet amounts from Card Swipe entries
+  // 1. Aggregate wallet amounts & customer payout deductions from Card Swipe entries
   (transactions || []).forEach((tx) => {
-    if (!matchesDateFilter(tx.date)) return;
-    const gwName = tx.payment_mode || tx.transaction_type || 'OTHER';
-    const bkt = ensureBucket(gwName);
-    const amt = Number(tx.profit_made || 0);
-    bkt.swipeBalance += amt;
-    bkt.totalBalance += amt;
-    bkt.txCount += 1;
+    if (matchesDateFilter(tx.date)) {
+      const gwName = tx.payment_mode || tx.transaction_type || 'OTHER';
+      const bkt = ensureBucket(gwName);
+      const amt = Number(tx.profit_made || 0);
+      bkt.swipeBalance += amt;
+      bkt.earnedBalance += amt;
+      bkt.totalBalance += amt;
+      bkt.txCount += 1;
+    }
+
+    const pSplits = Array.isArray(tx.payout_splits) ? tx.payout_splits : [];
+    pSplits.forEach((sp) => {
+      if (!sp || typeof sp !== 'object') return;
+      if (!matchesDateFilter(sp.date || tx.date)) return;
+      const amt = Number(sp.amount || 0);
+      if (amt <= 0) return;
+      const gwName = sp.gateway || tx.payment_mode || 'OTHER';
+      const bkt = ensureBucket(gwName);
+      bkt.paidOut += amt;
+      bkt.totalBalance -= amt;
+    });
   });
 
   // 2. Aggregate wallet amounts from Bills Management swipe splits
@@ -104,6 +123,7 @@ export function computeGatewayWalletProfits({
         const bkt = ensureBucket(gwName);
         const amt = Number((sw && sw.profit) || 0);
         bkt.billBalance += amt;
+        bkt.earnedBalance += amt;
         bkt.totalBalance += amt;
         bkt.txCount += 1;
       });
@@ -111,12 +131,14 @@ export function computeGatewayWalletProfits({
         const bkt = ensureBucket(splits[0]?.gateway || bill.mode_of_pay || 'OTHER');
         const amt = Number(bill.total_profit || 0);
         bkt.billBalance += amt;
+        bkt.earnedBalance += amt;
         bkt.totalBalance += amt;
       }
     } else if (Number(bill.total_profit || 0) !== 0) {
       const bkt = ensureBucket(bill.mode_of_pay || 'OTHER');
       const amt = Number(bill.total_profit || 0);
       bkt.billBalance += amt;
+      bkt.earnedBalance += amt;
       bkt.totalBalance += amt;
       bkt.txCount += 1;
     }
@@ -129,15 +151,39 @@ export function computeGatewayWalletProfits({
 }
 
 export default function GatewayWalletProfitGrid({
-  transactions = [],
-  billingTransactions = [],
-  platformCharges = [],
+  transactions = EMPTY_LIST,
+  billingTransactions = EMPTY_LIST,
+  platformCharges = EMPTY_LIST,
   activeBranch = '',
   selectedDate = '',
   selectedYear = 'ALL',
   role = 'admin',
+  onWalletsLoaded,
 }) {
   const [serverWallets, setServerWallets] = useState(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Super-simple "+ Add Money to Website Wallet" modal state
+  const [showTopUpModal, setShowTopUpModal] = useState(false);
+  const [topUpGateway, setTopUpGateway] = useState('BANKPAY');
+  const [topUpType, setTopUpType] = useState('ADD');
+  const [topUpAmount, setTopUpAmount] = useState('');
+  const [topUpNote, setTopUpNote] = useState('');
+  const [topUpSaving, setTopUpSaving] = useState(false);
+  const [topUpError, setTopUpError] = useState('');
+
+  const txSignature = useMemo(
+    () =>
+      (transactions || []).reduce(
+        (acc, t) =>
+          acc +
+          Number(t.amount || 0) +
+          Number(t.total_customer_paid || 0) +
+          (Array.isArray(t.payout_splits) ? t.payout_splits.length : 0),
+        0
+      ),
+    [transactions]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -153,8 +199,11 @@ export default function GatewayWalletProfitGrid({
             res.data.wallets.map((w) => ({
               gateway: w.gateway,
               walletTitle: w.wallet_title || `${w.gateway} Wallet`,
+              addedBalance: Number(w.added_balance || 0),
               swipeBalance: Number(w.swipe_balance || 0),
               billBalance: Number(w.bill_balance || 0),
+              earnedBalance: Number(w.earned_balance || (Number(w.swipe_balance || 0) + Number(w.bill_balance || 0))),
+              paidOut: Number(w.paid_out || 0),
               totalBalance: Number(w.total_balance || 0),
               txCount: Number(w.tx_count || 0),
             }))
@@ -168,7 +217,7 @@ export default function GatewayWalletProfitGrid({
     return () => {
       cancelled = true;
     };
-  }, [activeBranch, selectedDate, selectedYear, role, transactions.length, billingTransactions.length, platformCharges.length]);
+  }, [activeBranch, selectedDate, selectedYear, role, transactions.length, txSignature, billingTransactions.length, platformCharges.length, refreshTick]);
 
   const localWallets = useMemo(
     () =>
@@ -182,12 +231,61 @@ export default function GatewayWalletProfitGrid({
     [transactions, billingTransactions, platformCharges, selectedDate, selectedYear]
   );
 
-  const wallets = serverWallets && serverWallets.length > 0 ? serverWallets : localWallets;
+  const wallets = useMemo(
+    () => (serverWallets && serverWallets.length > 0 ? serverWallets : localWallets),
+    [serverWallets, localWallets]
+  );
+
+  const lastEmittedWalletsKeyRef = useRef('');
+  useEffect(() => {
+    if (typeof onWalletsLoaded !== 'function') return;
+    const key = wallets.map((w) => `${w.gateway}:${w.totalBalance}:${w.paidOut}`).join('|');
+    if (lastEmittedWalletsKeyRef.current !== key) {
+      lastEmittedWalletsKeyRef.current = key;
+      onWalletsLoaded(wallets);
+    }
+  }, [wallets, onWalletsLoaded]);
 
   const combinedTotal = useMemo(
     () => wallets.reduce((acc, w) => acc + w.totalBalance, 0),
     [wallets]
   );
+
+  const openTopUpFor = (gwName) => {
+    setTopUpGateway(gwName || (wallets[0]?.gateway || 'BANKPAY'));
+    setTopUpType('ADD');
+    setTopUpAmount('');
+    setTopUpNote('');
+    setTopUpError('');
+    setShowTopUpModal(true);
+  };
+
+  const handleSaveTopUp = async (e) => {
+    e.preventDefault();
+    const numAmt = Number(topUpAmount || 0);
+    if (!topUpGateway || numAmt <= 0) {
+      setTopUpError('Please enter a valid amount greater than ₹0.');
+      return;
+    }
+    setTopUpSaving(true);
+    setTopUpError('');
+    try {
+      await topUpGatewayWallet({
+        branch: activeBranch || 'Vijayawada',
+        gateway: topUpGateway,
+        entry_type: topUpType,
+        amount: numAmt,
+        note: topUpNote.trim(),
+        date: selectedDate || new Date().toISOString().split('T')[0],
+      });
+      setShowTopUpModal(false);
+      setRefreshTick((t) => t + 1);
+    } catch (err) {
+      setTopUpError(err?.response?.data?.detail || 'Could not update wallet balance.');
+    } finally {
+      setTopUpSaving(false);
+    }
+  };
 
   return (
     <div
@@ -203,15 +301,27 @@ export default function GatewayWalletProfitGrid({
             {selectedDate ? selectedDate : selectedYear === 'ALL' ? 'All Dates' : selectedYear}
           </span>
         </div>
-        <span className="text-xs font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
-          Total Wallet Balance: {formatINR(combinedTotal)}
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openTopUpFor(wallets[0]?.gateway || 'BANKPAY')}
+            className="text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg shadow-2xs transition cursor-pointer"
+          >
+            + Add Wallet Money
+          </button>
+          <span className="text-xs font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+            Total Wallet Balance: {formatINR(combinedTotal)}
+          </span>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-2">
         {wallets.map((w) => {
           const isNeg = w.totalBalance < -0.005;
           const isPos = w.totalBalance > 0.005;
+          const earned = Number(w.earnedBalance ?? (w.swipeBalance + w.billBalance));
+          const added = Number(w.addedBalance || 0);
+          const sentOut = Number(w.paidOut || 0);
           return (
             <div
               key={w.gateway}
@@ -228,9 +338,14 @@ export default function GatewayWalletProfitGrid({
                 <span className="text-[10px] uppercase font-extrabold text-slate-700 truncate">
                   {w.walletTitle}
                 </span>
-                <span className="text-[9px] font-bold text-slate-400 shrink-0">
-                  {w.txCount}x
-                </span>
+                <button
+                  type="button"
+                  onClick={() => openTopUpFor(w.gateway)}
+                  title={`Add money to ${w.walletTitle}`}
+                  className="text-[9px] font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 rounded cursor-pointer shrink-0"
+                >
+                  + Add
+                </button>
               </div>
               <p
                 className={`text-sm font-extrabold mt-0.5 leading-tight ${
@@ -243,13 +358,134 @@ export default function GatewayWalletProfitGrid({
               >
                 {formatINR(w.totalBalance)}
               </p>
-              <div className="text-[9px] text-slate-400 font-medium mt-0.5 truncate">
-                Swipe: ₹{w.swipeBalance.toLocaleString('en-IN')} • Bill: ₹{w.billBalance.toLocaleString('en-IN')}
+              <div className="text-[9px] text-slate-500 font-medium mt-0.5 truncate">
+                {added !== 0 ? `Added: ₹${added.toLocaleString('en-IN')} • ` : ''}
+                Earned: ₹{earned.toLocaleString('en-IN')}
+                {sentOut > 0 ? ` • Sent: -₹${sentOut.toLocaleString('en-IN')}` : ''}
               </div>
             </div>
           );
         })}
       </div>
+
+      {showTopUpModal && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  💰 Add / Update Website Wallet Balance
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Add money you loaded into this website. When you send money to a customer, this balance drops automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTopUpModal(false)}
+                className="text-slate-400 hover:text-slate-600 text-lg font-bold leading-none cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            {topUpError && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold px-3 py-2 rounded-lg">
+                {topUpError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveTopUp} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Website Wallet *
+                </label>
+                <select
+                  value={topUpGateway}
+                  onChange={(e) => setTopUpGateway(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold focus:ring-2 focus:ring-indigo-500"
+                >
+                  {wallets.map((w) => (
+                    <option key={w.gateway} value={w.gateway}>
+                      {w.walletTitle} (Now: {formatINR(w.totalBalance)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTopUpType('ADD')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                    topUpType === 'ADD'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-slate-600 border-slate-300'
+                  }`}
+                >
+                  + Add Money (In)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTopUpType('DEDUCT')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                    topUpType === 'DEDUCT'
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white text-slate-600 border-slate-300'
+                  }`}
+                >
+                  − Remove Money (Out)
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Amount (₹) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={topUpAmount}
+                  onChange={(e) => setTopUpAmount(e.target.value)}
+                  placeholder="e.g. 30000"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={topUpNote}
+                  onChange={(e) => setTopUpNote(e.target.value)}
+                  placeholder="e.g. BankPay opening balance added"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTopUpModal(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={topUpSaving}
+                  className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {topUpSaving ? 'Saving...' : 'Save Wallet Balance'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

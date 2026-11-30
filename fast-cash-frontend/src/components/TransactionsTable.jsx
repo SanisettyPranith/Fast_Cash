@@ -1,17 +1,19 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
-import { API_BASE_URL } from '../api';
+import { API_BASE_URL, addTransactionPayout } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
+
+const EMPTY_LIST = [];
 
 export default function TransactionsTable({ 
   transactions, 
-  billingTransactions = [],
+  billingTransactions = EMPTY_LIST,
   currentSheet = 'Vijayawada', 
   role, 
   currentUser = '',
   reloadData, 
-  directory = [],
-  platformCharges = [] 
+  directory = EMPTY_LIST,
+  platformCharges = EMPTY_LIST 
 }) {
   const isAdmin = role === 'admin';
   const [showModal, setShowModal] = useState(false);
@@ -102,6 +104,53 @@ export default function TransactionsTable({
   const [isVerified, setIsVerified] = useState(false);
   const [lookupFeedback, setLookupFeedback] = useState(null);
   const [copiedAmount, setCopiedAmount] = useState(false);
+
+  // Live Website Wallet Balances + Customer Payout Split State
+  const [walletBalances, setWalletBalances] = useState([]);
+  const [payoutMode, setPayoutMode] = useState('full'); // 'full' | 'partial'
+  const [fullPayoutGateway, setFullPayoutGateway] = useState('');
+  const [payoutSplits, setPayoutSplits] = useState([]);
+  const [splitDraftGateway, setSplitDraftGateway] = useState('BANKPAY');
+  const [splitDraftMethod, setSplitDraftMethod] = useState('IMPS');
+  const [splitDraftAmount, setSplitDraftAmount] = useState('');
+
+  // Pending Payout Quick-Pay Modal State
+  const [pendingModalTx, setPendingModalTx] = useState(null);
+  const [pendingPayGateway, setPendingPayGateway] = useState('N1 PAY');
+  const [pendingPayMethod, setPendingPayMethod] = useState('IMPS');
+  const [pendingPayAmount, setPendingPayAmount] = useState('');
+  const [pendingPaySaving, setPendingPaySaving] = useState(false);
+  const [pendingPayError, setPendingPayError] = useState('');
+
+  const walletGatewayOptions = useMemo(() => {
+    const names = new Set(['BANKPAY', 'N1 PAY', 'DIGISEVA', 'FINKEDA', 'PAYBIJILI 9']);
+    (platformOptions || []).forEach((p) => {
+      if (p) names.add(String(p).trim().toUpperCase());
+    });
+    (walletBalances || []).forEach((w) => {
+      if (w?.gateway) names.add(String(w.gateway).trim().toUpperCase());
+    });
+    return Array.from(names);
+  }, [platformOptions, walletBalances]);
+
+  const getWalletBalanceFor = (gwName) => {
+    const key = String(gwName || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const match = (walletBalances || []).find(
+      (w) => String(w.gateway || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === key
+    );
+    return match ? Number(match.totalBalance || 0) : null;
+  };
+
+  const formatWalletOptionLabel = (gwName) => {
+    const bal = getWalletBalanceFor(gwName);
+    if (bal === null) return `${gwName} Wallet`;
+    return `${gwName} Wallet (Bal: ₹${bal.toLocaleString('en-IN')})`;
+  };
+
+  const totalDraftSplitsPaid = useMemo(
+    () => payoutSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0),
+    [payoutSplits]
+  );
 
   // Copy customer amount to clipboard
   const handleCopyCustomerAmount = async (e) => {
@@ -313,6 +362,34 @@ export default function TransactionsTable({
   const [grossProfit, setGrossProfit] = useState('0.00');
   const [deductedCharge, setDeductedCharge] = useState('0.00');
 
+  const pendingAfterDraftSplits = useMemo(() => {
+    const target = Number(customerAmount || 0);
+    return Math.max(0, Number((target - totalDraftSplitsPaid).toFixed(2)));
+  }, [customerAmount, totalDraftSplitsPaid]);
+
+  const handleAddSplitDraft = () => {
+    const amt = Number(splitDraftAmount || 0);
+    if (amt <= 0) {
+      alert('Please enter the amount sent from this website.');
+      return;
+    }
+    const gw = String(splitDraftGateway || paymentMode || 'BANKPAY').trim().toUpperCase();
+    const pm = String(splitDraftMethod || payoutDest || 'IMPS').trim().toUpperCase();
+    setPayoutSplits((prev) => [
+      ...prev,
+      { gateway: gw, payment_method: pm, amount: Number(amt.toFixed(2)), date: todayStr },
+    ]);
+    if (!payoutDest && pm) {
+      setPayoutDest(pm);
+    }
+    const nextRemaining = Math.max(0, Number(((Number(customerAmount || 0)) - (totalDraftSplitsPaid + amt)).toFixed(2)));
+    setSplitDraftAmount(nextRemaining > 0 ? String(nextRemaining) : '');
+  };
+
+  const handleRemoveSplitDraft = (idx) => {
+    setPayoutSplits((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   useEffect(() => {
     const principal = parseFloat(principalAmount) || 0;
     const rawRate = String(customerChargesRate ?? '').trim();
@@ -383,9 +460,53 @@ export default function TransactionsTable({
     setIsVerified(false);
     setLookupFeedback(null);
     setCopiedAmount(false);
+    setPayoutMode('full');
+    setFullPayoutGateway('');
+    setPayoutSplits([]);
+    setSplitDraftGateway(defaultGw || 'BANKPAY');
+    setSplitDraftMethod('IMPS');
+    setSplitDraftAmount('');
     setEntryDate(todayStr);
     setClientName((currentUser || '').trim() || branchStaffOptions[0] || '');
     autoFilledRef.current = { phone: false, last4: false, details: false };
+  };
+
+  const openPendingPayModal = (tx) => {
+    const rem = Number(tx.pending_customer_payout || 0);
+    const defaultGw = walletGatewayOptions.find(
+      (g) => g !== String(tx.payment_mode || '').trim().toUpperCase()
+    ) || 'N1 PAY';
+    setPendingModalTx(tx);
+    setPendingPayGateway(defaultGw);
+    setPendingPayMethod(tx.payout_dest || 'IMPS');
+    setPendingPayAmount(rem > 0 ? rem.toFixed(2) : '');
+    setPendingPayError('');
+  };
+
+  const handleSavePendingPayout = async (e) => {
+    e.preventDefault();
+    if (!pendingModalTx) return;
+    const amt = Number(pendingPayAmount || 0);
+    if (amt <= 0) {
+      setPendingPayError('Please enter an amount greater than ₹0.');
+      return;
+    }
+    setPendingPaySaving(true);
+    setPendingPayError('');
+    try {
+      await addTransactionPayout(pendingModalTx.id, {
+        gateway: pendingPayGateway,
+        payment_method: pendingPayMethod,
+        amount: amt,
+        date: todayStr || new Date().toISOString().split('T')[0],
+      });
+      setPendingModalTx(null);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      setPendingPayError(err?.response?.data?.detail || 'Failed to save pending payout.');
+    } finally {
+      setPendingPaySaving(false);
+    }
   };
 
   const handleOpenModal = () => {
@@ -420,6 +541,38 @@ export default function TransactionsTable({
     const principalVal = parseFloat(principalAmount) || 0;
     const rateVal = parseFloat(customerChargesRate) || 0;
     const computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
+    const custAmtNum = parseFloat(computedSourceId) || 0;
+
+    let finalPayoutSplits = [];
+    if (payoutMode === 'full') {
+      const chosenGw = String(fullPayoutGateway || paymentMode || 'BANKPAY').trim().toUpperCase();
+      if (custAmtNum > 0) {
+        finalPayoutSplits = [
+          {
+            gateway: chosenGw,
+            payment_method: String(payoutDest || 'IMPS').trim().toUpperCase(),
+            amount: Number(custAmtNum.toFixed(2)),
+            date: todayStr || new Date().toISOString().split('T')[0],
+          },
+        ];
+      }
+    } else {
+      finalPayoutSplits = [...payoutSplits];
+      const draftAmt = Number(splitDraftAmount || 0);
+      if (draftAmt > 0 && finalPayoutSplits.length === 0) {
+        finalPayoutSplits.push({
+          gateway: String(splitDraftGateway || paymentMode || 'BANKPAY').trim().toUpperCase(),
+          payment_method: String(splitDraftMethod || payoutDest || 'IMPS').trim().toUpperCase(),
+          amount: Number(draftAmt.toFixed(2)),
+          date: todayStr || new Date().toISOString().split('T')[0],
+        });
+      }
+    }
+
+    const derivedPayoutDest =
+      payoutDest ||
+      Array.from(new Set(finalPayoutSplits.map((s) => s.payment_method).filter(Boolean))).join(', ');
+
     setLoadingState(true);
     try {
       const payload = {
@@ -437,7 +590,8 @@ export default function TransactionsTable({
         network: network,
         card_variant: cardVariant,
         last_4_digits: last4Digits,
-        payout_dest: payoutDest || '',
+        payout_dest: derivedPayoutDest || '',
+        payout_splits: finalPayoutSplits,
         date: todayStr || new Date().toISOString().split('T')[0],
         is_verified: Boolean(isVerified),
       };
@@ -687,6 +841,7 @@ export default function TransactionsTable({
         selectedDate={selectedDate}
         selectedYear={selectedYear}
         role={role}
+        onWalletsLoaded={setWalletBalances}
       />
 
       {/* Month & Year Filter Bar (Admin Only) vs Today-Only Banner (Staff & Team Lead) */}
@@ -861,11 +1016,43 @@ export default function TransactionsTable({
                   <td className="p-3 font-bold text-slate-800">{tx.client_name || '—'}</td>
                   <td className="p-3 font-medium text-slate-800">{tx.customer_name || '—'}</td>
                   <td className="p-3 font-mono font-semibold text-blue-600">
-                    {tx.source_id
-                      ? isNaN(Number(tx.source_id))
-                        ? tx.source_id
-                        : `₹${Number(tx.source_id).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                      : '—'}
+                    <div>
+                      {tx.source_id
+                        ? isNaN(Number(tx.source_id))
+                          ? tx.source_id
+                          : `₹${Number(tx.source_id).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                        : '—'}
+                    </div>
+                    {Array.isArray(tx.payout_splits) && tx.payout_splits.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1 font-sans">
+                        {tx.payout_splits.map((sp, sIdx) => (
+                          <span
+                            key={sIdx}
+                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200"
+                          >
+                            {sp.gateway}: ₹{Number(sp.amount || 0).toLocaleString('en-IN')}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {Number(tx.pending_customer_payout || 0) > 0.01 ? (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-sans">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">
+                          ⏳ Pending: ₹{Number(tx.pending_customer_payout).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openPendingPayModal(tx)}
+                          className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition cursor-pointer"
+                        >
+                          💸 Pay Pending
+                        </button>
+                      </div>
+                    ) : Array.isArray(tx.payout_splits) && tx.payout_splits.length > 0 ? (
+                      <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 font-sans">
+                        ✅ Paid Full
+                      </span>
+                    ) : null}
                   </td>
                   <td className="p-3">
                     <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200">
@@ -1122,8 +1309,8 @@ export default function TransactionsTable({
                   )}
                 </div>
 
-                {/* Customer Full Name & Payout Dest */}
-                <div>
+                {/* Customer Full Name */}
+                <div className="md:col-span-2">
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Customer Full Name *</label>
                   <input
                     type="text"
@@ -1133,29 +1320,6 @@ export default function TransactionsTable({
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium"
                     required
                   />
-                </div>
-
-                <div>
-                  <label htmlFor="swipePaymentMethodInput" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                    Payment Method
-                  </label>
-                  <input
-                    id="swipePaymentMethodInput"
-                    type="text"
-                    list="swipe-payment-method-options"
-                    value={payoutDest}
-                    onChange={(e) => setPayoutDest(e.target.value)}
-                    placeholder="e.g. IMPS, NEFT, UPI, Bank Transfer"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium"
-                  />
-                  <datalist id="swipe-payment-method-options">
-                    <option value="IMPS" />
-                    <option value="NEFT" />
-                    <option value="RTGS" />
-                    <option value="UPI" />
-                    <option value="BANK TRANSFER" />
-                    <option value="CASH" />
-                  </datalist>
                 </div>
 
                 {/* Principal Amount & Enlarged Copiable Customer Amount Box */}
@@ -1386,6 +1550,228 @@ export default function TransactionsTable({
                   />
                 </div>
 
+                {/* Customer Payout Section (Payment Method + Website Wallet Deduction) */}
+                <div className="md:col-span-2 bg-indigo-50/60 border-2 border-indigo-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-black uppercase tracking-wider text-indigo-950">
+                        💸 How Are You Paying the Customer? (From Website Wallet)
+                      </h4>
+                      <p className="text-[11px] text-slate-600">
+                        Money you send to the customer automatically subtracts from that Website&apos;s Wallet balance.
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-indigo-300 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPayoutMode('full')}
+                        className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                          payoutMode === 'full'
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        ✅ Pay Full Now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayoutMode('partial');
+                          if (!splitDraftGateway) setSplitDraftGateway(paymentMode || 'BANKPAY');
+                        }}
+                        className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                          payoutMode === 'partial'
+                            ? 'bg-amber-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        ⏳ Pay in Parts / Pending
+                      </button>
+                    </div>
+                  </div>
+
+                  {payoutMode === 'full' ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-white p-3 rounded-xl border border-indigo-100">
+                      <div>
+                        <label htmlFor="swipePayoutWalletSelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                          Send Money From Website Wallet
+                        </label>
+                        <select
+                          id="swipePayoutWalletSelect"
+                          value={fullPayoutGateway || paymentMode}
+                          onChange={(e) => setFullPayoutGateway(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-semibold focus:ring-2 focus:ring-indigo-500"
+                        >
+                          {walletGatewayOptions.map((gw) => (
+                            <option key={gw} value={gw}>
+                              {formatWalletOptionLabel(gw)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="swipePaymentMethodInput" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                          Payment Method
+                        </label>
+                        <input
+                          id="swipePaymentMethodInput"
+                          type="text"
+                          list="swipe-payment-method-options"
+                          value={payoutDest}
+                          onChange={(e) => setPayoutDest(e.target.value)}
+                          placeholder="e.g. IMPS, NEFT, UPI, Bank Transfer"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium"
+                        />
+                        <datalist id="swipe-payment-method-options">
+                          <option value="IMPS" />
+                          <option value="NEFT" />
+                          <option value="RTGS" />
+                          <option value="UPI" />
+                          <option value="BANK TRANSFER" />
+                          <option value="CASH" />
+                        </datalist>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 bg-white p-3 rounded-xl border border-amber-200">
+                      {/* Simple 3-Box Tracker */}
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="bg-blue-50 border border-blue-200 rounded-lg p-2">
+                          <div className="text-[10px] font-bold uppercase text-blue-700">To Give Customer</div>
+                          <div className="text-sm font-black text-blue-900">
+                            ₹{Number(customerAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Paid So Far</div>
+                          <div className="text-sm font-black text-emerald-800">
+                            ₹{totalDraftSplitsPaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                        <div className={`border rounded-lg p-2 ${pendingAfterDraftSplits > 0.01 ? 'bg-amber-50 border-amber-300' : 'bg-emerald-50 border-emerald-300'}`}>
+                          <div className={`text-[10px] font-bold uppercase ${pendingAfterDraftSplits > 0.01 ? 'text-amber-800' : 'text-emerald-700'}`}>
+                            Pending to Pay
+                          </div>
+                          <div className={`text-sm font-black ${pendingAfterDraftSplits > 0.01 ? 'text-amber-900' : 'text-emerald-800'}`}>
+                            ₹{pendingAfterDraftSplits.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Add Part Payment Row */}
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                            From Website
+                          </label>
+                          <select
+                            aria-label="Part Payout Website"
+                            value={splitDraftGateway}
+                            onChange={(e) => setSplitDraftGateway(e.target.value)}
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                          >
+                            {walletGatewayOptions.map((gw) => (
+                              <option key={gw} value={gw}>
+                                {formatWalletOptionLabel(gw)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label htmlFor="swipePaymentMethodInput" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                            Payment Method
+                          </label>
+                          <input
+                            id="swipePaymentMethodInput"
+                            type="text"
+                            list="swipe-payment-method-options"
+                            value={splitDraftMethod}
+                            onChange={(e) => {
+                              setSplitDraftMethod(e.target.value);
+                              setPayoutDest(e.target.value);
+                            }}
+                            placeholder="IMPS / UPI"
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
+                          />
+                          <datalist id="swipe-payment-method-options">
+                            <option value="IMPS" />
+                            <option value="NEFT" />
+                            <option value="RTGS" />
+                            <option value="UPI" />
+                            <option value="BANK TRANSFER" />
+                            <option value="CASH" />
+                          </datalist>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[10px] font-bold uppercase text-slate-600">
+                              Amount Sent (₹)
+                            </label>
+                            {pendingAfterDraftSplits > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setSplitDraftAmount(String(pendingAfterDraftSplits))}
+                                className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
+                              >
+                                Fill ₹{pendingAfterDraftSplits.toLocaleString('en-IN')}
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="number"
+                            step="0.01"
+                            aria-label="Part Payout Amount"
+                            value={splitDraftAmount}
+                            onChange={(e) => setSplitDraftAmount(e.target.value)}
+                            placeholder="e.g. 30000"
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleAddSplitDraft}
+                          className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-extrabold transition cursor-pointer"
+                        >
+                          + Add Payment
+                        </button>
+                      </div>
+
+                      {/* Added Payouts List */}
+                      {payoutSplits.length > 0 && (
+                        <div className="space-y-1 pt-1">
+                          {payoutSplits.map((sp, idx) => (
+                            <div
+                              key={idx}
+                              className="flex items-center justify-between bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg text-xs"
+                            >
+                              <span className="font-bold text-emerald-900">
+                                {idx + 1}. Sent ₹{Number(sp.amount).toLocaleString('en-IN')} from {sp.gateway} ({sp.payment_method})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSplitDraft(idx)}
+                                className="text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
+                              >
+                                ✕ Remove
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {pendingAfterDraftSplits > 0.01 && (
+                        <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+                          ⏳ ₹{pendingAfterDraftSplits.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} will stay as &quot;Pending to Pay&quot;. You can pay it later from N1 PAY or another website using the &quot;💸 Pay Pending&quot; button!
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {/* Card Details Verification Radio & Checklist */}
                 <div className="md:col-span-2 bg-slate-50 border border-slate-200/90 rounded-2xl p-4 space-y-3">
                   <div className="flex items-center justify-between">
@@ -1478,6 +1864,118 @@ export default function TransactionsTable({
                   className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold shadow-md transition duration-150 disabled:opacity-50"
                 >
                   {loading ? 'Saving...' : `Add to ${currentSheet} Ledger`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Super-Simple Pay Pending Customer Payout Modal */}
+      {pendingModalTx && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  💸 Pay Pending Money to Customer
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Customer: <strong className="text-slate-800">{pendingModalTx.customer_name || 'Customer'}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingModalTx(null)}
+                className="text-slate-400 hover:text-slate-600 text-lg font-bold leading-none cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1">
+              <div className="flex justify-between text-xs text-slate-700">
+                <span>Total Customer Amount:</span>
+                <strong>₹{Number(pendingModalTx.source_id || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+              </div>
+              <div className="flex justify-between text-xs text-emerald-700">
+                <span>Already Paid:</span>
+                <strong>₹{Number(pendingModalTx.total_customer_paid || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+              </div>
+              <div className="flex justify-between text-sm font-black text-amber-900 pt-1 border-t border-amber-200">
+                <span>Pending to Pay Now:</span>
+                <span>₹{Number(pendingModalTx.pending_customer_payout || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+              </div>
+            </div>
+
+            {pendingPayError && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold px-3 py-2 rounded-lg">
+                {pendingPayError}
+              </div>
+            )}
+
+            <form onSubmit={handleSavePendingPayout} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Pay From Which Website Wallet? *
+                </label>
+                <select
+                  aria-label="Pay From Website Wallet"
+                  value={pendingPayGateway}
+                  onChange={(e) => setPendingPayGateway(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white focus:ring-2 focus:ring-indigo-500"
+                >
+                  {walletGatewayOptions.map((gw) => (
+                    <option key={gw} value={gw}>
+                      {formatWalletOptionLabel(gw)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Payment Method
+                </label>
+                <input
+                  type="text"
+                  list="swipe-payment-method-options"
+                  value={pendingPayMethod}
+                  onChange={(e) => setPendingPayMethod(e.target.value)}
+                  placeholder="e.g. IMPS, NEFT, UPI"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                  Amount Sending Now (₹) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  aria-label="Pending Amount Sending Now"
+                  value={pendingPayAmount}
+                  onChange={(e) => setPendingPayAmount(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-black text-indigo-900 focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingModalTx(null)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pendingPaySaving}
+                  className="px-4 py-2 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {pendingPaySaving ? 'Saving...' : '✅ Confirm & Reduce Wallet'}
                 </button>
               </div>
             </form>
