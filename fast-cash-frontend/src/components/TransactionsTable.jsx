@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
+import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
 export default function TransactionsTable({ 
   transactions, 
+  billingTransactions = [],
   currentSheet = 'Vijayawada', 
   role, 
   currentUser = '',
@@ -657,6 +659,16 @@ export default function TransactionsTable({
           </button>
         </div>
       </div>
+
+      {/* Website Gateway Wallet Profit Grid (Admin Only, Unified Swipes + Bills) */}
+      <GatewayWalletProfitGrid
+        transactions={transactions}
+        billingTransactions={billingTransactions}
+        platformCharges={platformCharges}
+        selectedDate={selectedDate}
+        selectedYear={selectedYear}
+        isAdmin={isAdmin}
+      />
 
       {/* Month & Year Filter Bar (Admin Only) vs Today-Only Banner (Staff & Team Lead) */}
       {role === 'admin' ? (

@@ -282,6 +282,7 @@ export default function App() {
           {currentTab === 'transactions' && (
             <TransactionsTable 
               transactions={branchTransactions} 
+              billingTransactions={branchBillingTransactions}
               currentSheet={currentSheet} 
               role={userRole} 
               currentUser={currentUser}
@@ -293,6 +294,7 @@ export default function App() {
           {currentTab === 'billing' && (
             <BillingManager
               billingTransactions={branchBillingTransactions}
+              transactions={branchTransactions}
               activeBranch={currentSheet}
               directory={branchDirectory}
               platformCharges={platformCharges}

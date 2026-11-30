@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
+import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
 export default function BillingManager({
   billingTransactions = [],
+  transactions = [],
   activeBranch = 'Vijayawada',
   directory = [],
   platformCharges = [],
@@ -575,55 +577,65 @@ export default function BillingManager({
         </div>
       )}
 
-      {/* Overview Metric Cards */}
-      <div className={`grid grid-cols-2 sm:grid-cols-3 ${isAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-3.5`}>
-        <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-          <span className="text-[10px] uppercase font-bold text-slate-500">Total Bill Due</span>
-          <p className="text-lg font-extrabold text-slate-800 mt-1">
+      {/* Overview Metric Cards (Compressed Grid) */}
+      <div className={`grid grid-cols-2 sm:grid-cols-3 ${isAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2.5`}>
+        <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+          <span className="text-[9px] uppercase font-bold text-slate-500 block leading-tight">Total Bill Due</span>
+          <p className="text-sm sm:text-base font-extrabold text-slate-800 mt-0.5">
             ₹{metrics.totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
         </div>
-        <div className="bg-blue-50/70 p-3.5 rounded-xl border border-blue-200/80">
-          <span className="text-[10px] uppercase font-bold text-blue-700">Total Bill Paid</span>
-          <p className="text-lg font-extrabold text-blue-700 mt-1">
+        <div className="bg-blue-50/70 p-2.5 rounded-lg border border-blue-200/80">
+          <span className="text-[9px] uppercase font-bold text-blue-700 block leading-tight">Total Bill Paid</span>
+          <p className="text-sm sm:text-base font-extrabold text-blue-700 mt-0.5">
             ₹{metrics.totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
         </div>
-        <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200/80">
-          <span className="text-[10px] uppercase font-bold text-amber-800">Pending Due Balance</span>
-          <p className="text-lg font-extrabold text-amber-700 mt-1">
+        <div className="bg-amber-50/70 p-2.5 rounded-lg border border-amber-200/80">
+          <span className="text-[9px] uppercase font-bold text-amber-800 block leading-tight">Pending Due Balance</span>
+          <p className="text-sm sm:text-base font-extrabold text-amber-700 mt-0.5">
             ₹{metrics.totalPending.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
         </div>
-        <div className="bg-purple-50/70 p-3.5 rounded-xl border border-purple-200/80">
-          <span className="text-[10px] uppercase font-bold text-purple-700">Total Card Swiped</span>
-          <p className="text-lg font-extrabold text-purple-700 mt-1">
+        <div className="bg-purple-50/70 p-2.5 rounded-lg border border-purple-200/80">
+          <span className="text-[9px] uppercase font-bold text-purple-700 block leading-tight">Total Card Swiped</span>
+          <p className="text-sm sm:text-base font-extrabold text-purple-700 mt-0.5">
             ₹{metrics.totalSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
         </div>
         <div
           data-testid="pending-swipe-balance-card"
-          className="bg-orange-50/80 p-3.5 rounded-xl border border-orange-200"
+          className="bg-orange-50/80 p-2.5 rounded-lg border border-orange-200"
         >
-          <span className="text-[10px] uppercase font-bold text-orange-800">Pending Swipe Balance</span>
-          <p className="text-lg font-extrabold text-orange-700 mt-1">
+          <span className="text-[9px] uppercase font-bold text-orange-800 block leading-tight">Pending Swipe Balance</span>
+          <p className="text-sm sm:text-base font-extrabold text-orange-700 mt-0.5">
             ₹{metrics.totalPendingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </p>
-          <span className="text-[11px] font-bold text-orange-700 mt-0.5 block">
+          <span className="text-[10px] font-bold text-orange-700 mt-0.5 block leading-tight">
             {metrics.totalPendingSwipe > 0.01
               ? `⏳ ${metrics.pendingSwipeBillsCount} ${metrics.pendingSwipeBillsCount === 1 ? 'bill' : 'bills'} left to swipe`
               : '✓ All swipes completed'}
           </span>
         </div>
         {isAdmin && (
-          <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200/80">
-            <span className="text-[10px] uppercase font-bold text-emerald-800">Net Profit Made</span>
-            <p className="text-lg font-extrabold text-emerald-700 mt-1">
+          <div className="bg-emerald-50/70 p-2.5 rounded-lg border border-emerald-200/80">
+            <span className="text-[9px] uppercase font-bold text-emerald-800 block leading-tight">Net Profit Made</span>
+            <p className="text-sm sm:text-base font-extrabold text-emerald-700 mt-0.5">
               ₹{metrics.totalProfit.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </p>
           </div>
         )}
       </div>
+
+      {/* Website Gateway Wallet Profit Grid (Admin Only, Synchronized with Swipe Page) */}
+      <GatewayWalletProfitGrid
+        transactions={transactions}
+        billingTransactions={billingTransactions}
+        platformCharges={platformCharges}
+        selectedDate={selectedDate}
+        selectedYear={selectedYear}
+        isAdmin={isAdmin}
+      />
 
       {/* Month, Year, Calendar & Status Filter Bar */}
       <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-4 space-y-3">

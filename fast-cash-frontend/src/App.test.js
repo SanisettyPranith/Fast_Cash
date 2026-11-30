@@ -2672,6 +2672,86 @@ test('ExpensesManager locks Logged By to current user and Reports deducts expens
   expect(screen.getAllByText('₹1,500.00').length).toBeGreaterThan(0); // 2500 profit - 1000 expense
 });
 
+test('TransactionsTable and BillingManager show identical combined Website Gateway Wallet profit cards for Admin and hide from Staff', () => {
+  const sampleSwipes = [
+    { id: 1, date: '2026-11-30', branch: 'Vijayawada', payment_mode: 'BANKPAY', amount: '10000.00', profit_made: '30.00' },
+    { id: 2, date: '2026-11-30', branch: 'Vijayawada', payment_mode: 'N1 PAY', amount: '20000.00', profit_made: '150.00' },
+  ];
+  const sampleBills = [
+    {
+      id: 11,
+      date: '2026-11-30',
+      branch: 'Vijayawada',
+      total_bill_amount: '50000.00',
+      total_paid_amount: '50000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '50000.00',
+      total_profit: '270.00',
+      swipe_splits: [
+        { gateway: 'BANKPAY', amount: 20000, profit: 70 },
+        { gateway: 'PAYBIJILI 9', amount: 30000, profit: 200 },
+      ],
+    },
+  ];
+  const charges = [
+    { id: 1, name: 'N1 PAY', charge_value: '20.00' },
+    { id: 2, name: 'BANKPAY', charge_value: '30.00' },
+    { id: 3, name: 'DIGISEVA', charge_value: '20.00' },
+    { id: 4, name: 'FINKEDA', charge_value: '15.00' },
+    { id: 5, name: 'PAYBIJILI 9', charge_value: '0.00' },
+  ];
+
+  const { unmount } = render(
+    <TransactionsTable
+      transactions={sampleSwipes}
+      billingTransactions={sampleBills}
+      currentSheet="Vijayawada"
+      role="admin"
+      platformCharges={charges}
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Card Swipe page: BANKPAY Wallet = 30 (swipe) + 70 (bill) = ₹100.00
+  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('BANKPAY Wallet');
+  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
+  expect(screen.getByTestId('wallet-card-N1 PAY')).toHaveTextContent('₹150.00');
+  expect(screen.getByTestId('wallet-card-PAYBIJILI 9')).toHaveTextContent('₹200.00');
+  expect(screen.getByTestId('wallet-card-DIGISEVA')).toHaveTextContent('₹0.00');
+  unmount();
+
+  const { rerender } = render(
+    <BillingManager
+      transactions={sampleSwipes}
+      billingTransactions={sampleBills}
+      activeBranch="Vijayawada"
+      role="admin"
+      platformCharges={charges}
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Bills Management page shows identical wallet amounts
+  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('BANKPAY Wallet');
+  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
+  expect(screen.getByTestId('wallet-card-N1 PAY')).toHaveTextContent('₹150.00');
+  expect(screen.getByTestId('wallet-card-PAYBIJILI 9')).toHaveTextContent('₹200.00');
+  expect(screen.getByTestId('wallet-card-DIGISEVA')).toHaveTextContent('₹0.00');
+
+  // Staff cannot see Gateway Wallet Profit Grid
+  rerender(
+    <BillingManager
+      transactions={sampleSwipes}
+      billingTransactions={sampleBills}
+      activeBranch="Vijayawada"
+      role="staff"
+      platformCharges={charges}
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.queryByTestId('gateway-wallet-profit-grid')).not.toBeInTheDocument();
+});
+
 
 
 
