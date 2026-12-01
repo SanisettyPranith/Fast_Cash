@@ -58,8 +58,11 @@ export default function RegistrationManager({
   const [last4Digits, setLast4Digits] = useState('');
   const [savingCustomer, setSavingCustomer] = useState(false);
 
-  // Tab 2: New Card Entry for Existing Customer state
+  // Tab 2: New Card Entry for Existing Customer state (Mobile Number Search Box)
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [searchMobileInput, setSearchMobileInput] = useState('');
+  const [lookedUpCustomer, setLookedUpCustomer] = useState(null);
+  const [searchingPhone, setSearchingPhone] = useState(false);
   const [newCardBank, setNewCardBank] = useState('SBI');
   const [newCardNetwork, setNewCardNetwork] = useState('VISA');
   const [newCardVariant, setNewCardVariant] = useState('');
@@ -83,14 +86,73 @@ export default function RegistrationManager({
     loadRegistrations();
   }, [loadRegistrations]);
 
+  // Live fetch registered customer details whenever 10-digit mobile number is typed in New Card Entry
+  useEffect(() => {
+    const cleanDigits = String(searchMobileInput || '').replace(/\D/g, '');
+    if (cleanDigits.length !== 10) {
+      setLookedUpCustomer(null);
+      setSelectedCustomerId('');
+      return;
+    }
+
+    const localMatch = (customers || []).find((c) => String(c.phone || '') === cleanDigits) || null;
+    if (localMatch) {
+      setLookedUpCustomer(localMatch);
+      setSelectedCustomerId(String(localMatch.id));
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setSearchingPhone(true);
+      try {
+        const res = await getRegistrations({ phone: cleanDigits });
+        if (!cancelled && Array.isArray(res?.data) && res.data.length > 0) {
+          const foundCust = res.data[0];
+          setLookedUpCustomer(foundCust);
+          setSelectedCustomerId(String(foundCust.id));
+          if (!localMatch) {
+            setCustomers((prev) =>
+              prev.some((c) => String(c.id) === String(foundCust.id))
+                ? prev
+                : [foundCust, ...prev]
+            );
+          }
+        } else if (!cancelled && !localMatch) {
+          setLookedUpCustomer(null);
+          setSelectedCustomerId('');
+        }
+      } catch {
+        // Keep local match fallback if API unreachable
+      } finally {
+        if (!cancelled) setSearchingPhone(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchMobileInput, customers]);
+
   const totalCardsCount = useMemo(
     () => (customers || []).reduce((acc, c) => acc + (Array.isArray(c.cards) ? c.cards.length : 0), 0),
     [customers]
   );
 
   const selectedCustomer = useMemo(() => {
+    if (lookedUpCustomer && String(lookedUpCustomer.phone || '') === String(searchMobileInput || '')) {
+      return (
+        (customers || []).find((c) => String(c.id) === String(lookedUpCustomer.id)) || lookedUpCustomer
+      );
+    }
     return (customers || []).find((c) => String(c.id) === String(selectedCustomerId)) || null;
-  }, [customers, selectedCustomerId]);
+  }, [customers, selectedCustomerId, lookedUpCustomer, searchMobileInput]);
+
+  const partialPhoneMatches = useMemo(() => {
+    const clean = String(searchMobileInput || '').replace(/\D/g, '');
+    if (clean.length < 3 || clean.length >= 10) return [];
+    return (customers || []).filter((c) => String(c.phone || '').includes(clean)).slice(0, 5);
+  }, [customers, searchMobileInput]);
 
   const existingCustomerBanks = useMemo(() => {
     if (!selectedCustomer || !Array.isArray(selectedCustomer.cards)) return [];
@@ -205,6 +267,8 @@ export default function RegistrationManager({
 
   const handleOpenNewCardForCustomer = (cust) => {
     setActiveMode('new-card');
+    setSearchMobileInput(String(cust.phone || ''));
+    setLookedUpCustomer(cust);
     setSelectedCustomerId(String(cust.id));
     setNewCardLast4('');
     setNewCardVariant('');
@@ -219,7 +283,7 @@ export default function RegistrationManager({
     setFeedback({ type: '', text: '' });
 
     if (!selectedCustomer) {
-      setFeedback({ type: 'error', text: 'Please select an existing registered customer first.' });
+      setFeedback({ type: 'error', text: 'Please enter a valid registered customer 10-digit mobile number first.' });
       return;
     }
 
@@ -254,6 +318,7 @@ export default function RegistrationManager({
         last_4_digits: cleanLast4,
       });
       if (res?.data) {
+        setLookedUpCustomer(res.data);
         setCustomers((prev) =>
           prev.map((c) => (String(c.id) === String(res.data.id) ? res.data : c))
         );
@@ -621,43 +686,119 @@ export default function RegistrationManager({
               </div>
             </div>
 
-            <div>
-              <label htmlFor="newcard-customer-select" className="block text-xs font-bold uppercase text-slate-700 mb-1">
-                Select Registered Customer *
+            <div className="space-y-2">
+              <label htmlFor="newcard-phone-search" className="block text-xs font-bold uppercase text-slate-700">
+                Search Customer Mobile Number (10 Digits) *
               </label>
-              <select
-                id="newcard-customer-select"
-                value={selectedCustomerId}
-                onChange={(e) => {
-                  setSelectedCustomerId(e.target.value);
-                  setFeedback({ type: '', text: '' });
-                }}
-                className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-bold"
-                required
-              >
-                <option value="">-- Choose Registered Customer (Name &amp; Mobile) --</option>
-                {(customers || []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.full_name} ({c.phone}) — {(c.cards || []).length} card{(c.cards || []).length === 1 ? '' : 's'}
-                  </option>
-                ))}
-              </select>
+              <div className="relative">
+                <input
+                  id="newcard-phone-search"
+                  type="tel"
+                  maxLength={10}
+                  inputMode="numeric"
+                  value={searchMobileInput}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                    setSearchMobileInput(digits);
+                    setFeedback({ type: '', text: '' });
+                  }}
+                  placeholder="Enter 10-digit mobile number to fetch customer details..."
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-mono font-bold focus:ring-2 focus:ring-emerald-500"
+                  required
+                />
+                {searchMobileInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchMobileInput('');
+                      setLookedUpCustomer(null);
+                      setSelectedCustomerId('');
+                      setFeedback({ type: '', text: '' });
+                    }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-rose-600 cursor-pointer"
+                  >
+                    ✕ Clear
+                  </button>
+                )}
+              </div>
+
+              {searchingPhone && (
+                <p className="text-[11px] font-semibold text-indigo-600">Searching registered customer...</p>
+              )}
+
+              {partialPhoneMatches.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {partialPhoneMatches.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleOpenNewCardForCustomer(m)}
+                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+                    >
+                      {m.full_name} ({m.phone}) • {(m.cards || []).length} card{(m.cards || []).length === 1 ? '' : 's'}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {searchMobileInput.length === 10 && !searchingPhone && !selectedCustomer && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-amber-900">
+                    No registered customer found with mobile <strong>{searchMobileInput}</strong>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhone(searchMobileInput);
+                      setActiveMode('new-customer');
+                      setFeedback({ type: '', text: '' });
+                    }}
+                    className="px-3 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px] hover:bg-indigo-700 cursor-pointer"
+                  >
+                    + Register This Customer Now
+                  </button>
+                </div>
+              )}
             </div>
 
             {selectedCustomer && (
-              <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5">
-                <span className="text-[11px] font-bold uppercase text-slate-500 block">
-                  Existing Cards Registered for {selectedCustomer.full_name}:
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {(selectedCustomer.cards || []).map((cd) => (
-                    <span
-                      key={cd.id || `${cd.bank_name}-${cd.last_4_digits}`}
-                      className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200"
-                    >
-                      {cd.bank_name} • {cd.card_network} [{cd.last_4_digits}]
+              <div className="bg-white border border-emerald-200 rounded-xl p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-sm font-extrabold text-slate-900 uppercase">
+                      ✓ {selectedCustomer.full_name}
                     </span>
-                  ))}
+                    <span className="ml-2 text-xs font-mono font-bold text-indigo-700">
+                      ({selectedCustomer.phone})
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedCustomer.aadhaar_document_url && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        ✓ Aadhaar Uploaded
+                      </span>
+                    )}
+                    {selectedCustomer.pan_document_url && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        ✓ PAN Uploaded
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-slate-500 block mb-1">
+                    Existing Registered Cards:
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {(selectedCustomer.cards || []).map((cd) => (
+                      <span
+                        key={cd.id || `${cd.bank_name}-${cd.last_4_digits}`}
+                        className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200"
+                      >
+                        {cd.bank_name} • {cd.card_network} [{cd.last_4_digits}]
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

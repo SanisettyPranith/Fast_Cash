@@ -2396,6 +2396,11 @@ class RegisteredCustomerViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         role, user_branch, _ = get_requester_info(self.request)
         qs = RegisteredCustomer.objects.prefetch_related('cards').all().order_by('-created_at', '-id')
+        phone_param = ''.join(c for c in str(self.request.query_params.get('phone') or '') if c.isdigit())
+        if phone_param:
+            if len(phone_param) >= 10:
+                return qs.filter(phone=phone_param[-10:])
+            return qs.filter(phone__icontains=phone_param)
         branch_param = (self.request.query_params.get('branch') or '').strip()
         if role == 'staff' and user_branch:
             qs = qs.filter(branch__iexact=user_branch)

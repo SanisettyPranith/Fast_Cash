@@ -3224,8 +3224,12 @@ test('Registration page renders KYC uploads, supports New Card Entry, and blocks
   expect(screen.getByText('Suresh Babu')).toBeInTheDocument();
   expect(screen.getByText(/HDFC • RUPAY \[4567\]/i)).toBeInTheDocument();
 
-  // Click "+ New Card Entry" on existing customer row
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Card Entry/i }));
+  // Switch to "New Card Entry (Existing Customer)" and search customer by 10-digit mobile input box (no customer dropdown)
+  fireEvent.click(screen.getByRole('button', { name: /New Card Entry \(Existing Customer\)/i }));
+  const searchMobileBox = screen.getByLabelText(/Search Customer Mobile Number/i);
+  expect(screen.queryByLabelText(/Select Registered Customer/i)).not.toBeInTheDocument();
+  fireEvent.change(searchMobileBox, { target: { value: '9123456780' } });
+  expect(screen.getByText(/✓ Suresh Babu/i)).toBeInTheDocument();
 
   // Duplicate last 4 [4567] with SBI -> throws error
   fireEvent.change(screen.getByLabelText(/New Card Bank/i), { target: { value: 'SBI' } });
