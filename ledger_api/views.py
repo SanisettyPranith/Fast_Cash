@@ -11,7 +11,7 @@ import openpyxl
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, action
 from rest_framework.response import Response
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.core.files.base import ContentFile
 from django.db import models
@@ -337,11 +337,103 @@ class TransactionViewSet(viewsets.ModelViewSet):
         sub_gateway_name = validated_data.get('sub_gateway') or ''
         payment_method = validated_data.get('payout_dest') or ''
 
+        is_restricted = role in ('staff', 'team_lead')
+        raw_swipe_splits = validated_data.get('swipe_splits')
+
+        if isinstance(raw_swipe_splits, list) and len(raw_swipe_splits) > 0:
+            clean_swipe_splits = []
+            seen_ids = set()
+            total_swiped = Decimal('0.00')
+            total_profit = Decimal('0.00')
+            total_pg_fee = Decimal('0.00')
+            total_settled = Decimal('0.00')
+            weighted_orig_sum = Decimal('0.00')
+            fallback_dt = str(validated_data.get('date') or datetime.date.today().isoformat()).strip()
+
+            for s in raw_swipe_splits:
+                if not isinstance(s, dict):
+                    continue
+                sp_id = s.get('id')
+                if sp_id is not None and sp_id in seen_ids:
+                    continue
+                sp_amt = parse_decimal_safe(s.get('amount'))
+                if sp_amt <= Decimal('0.00'):
+                    continue
+                sp_amt = sp_amt.quantize(Decimal('0.01'))
+                if sp_id is not None:
+                    seen_ids.add(sp_id)
+
+                sp_gw = str(s.get('gateway') or gateway_name or '').strip().upper()
+                sp_sub = str(s.get('sub_gateway') or '').strip()
+                sp_pm = str(s.get('payment_method') or payment_method or '').strip()
+
+                explicit_split_orig = s.get('orig_rate')
+                if is_restricted or explicit_split_orig is None:
+                    sp_our_rate, sp_fee = resolve_gateway_charges(sp_gw, sp_sub, sp_pm, sp_amt)
+                else:
+                    sp_our_rate = Decimal(str(explicit_split_orig or 0))
+                    sp_fee = (
+                        Decimal(str(s.get('pg_charges') or 0))
+                        if s.get('pg_charges') is not None
+                        else Decimal('0.00')
+                    )
+
+                sp_gross = sp_amt * ((rate - sp_our_rate) / Decimal('100'))
+                sp_profit = (sp_gross - sp_fee).quantize(Decimal('0.01'))
+                sp_settled = max(
+                    Decimal('0.00'),
+                    (sp_amt - (sp_amt * (sp_our_rate / Decimal('100'))) - sp_fee).quantize(Decimal('0.01')),
+                )
+                sp_dt = str(s.get('date') or fallback_dt).strip()
+
+                clean_swipe_splits.append({
+                    'id': sp_id if sp_id is not None else len(clean_swipe_splits) + 1,
+                    'gateway': sp_gw,
+                    'sub_gateway': sp_sub,
+                    'amount': float(sp_amt),
+                    'orig_rate': float(sp_our_rate),
+                    'pg_charges': float(sp_fee),
+                    'profit': float(sp_profit),
+                    'settled_amount': float(sp_settled),
+                    'date': sp_dt,
+                })
+                total_swiped += sp_amt
+                total_profit += sp_profit
+                total_pg_fee += sp_fee
+                total_settled += sp_settled
+                weighted_orig_sum += sp_amt * sp_our_rate
+
+            if clean_swipe_splits:
+                if amount > Decimal('0.00') and total_swiped > amount + Decimal('0.01'):
+                    raise ValidationError({
+                        'swipe_splits': f'Total swiped ₹{total_swiped} exceeds Principal Amount ₹{amount}.'
+                    })
+                if amount <= Decimal('0.00'):
+                    amount = total_swiped
+                    validated_data['amount'] = total_swiped
+
+                cust_amt = (amount - (amount * (rate / Decimal('100')))).quantize(Decimal('0.01'))
+                if not validated_data.get('source_id'):
+                    validated_data['source_id'] = str(cust_amt)
+
+                validated_data['swipe_splits'] = clean_swipe_splits
+                validated_data['payment_mode'] = clean_swipe_splits[0]['gateway']
+                validated_data['sub_gateway'] = clean_swipe_splits[0]['sub_gateway']
+                validated_data['original_charges'] = (
+                    (weighted_orig_sum / total_swiped).quantize(Decimal('0.01'))
+                    if total_swiped > 0
+                    else Decimal('0.00')
+                )
+                validated_data['platform_charge'] = total_pg_fee.quantize(Decimal('0.01'))
+                validated_data['profit_made'] = total_profit.quantize(Decimal('0.01'))
+                if validated_data.get('wallet_settled'):
+                    validated_data['settled_wallet_amount'] = total_settled.quantize(Decimal('0.01'))
+                return validated_data
+
         cust_amt = (amount - (amount * (rate / Decimal('100')))).quantize(Decimal('0.01'))
         if not validated_data.get('source_id'):
             validated_data['source_id'] = str(cust_amt)
 
-        is_restricted = role in ('staff', 'team_lead')
         explicit_orig = validated_data.get('original_charges')
         if is_restricted or explicit_orig is None:
             our_rate, gateway_fee = resolve_gateway_charges(
@@ -422,6 +514,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         role, _, username = get_requester_info(self.request)
         instance = serializer.instance
+        updating_swipe_splits = 'swipe_splits' in self.request.data
         merged = {
             'amount': serializer.validated_data.get('amount', instance.amount),
             'rate': serializer.validated_data.get('rate', instance.rate),
@@ -431,13 +524,17 @@ class TransactionViewSet(viewsets.ModelViewSet):
             'source_id': serializer.validated_data.get('source_id', instance.source_id),
             'original_charges': serializer.validated_data.get('original_charges', instance.original_charges),
             'platform_charge': serializer.validated_data.get('platform_charge', instance.platform_charge),
-            'wallet_settled': serializer.validated_data.get('wallet_settled', instance.wallet_settled),
+            'wallet_settled': instance.wallet_settled or serializer.validated_data.get('wallet_settled', False),
+            'date': serializer.validated_data.get('date', instance.date),
         }
+        if updating_swipe_splits:
+            merged['swipe_splits'] = serializer.validated_data.get('swipe_splits', [])
+
         save_kwargs = {}
-        if role in ('staff', 'team_lead'):
+        if updating_swipe_splits or role in ('staff', 'team_lead'):
             save_kwargs.update(self._enrich_transaction_data(merged, role))
 
-        if instance.wallet_settled:
+        if instance.wallet_settled and not updating_swipe_splits:
             # Lock settled_wallet_amount once wallet has been credited so updates cannot double-credit
             save_kwargs['wallet_settled'] = True
             save_kwargs['settled_wallet_amount'] = instance.settled_wallet_amount
@@ -2021,12 +2118,36 @@ def gateway_wallets_view(request):
             bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
 
     for tx in tx_qs:
+        tx_swipes = tx.swipe_splits if isinstance(tx.swipe_splits, list) else []
+        if tx_swipes:
+            continue  # Handled per-split across branch_tx_for_splits below
         bkt = _ensure(tx.payment_mode or tx.transaction_type or 'OTHER')
         amt = float(tx.settled_wallet_amount or 0) if tx.wallet_settled else float(tx.profit_made or 0)
         bkt['swipe_balance'] = round(bkt['swipe_balance'] + amt, 2)
         bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
         bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
         bkt['tx_count'] += 1
+
+    for tx in branch_tx_for_splits:
+        tx_swipes = tx.swipe_splits if isinstance(tx.swipe_splits, list) else []
+        if not tx_swipes:
+            continue
+        fallback_dt = str(tx.date or '')
+        for sw in tx_swipes:
+            if not isinstance(sw, dict):
+                continue
+            sw_date = str(sw.get('date') or fallback_dt).strip()
+            if date_param and sw_date != date_param:
+                continue
+            if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+                if not sw_date.startswith(year_param):
+                    continue
+            bkt = _ensure(sw.get('gateway') or tx.payment_mode or 'OTHER')
+            amt = float(sw.get('settled_amount') or 0) if tx.wallet_settled else float(sw.get('profit') or 0)
+            bkt['swipe_balance'] = round(bkt['swipe_balance'] + amt, 2)
+            bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
+            bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
+            bkt['tx_count'] += 1
 
     for bill in bill_qs:
         splits = bill.swipe_splits if isinstance(bill.swipe_splits, list) else []

@@ -21,6 +21,7 @@ class Transaction(models.Model):
     card_variant = models.CharField(max_length=100, blank=True, default='')
     last_4_digits = models.CharField(max_length=20, blank=True, default='')
     payout_dest = models.CharField(max_length=150, blank=True, default='')
+    swipe_splits = models.JSONField(default=list, blank=True)
     payout_splits = models.JSONField(default=list, blank=True)
     total_customer_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)

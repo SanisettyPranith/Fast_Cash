@@ -86,7 +86,20 @@ export function computeGatewayWalletProfits({
 
   // 1. Aggregate wallet amounts & customer payout deductions from Card Swipe entries
   (transactions || []).forEach((tx) => {
-    if (matchesDateFilter(tx.date)) {
+    const swipeSplits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+    if (swipeSplits.length > 0) {
+      swipeSplits.forEach((sw) => {
+        if (!sw || typeof sw !== 'object') return;
+        if (!matchesDateFilter(sw.date || tx.date)) return;
+        const gwName = sw.gateway || tx.payment_mode || tx.transaction_type || 'OTHER';
+        const bkt = ensureBucket(gwName);
+        const amt = tx.wallet_settled ? Number(sw.settled_amount || 0) : Number(sw.profit || 0);
+        bkt.swipeBalance += amt;
+        bkt.earnedBalance += amt;
+        bkt.totalBalance += amt;
+        bkt.txCount += 1;
+      });
+    } else if (matchesDateFilter(tx.date)) {
       const gwName = tx.payment_mode || tx.transaction_type || 'OTHER';
       const bkt = ensureBucket(gwName);
       const amt = tx.wallet_settled ? Number(tx.settled_wallet_amount || 0) : Number(tx.profit_made || 0);
@@ -181,6 +194,7 @@ export default function GatewayWalletProfitGrid({
           Number(t.settled_wallet_amount || 0) +
           (t.wallet_settled ? 1 : 0) +
           Number(t.total_customer_paid || 0) +
+          (Array.isArray(t.swipe_splits) ? t.swipe_splits.length : 0) +
           (Array.isArray(t.payout_splits) ? t.payout_splits.length : 0),
         0
       ),

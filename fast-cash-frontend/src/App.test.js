@@ -3381,6 +3381,130 @@ test('TransactionsTable Save Swipe adds net amount to Website Wallet once, locks
   }
 });
 
+test('TransactionsTable supports Partial Swipe on the same card across multiple Website Wallets', async () => {
+  const axios = require('axios');
+  const API = require('./api').default;
+  const { computeGatewayWalletProfits } = require('./components/GatewayWalletProfitGrid');
+
+  // 1. Unit verify computeGatewayWalletProfits credits each swipe_split to its own Website Wallet
+  const walletRows = computeGatewayWalletProfits({
+    transactions: [
+      {
+        id: 905,
+        branch: 'Vijayawada',
+        payment_mode: 'FINKEDA',
+        amount: '70000.00',
+        wallet_settled: true,
+        settled_wallet_amount: '68600.00',
+        swipe_splits: [
+          { id: 1, gateway: 'FINKEDA', sub_gateway: 'GOLD', amount: 30000, settled_amount: 29400 },
+          { id: 2, gateway: 'N1 PAY', sub_gateway: 'N TRAVEL', amount: 40000, settled_amount: 39200 },
+        ],
+        payout_splits: [],
+      },
+    ],
+    billingTransactions: [],
+    platformCharges: [
+      { name: 'FINKEDA', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'GOLD', charge_percent: 2.0 }] },
+      { name: 'N1 PAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'N TRAVEL', charge_percent: 2.0 }] },
+    ],
+  });
+  expect(walletRows.find((w) => w.gateway === 'FINKEDA').totalBalance).toBe(29400);
+  expect(walletRows.find((w) => w.gateway === 'N1 PAY').totalBalance).toBe(39200);
+
+  // 2. UI flow verify Partial Swipe (Same Card): 30k on FINKEDA then 40k on N1 PAY
+  const getApiSpy = jest.spyOn(API, 'get').mockResolvedValue({
+    data: {
+      branch: 'Vijayawada',
+      total_balance: 68600,
+      wallets: [
+        { gateway: 'FINKEDA', wallet_title: 'FINKEDA Wallet', total_balance: 29400 },
+        { gateway: 'N1 PAY', wallet_title: 'N1 PAY Wallet', total_balance: 39200 },
+      ],
+    },
+  });
+  const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
+  const postAxiosSpy = jest.spyOn(axios, 'post').mockResolvedValue({
+    data: {
+      id: 905,
+      wallet_settled: true,
+      settled_wallet_amount: '29400.00',
+      swipe_splits: [
+        { id: 1, gateway: 'FINKEDA', sub_gateway: 'GOLD', amount: 30000, settled_amount: 29400 },
+      ],
+      payout_splits: [],
+    },
+  });
+  const patchAxiosSpy = jest.spyOn(axios, 'patch').mockResolvedValue({
+    data: {
+      id: 905,
+      wallet_settled: true,
+      settled_wallet_amount: '68600.00',
+      swipe_splits: [
+        { id: 1, gateway: 'FINKEDA', sub_gateway: 'GOLD', amount: 30000, settled_amount: 29400 },
+        { id: 2, gateway: 'N1 PAY', sub_gateway: 'N TRAVEL', amount: 40000, settled_amount: 39200 },
+      ],
+      payout_splits: [],
+    },
+  });
+
+  try {
+    render(
+      <TransactionsTable
+        transactions={[]}
+        billingTransactions={[]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="G SANDEEP"
+        platformCharges={[
+          { name: 'FINKEDA', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'GOLD', charge_percent: 2.0 }] },
+          { name: 'N1 PAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'N TRAVEL', charge_percent: 2.0 }] },
+        ]}
+        reloadData={jest.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), { target: { value: '4567' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Kiran' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '70000' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '3' } });
+
+    // Switch to Partial Swipe (Same Card)
+    fireEvent.click(screen.getByRole('button', { name: /Partial Swipe \(Same Card\)/i }));
+
+    // Part 1: 30k on FINKEDA
+    fireEvent.change(screen.getByLabelText(/^Gateway/i), { target: { value: 'FINKEDA' } });
+    fireEvent.change(screen.getByLabelText(/Swipe Part Amount/i), { target: { value: '30000' } });
+    fireEvent.click(screen.getByTestId('add-swipe-split-btn'));
+
+    await waitFor(() => expect(postAxiosSpy).toHaveBeenCalledTimes(1));
+    expect(postAxiosSpy.mock.calls[0][1].swipe_splits).toEqual([
+      expect.objectContaining({ gateway: 'FINKEDA', amount: 30000 }),
+    ]);
+
+    // Gateway stays unlocked while ₹40,000 remains to swipe -> pick N1 PAY and click Fill Left ₹40,000
+    await waitFor(() => expect(screen.getByRole('button', { name: /Fill Left/i })).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText(/^Gateway/i), { target: { value: 'N1 PAY' } });
+    fireEvent.click(screen.getByRole('button', { name: /Fill Left/i }));
+    fireEvent.click(screen.getByTestId('add-swipe-split-btn'));
+
+    await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(1));
+    const [patchUrl, patchPayload] = patchAxiosSpy.mock.calls[0];
+    expect(patchUrl).toMatch(/\/api\/transactions\/905\/$/);
+    expect(patchPayload.swipe_splits).toHaveLength(2);
+    expect(patchPayload.swipe_splits[1]).toEqual(
+      expect.objectContaining({ gateway: 'N1 PAY', amount: 40000 })
+    );
+  } finally {
+    getApiSpy.mockRestore();
+    getAxiosSpy.mockRestore();
+    postAxiosSpy.mockRestore();
+    patchAxiosSpy.mockRestore();
+  }
+});
+
 
 
 

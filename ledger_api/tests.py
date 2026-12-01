@@ -1133,6 +1133,105 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         finkeda2 = next(w for w in w2.data['wallets'] if w['gateway'] == 'FINKEDA')
         self.assertEqual(finkeda2['total_balance'], 1000.0)
 
+    def test_partial_split_swipe_on_same_card_credits_multiple_wallets_and_rejects_overswipe(self):
+        PlatformCharge.objects.create(
+            name='FINKEDA',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'GOLD', 'charge_percent': 2.0}],
+        )
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='20.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 1.56}],
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'gsandeep',
+        }
+
+        # 1. Customer asks to swipe 70k total on same card: Part 1 = 30k on FINKEDA (GOLD 2% -> 29,400 wallet credit)
+        res1 = self.client.post('/api/transactions/', {
+            'date': str(datetime.date.today()),
+            'branch': 'Vijayawada',
+            'client_name': 'G SANDEEP',
+            'customer_name': 'Kiran',
+            'title': '9876543210',
+            'bank_issuer': 'HDFC',
+            'network': 'RUPAY',
+            'last_4_digits': '4567',
+            'amount': '70000.00',
+            'rate': '3.00',
+            'payment_mode': 'FINKEDA',
+            'sub_gateway': 'GOLD',
+            'wallet_settled': True,
+            'swipe_splits': [{'id': 1, 'gateway': 'FINKEDA', 'sub_gateway': 'GOLD', 'amount': 30000}],
+            'payout_splits': [],
+        }, format='json', **staff_headers)
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+        tx_id = res1.data['id']
+        self.assertEqual(float(res1.data['settled_wallet_amount']), 29400.00)
+        self.assertEqual(len(res1.data['swipe_splits']), 1)
+        # Ensure staff cannot inspect profit margins inside swipe_splits
+        self.assertNotIn('orig_rate', res1.data['swipe_splits'][0])
+        self.assertNotIn('profit', res1.data['swipe_splits'][0])
+
+        # 2. Over-swiping beyond 70,000 target (30k + 50k = 80k) must be rejected
+        bad_res = self.client.patch(f'/api/transactions/{tx_id}/', {
+            'swipe_splits': [
+                {'id': 1, 'gateway': 'FINKEDA', 'sub_gateway': 'GOLD', 'amount': 30000},
+                {'id': 2, 'gateway': 'N1 PAY', 'sub_gateway': 'N TRAVEL', 'amount': 50000},
+            ],
+            'wallet_settled': True,
+        }, format='json', **staff_headers)
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 3. Part 2 = 40k on N1 PAY (N TRAVEL 1.56% + ₹20 IMPS = 39,356 wallet credit)
+        res2 = self.client.patch(f'/api/transactions/{tx_id}/', {
+            'swipe_splits': [
+                {'id': 1, 'gateway': 'FINKEDA', 'sub_gateway': 'GOLD', 'amount': 30000},
+                {'id': 2, 'gateway': 'N1 PAY', 'sub_gateway': 'N TRAVEL', 'amount': 40000},
+            ],
+            'wallet_settled': True,
+        }, format='json', **staff_headers)
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res2.data['swipe_splits']), 2)
+        self.assertEqual(float(res2.data['settled_wallet_amount']), 68756.00)
+
+        w = self.client.get('/api/gateway-wallets/?branch=Vijayawada', **staff_headers)
+        self.assertEqual(w.status_code, status.HTTP_200_OK)
+        finkeda_w = next(x for x in w.data['wallets'] if x['gateway'] == 'FINKEDA')
+        n1_w = next(x for x in w.data['wallets'] if x['gateway'] == 'N1 PAY')
+        self.assertEqual(finkeda_w['total_balance'], 29400.0)
+        self.assertEqual(n1_w['total_balance'], 39356.0)
+
+    def test_backfill_option_b_migration_preserves_empty_splits_and_settles_wallet(self):
+        import importlib
+        from django.apps import apps
+
+        mig = importlib.import_module('ledger_api.migrations.0020_backfill_wallet_settlement_option_b')
+        tx = Transaction.objects.create(
+            branch='Vijayawada',
+            payment_mode='BANK PAY',
+            amount='100000.00',
+            rate='3.00',
+            original_charges='2.00',
+            platform_charge='0.00',
+            profit_made='1000.00',
+            wallet_settled=False,
+            payout_splits=[],
+        )
+        mig.backfill_wallet_settlement_option_b(apps, None)
+        tx.refresh_from_db()
+        self.assertTrue(tx.wallet_settled)
+        self.assertEqual(float(tx.settled_wallet_amount), 98000.00)
+        self.assertEqual(tx.payout_splits, [])
+        self.assertEqual(float(tx.total_customer_paid), 0.00)
+        self.assertEqual(float(tx.pending_customer_payout), 97000.00)
+
+
 
 
 

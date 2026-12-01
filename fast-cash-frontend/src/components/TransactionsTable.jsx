@@ -105,11 +105,20 @@ export default function TransactionsTable({
   const [lookupFeedback, setLookupFeedback] = useState(null);
   const [copiedAmount, setCopiedAmount] = useState(false);
 
-  // Live Website Wallet Balances + Customer Payout Split State
+  // Live Website Wallet Balances + Swipe Split & Customer Payout Split State
   const [walletBalances, setWalletBalances] = useState([]);
   const [savedSwipeTxId, setSavedSwipeTxId] = useState(null);
   const [savingSwipeStep, setSavingSwipeStep] = useState(false);
   const [walletCreditSummary, setWalletCreditSummary] = useState(null);
+  const [swipeMode, setSwipeMode] = useState('full'); // 'full' | 'partial'
+  const [swipeSplits, setSwipeSplits] = useState([]);
+  const [swipeDraftAmount, setSwipeDraftAmount] = useState('');
+  const [swipeMoreModalTx, setSwipeMoreModalTx] = useState(null);
+  const [swipeMoreGateway, setSwipeMoreGateway] = useState('N1 PAY');
+  const [swipeMoreSubGateway, setSwipeMoreSubGateway] = useState('');
+  const [swipeMoreAmount, setSwipeMoreAmount] = useState('');
+  const [swipeMoreSaving, setSwipeMoreSaving] = useState(false);
+  const [swipeMoreError, setSwipeMoreError] = useState('');
   const [payoutMode, setPayoutMode] = useState('full'); // 'full' | 'partial'
   const [fullPayoutGateway, setFullPayoutGateway] = useState('');
   const [payoutSplits, setPayoutSplits] = useState([]);
@@ -153,6 +162,16 @@ export default function TransactionsTable({
   const totalDraftSplitsPaid = useMemo(
     () => payoutSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0),
     [payoutSplits]
+  );
+
+  const totalSwipedSplitsAmt = useMemo(
+    () => swipeSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0),
+    [swipeSplits]
+  );
+
+  const remainingToSwipe = useMemo(
+    () => Math.max(0, Number(((parseFloat(principalAmount) || 0) - totalSwipedSplitsAmt).toFixed(2))),
+    [principalAmount, totalSwipedSplitsAmt]
   );
 
   // Copy customer amount to clipboard
@@ -524,6 +543,9 @@ export default function TransactionsTable({
     setSavedSwipeTxId(null);
     setSavingSwipeStep(false);
     setWalletCreditSummary(null);
+    setSwipeMode('full');
+    setSwipeSplits([]);
+    setSwipeDraftAmount('');
     setPayoutMode('full');
     setFullPayoutGateway('');
     setPayoutSplits([]);
@@ -623,7 +645,110 @@ export default function TransactionsTable({
     return { payload, custAmtNum: parseFloat(computedSourceId) || 0 };
   };
 
-  // Step 1 One-Time Save: Saves swipe & credits Net Settled amount (e.g., 1,00,000 - 2% = 98,000) to Website Wallet ONCE
+  const openSwipeMoreModal = (tx) => {
+    const existingSwipes = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+    const alreadySwiped = existingSwipes.length > 0
+      ? existingSwipes.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
+      : Number(tx.amount || 0);
+    const remSwipe = Math.max(0, Number((Number(tx.amount || 0) - alreadySwiped).toFixed(2)));
+    const defaultGw = platformOptions[0] || tx.payment_mode || 'N1 PAY';
+    const gwObj = (platformCharges || []).find(
+      (p) => String(p.name).trim().toUpperCase() === String(defaultGw).trim().toUpperCase()
+    );
+    const firstSub = gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0
+      ? gwObj.sub_gateways[0].name
+      : '';
+    setSwipeMoreModalTx(tx);
+    setSwipeMoreGateway(defaultGw);
+    setSwipeMoreSubGateway(firstSub);
+    setSwipeMoreAmount(remSwipe > 0 ? remSwipe.toFixed(2) : '');
+    setSwipeMoreError('');
+  };
+
+  const handleSaveSwipeMore = async (e) => {
+    e.preventDefault();
+    if (!swipeMoreModalTx) return;
+    const amt = parseFloat(swipeMoreAmount);
+    if (!(amt > 0)) {
+      setSwipeMoreError('Please enter a swipe amount greater than ₹0.');
+      return;
+    }
+    const existingSwipes = Array.isArray(swipeMoreModalTx.swipe_splits) ? swipeMoreModalTx.swipe_splits : [];
+    const alreadySwiped = existingSwipes.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+    const remSwipe = Math.max(0, Number((Number(swipeMoreModalTx.amount || 0) - alreadySwiped).toFixed(2)));
+    if (amt > remSwipe + 0.01) {
+      setSwipeMoreError(`Maximum remaining swipe allowed is ₹${remSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}.`);
+      return;
+    }
+    setSwipeMoreSaving(true);
+    setSwipeMoreError('');
+    try {
+      const nextSplits = [
+        ...existingSwipes,
+        {
+          id: Date.now(),
+          gateway: String(swipeMoreGateway || 'BANKPAY').trim().toUpperCase(),
+          sub_gateway: swipeMoreSubGateway || '',
+          amount: Number(amt.toFixed(2)),
+          date: todayStr || new Date().toISOString().split('T')[0],
+        },
+      ];
+      await axios.patch(`${API_BASE_URL}transactions/${swipeMoreModalTx.id}/`, {
+        swipe_splits: nextSplits,
+        wallet_settled: true,
+      });
+      setSwipeMoreModalTx(null);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      const msg = err?.response?.data?.swipe_splits || err?.response?.data?.detail || 'Failed to save swipe part.';
+      setSwipeMoreError(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    } finally {
+      setSwipeMoreSaving(false);
+    }
+  };
+
+  const refreshLiveWalletsAfterCredit = async (gwUpper, creditedDelta) => {
+    try {
+      const wRes = await getGatewayWallets({ branch: currentSheet });
+      if (wRes?.data && Array.isArray(wRes.data.wallets)) {
+        setWalletBalances(
+          wRes.data.wallets.map((w) => ({
+            gateway: w.gateway,
+            walletTitle: w.wallet_title || `${w.gateway} Wallet`,
+            addedBalance: Number(w.added_balance || 0),
+            swipeBalance: Number(w.swipe_balance || 0),
+            billBalance: Number(w.bill_balance || 0),
+            earnedBalance: Number(w.earned_balance || 0),
+            paidOut: Number(w.paid_out || 0),
+            totalBalance: Number(w.total_balance || 0),
+            txCount: Number(w.tx_count || 0),
+          }))
+        );
+        return;
+      }
+    } catch {
+      // fallback optimistic update when offline/unit test mocks omit wallets
+    }
+    setWalletBalances((prev) => {
+      const compactGw = gwUpper.replace(/[^A-Z0-9]/g, '');
+      const exists = (prev || []).some(
+        (w) => String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
+      );
+      if (exists) {
+        return prev.map((w) =>
+          String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
+            ? { ...w, totalBalance: Number((Number(w.totalBalance || 0) + creditedDelta).toFixed(2)) }
+            : w
+        );
+      }
+      return [
+        ...(prev || []),
+        { gateway: gwUpper, walletTitle: `${gwUpper} Wallet`, totalBalance: creditedDelta },
+      ];
+    });
+  };
+
+  // Step 1 One-Time Save (Full Swipe): Saves swipe & credits Net Settled amount to Website Wallet ONCE
   const handleSaveSwipeToWallet = async () => {
     if (savedSwipeTxId || savingSwipeStep) return;
     const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
@@ -652,6 +777,7 @@ export default function TransactionsTable({
     try {
       const { payload } = buildBaseTransactionPayload();
       payload.payout_splits = [];
+      payload.swipe_splits = [];
       const res = await axios.post(`${API_BASE_URL}transactions/`, payload);
       const createdTx = res?.data || {};
       const gwUpper = String(paymentMode || 'BANKPAY').trim().toUpperCase();
@@ -669,49 +795,110 @@ export default function TransactionsTable({
       setFullPayoutGateway(gwUpper);
       setSplitDraftGateway(gwUpper);
 
-      // Refresh live wallet balances immediately so "How Are You Paying the Customer?" shows updated balance
-      try {
-        const wRes = await getGatewayWallets({ branch: currentSheet });
-        if (wRes?.data && Array.isArray(wRes.data.wallets)) {
-          setWalletBalances(
-            wRes.data.wallets.map((w) => ({
-              gateway: w.gateway,
-              walletTitle: w.wallet_title || `${w.gateway} Wallet`,
-              addedBalance: Number(w.added_balance || 0),
-              swipeBalance: Number(w.swipe_balance || 0),
-              billBalance: Number(w.bill_balance || 0),
-              earnedBalance: Number(w.earned_balance || 0),
-              paidOut: Number(w.paid_out || 0),
-              totalBalance: Number(w.total_balance || 0),
-              txCount: Number(w.tx_count || 0),
-            }))
-          );
-        }
-      } catch {
-        setWalletBalances((prev) => {
-          const compactGw = gwUpper.replace(/[^A-Z0-9]/g, '');
-          const exists = (prev || []).some(
-            (w) => String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
-          );
-          if (exists) {
-            return prev.map((w) =>
-              String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
-                ? { ...w, totalBalance: Number((Number(w.totalBalance || 0) + creditedAmt).toFixed(2)) }
-                : w
-            );
-          }
-          return [
-            ...(prev || []),
-            { gateway: gwUpper, walletTitle: `${gwUpper} Wallet`, totalBalance: creditedAmt },
-          ];
-        });
-      }
-
+      await refreshLiveWalletsAfterCredit(gwUpper, creditedAmt);
       if (reloadData) await reloadData();
     } catch (err) {
       console.error('Error saving swipe to wallet:', err);
       const msg = err.response?.data?.detail || err.message || 'Could not save swipe to wallet.';
       alert(`Failed to save swipe to wallet: ${msg}`);
+    } finally {
+      setSavingSwipeStep(false);
+    }
+  };
+
+  // Step 1 Split/Partial Save: Adds & saves one swipe tranche on the same card & credits its Website Wallet
+  const handleAddSwipeSplit = async () => {
+    if (savingSwipeStep) return;
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    if (phoneDigits.length !== 10) {
+      alert('Customer Mobile Number must be strictly 10 digits.');
+      return;
+    }
+    if (!clientName || !clientName.trim()) {
+      alert(`Please select or enter a staff member for ${currentSheet}.`);
+      return;
+    }
+    if (!paymentMode || !paymentMode.trim()) {
+      alert('Please select a Gateway / Website.');
+      return;
+    }
+    if (!(parseFloat(principalAmount) > 0)) {
+      alert('Please enter Total Principal Amount (₹) greater than 0.');
+      return;
+    }
+    if (String(customerChargesRate ?? '').trim() === '') {
+      alert('Please enter Customer Charges (%) to calculate Customer Amount.');
+      return;
+    }
+    const partAmt = parseFloat(swipeDraftAmount);
+    if (!(partAmt > 0)) {
+      alert('Please enter a Swipe Part Amount (₹) greater than 0.');
+      return;
+    }
+    if (partAmt > remainingToSwipe + 0.01) {
+      alert(`Swipe part ₹${partAmt.toLocaleString('en-IN')} exceeds Remaining to Swipe ₹${remainingToSwipe.toLocaleString('en-IN')}.`);
+      return;
+    }
+
+    const gwUpper = String(paymentMode || 'BANKPAY').trim().toUpperCase();
+    const ourRateNum = parseFloat(originalChargesRate) || 0;
+    const estSettled = Number(Math.max(0, partAmt * (1 - ourRateNum / 100)).toFixed(2));
+    const newSplit = {
+      id: Date.now() + Math.floor(Math.random() * 1000),
+      gateway: gwUpper,
+      sub_gateway: subGateway || '',
+      amount: Number(partAmt.toFixed(2)),
+      settled_amount: estSettled,
+      date: todayStr || new Date().toISOString().split('T')[0],
+    };
+    if (isAdmin) {
+      newSplit.orig_rate = ourRateNum;
+    }
+
+    const nextSplits = [...swipeSplits, newSplit];
+    setSavingSwipeStep(true);
+    try {
+      let savedTx = null;
+      if (savedSwipeTxId && typeof savedSwipeTxId === 'number') {
+        const res = await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, {
+          swipe_splits: nextSplits,
+          wallet_settled: true,
+        });
+        savedTx = res?.data || {};
+      } else {
+        const { payload } = buildBaseTransactionPayload();
+        payload.swipe_splits = nextSplits;
+        payload.payout_splits = [];
+        const res = await axios.post(`${API_BASE_URL}transactions/`, payload);
+        savedTx = res?.data || {};
+        setSavedSwipeTxId(savedTx.id || `saved-${Date.now()}`);
+      }
+
+      const serverSplits = Array.isArray(savedTx?.swipe_splits) && savedTx.swipe_splits.length > 0
+        ? savedTx.swipe_splits
+        : nextSplits;
+      const latestSavedSplit = serverSplits[serverSplits.length - 1] || newSplit;
+      const creditedDelta = Number(latestSavedSplit.settled_amount ?? estSettled);
+      const totalSettledAll =
+        savedTx?.settled_wallet_amount !== undefined
+          ? Number(savedTx.settled_wallet_amount)
+          : serverSplits.reduce((s, x) => s + Number(x.settled_amount || 0), 0);
+
+      setSwipeSplits(serverSplits);
+      setSwipeDraftAmount('');
+      setWalletCreditSummary({
+        gateway: Array.from(new Set(serverSplits.map((x) => x.gateway))).join(' + '),
+        amount: totalSettledAll,
+      });
+      if (!fullPayoutGateway) setFullPayoutGateway(gwUpper);
+      setSplitDraftGateway(gwUpper);
+
+      await refreshLiveWalletsAfterCredit(gwUpper, creditedDelta);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      console.error('Error adding swipe split:', err);
+      const msg = err.response?.data?.swipe_splits || err.response?.data?.detail || err.message || 'Could not save swipe part.';
+      alert(`Failed to save swipe part: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
     } finally {
       setSavingSwipeStep(false);
     }
@@ -777,6 +964,20 @@ export default function TransactionsTable({
           is_verified: Boolean(isVerified),
         });
       } else if (!savedSwipeTxId) {
+        if (swipeMode === 'partial') {
+          let finalSwipeSplits = [...swipeSplits];
+          const draftSwipeAmt = parseFloat(swipeDraftAmount) || 0;
+          if (draftSwipeAmt > 0 && finalSwipeSplits.length === 0) {
+            finalSwipeSplits.push({
+              id: Date.now(),
+              gateway: String(paymentMode || 'BANKPAY').trim().toUpperCase(),
+              sub_gateway: subGateway || '',
+              amount: Number(draftSwipeAmt.toFixed(2)),
+              date: todayStr || new Date().toISOString().split('T')[0],
+            });
+          }
+          payload.swipe_splits = finalSwipeSplits;
+        }
         payload.payout_dest = derivedPayoutDest || '';
         payload.payout_splits = finalPayoutSplits;
         await axios.post(`${API_BASE_URL}transactions/`, payload);
@@ -1235,13 +1436,52 @@ export default function TransactionsTable({
                     ) : null}
                   </td>
                   <td className="p-3">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200">
-                      {tx.payment_mode || tx.transaction_type || '—'}
-                    </span>
-                    {tx.sub_gateway && (
-                      <span className="ml-1 inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        {tx.sub_gateway}
-                      </span>
+                    {Array.isArray(tx.swipe_splits) && tx.swipe_splits.length > 0 ? (() => {
+                      const swipedTotal = tx.swipe_splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+                      const remSwipe = Math.max(0, Number((Number(tx.amount || 0) - swipedTotal).toFixed(2)));
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap gap-1">
+                            {tx.swipe_splits.map((sw, swIdx) => (
+                              <span
+                                key={sw.id || swIdx}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-800 border border-purple-200"
+                              >
+                                {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}: ₹{Number(sw.amount || 0).toLocaleString('en-IN')}
+                              </span>
+                            ))}
+                          </div>
+                          {remSwipe > 0.01 ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">
+                                ⏳ Left: ₹{remSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openSwipeMoreModal(tx)}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-purple-600 hover:bg-purple-700 text-white shadow-2xs transition cursor-pointer"
+                              >
+                                💳 + Add Swipe
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              ✓ Fully Swiped
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })() : (
+                      <>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200">
+                          {tx.payment_mode || tx.transaction_type || '—'}
+                        </span>
+                        {tx.sub_gateway && (
+                          <span className="ml-1 inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            {tx.sub_gateway}
+                          </span>
+                        )}
+                      </>
                     )}
                     {isAdmin && Number(tx.platform_charge || 0) > 0 && (
                       <span className="block text-[10px] text-rose-600 font-semibold mt-0.5">
@@ -1624,7 +1864,7 @@ export default function TransactionsTable({
                     aria-label="Gateway"
                     value={paymentMode}
                     onChange={(e) => setPaymentMode(e.target.value)}
-                    disabled={Boolean(savedSwipeTxId)}
+                    disabled={swipeMode === 'full' ? Boolean(savedSwipeTxId) : Boolean(savedSwipeTxId) && remainingToSwipe <= 0.01}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
                     required
                   >
@@ -1658,7 +1898,7 @@ export default function TransactionsTable({
                     aria-label="Sub-Gateway"
                     value={subGateway}
                     onChange={(e) => setSubGateway(e.target.value)}
-                    disabled={Boolean(savedSwipeTxId) || subGatewayOptions.length === 0}
+                    disabled={(swipeMode === 'full' ? Boolean(savedSwipeTxId) : Boolean(savedSwipeTxId) && remainingToSwipe <= 0.01) || subGatewayOptions.length === 0}
                     required={subGatewayOptions.length > 0}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
                   >
@@ -1749,35 +1989,165 @@ export default function TransactionsTable({
                   />
                 </div>
 
-                {/* One-Time Save Swipe to Website Wallet Button */}
-                <div className="md:col-span-2 bg-emerald-50/70 border-2 border-emerald-300 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h4 className="text-xs font-black uppercase tracking-wider text-emerald-950">
-                      💾 Step 1: Save Swipe &amp; Add Net Amount to {paymentMode || 'Website'} Wallet
-                    </h4>
-                    <p className="text-[11px] text-slate-600 mt-0.5">
-                      {walletCreditSummary
-                        ? `✓ Credited ₹${Number(walletCreditSummary.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })} to ${walletCreditSummary.gateway} Wallet. You can now send Customer Payout below.`
-                        : `Adds Principal minus ${paymentMode || 'Website'} charges into ${paymentMode || 'Website'} Wallet once so it updates live for customer payout below.`}
-                    </p>
+                {/* Step 1: Full vs Partial Swipe & One-Time Save to Website Wallet */}
+                <div className="md:col-span-2 bg-emerald-50/70 border-2 border-emerald-300 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-black uppercase tracking-wider text-emerald-950">
+                        💾 Step 1: Swipe Card &amp; Add Net Amount to Website Wallet
+                      </h4>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {swipeMode === 'full'
+                          ? walletCreditSummary
+                            ? `✓ Credited ₹${Number(walletCreditSummary.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })} to ${walletCreditSummary.gateway} Wallet. You can now send Customer Payout below.`
+                            : `Adds Principal minus ${paymentMode || 'Website'} charges into ${paymentMode || 'Website'} Wallet once so it updates live for customer payout below.`
+                          : 'Same card swiped in 2+ parts? Pick Gateway above, enter each swipe amount (e.g. 30k then 40k), and save to each Website Wallet.'}
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-emerald-300 bg-white p-0.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(savedSwipeTxId) || swipeSplits.length > 0}
+                        onClick={() => setSwipeMode('full')}
+                        className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                          swipeMode === 'full'
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        ✅ Full Swipe
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(savedSwipeTxId)}
+                        onClick={() => setSwipeMode('partial')}
+                        className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                          swipeMode === 'partial'
+                            ? 'bg-purple-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        🔀 Partial Swipe (Same Card)
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="save-swipe-to-wallet-btn"
-                    onClick={handleSaveSwipeToWallet}
-                    disabled={Boolean(savedSwipeTxId) || savingSwipeStep}
-                    className={`px-4 py-2 rounded-xl text-xs font-extrabold shadow-xs transition shrink-0 ${
-                      savedSwipeTxId
-                        ? 'bg-emerald-700 text-white opacity-75 cursor-not-allowed'
-                        : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
-                    } disabled:opacity-70 disabled:cursor-not-allowed`}
-                  >
-                    {savingSwipeStep
-                      ? 'Saving to Wallet...'
-                      : savedSwipeTxId
-                        ? `✓ Saved (${walletCreditSummary ? `₹${Number(walletCreditSummary.amount).toLocaleString('en-IN')}` : 'Credited'})`
-                        : `💾 Save Swipe to ${paymentMode || 'Website'} Wallet`}
-                  </button>
+
+                  {swipeMode === 'full' ? (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        data-testid="save-swipe-to-wallet-btn"
+                        onClick={handleSaveSwipeToWallet}
+                        disabled={Boolean(savedSwipeTxId) || savingSwipeStep}
+                        className={`px-4 py-2 rounded-xl text-xs font-extrabold shadow-xs transition shrink-0 ${
+                          savedSwipeTxId
+                            ? 'bg-emerald-700 text-white opacity-75 cursor-not-allowed'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                        } disabled:opacity-70 disabled:cursor-not-allowed`}
+                      >
+                        {savingSwipeStep
+                          ? 'Saving to Wallet...'
+                          : savedSwipeTxId
+                            ? `✓ Saved (${walletCreditSummary ? `₹${Number(walletCreditSummary.amount).toLocaleString('en-IN')}` : 'Credited'})`
+                            : `💾 Save Swipe to ${paymentMode || 'Website'} Wallet`}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 bg-white p-3 rounded-xl border border-purple-200">
+                      {/* 3-Box Swipe Progress Tracker */}
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2">
+                          <div className="text-[10px] font-bold uppercase text-slate-600">Total Principal</div>
+                          <div className="text-sm font-black text-slate-900">
+                            ₹{(parseFloat(principalAmount) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Swiped So Far</div>
+                          <div className="text-sm font-black text-emerald-800">
+                            ₹{totalSwipedSplitsAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                        <div className={`border rounded-lg p-2 ${remainingToSwipe > 0.01 ? 'bg-amber-50 border-amber-300' : 'bg-emerald-50 border-emerald-300'}`}>
+                          <div className={`text-[10px] font-bold uppercase ${remainingToSwipe > 0.01 ? 'text-amber-800' : 'text-emerald-700'}`}>
+                            Left to Swipe
+                          </div>
+                          <div className={`text-sm font-black ${remainingToSwipe > 0.01 ? 'text-amber-900' : 'text-emerald-800'}`}>
+                            ₹{remainingToSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Add Partial Swipe Part Row */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">Selected Website</div>
+                          <div className="text-xs font-extrabold text-indigo-900 truncate">
+                            {paymentMode || 'Select Above'}{subGateway ? ` • ${subGateway}` : ''}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label htmlFor="swipePartAmountInput" className="block text-[10px] font-bold uppercase text-slate-600">
+                              Swipe Part Amount (₹)
+                            </label>
+                            {remainingToSwipe > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setSwipeDraftAmount(String(remainingToSwipe))}
+                                className="text-[10px] font-bold text-purple-700 hover:underline cursor-pointer"
+                              >
+                                Fill Left ₹{remainingToSwipe.toLocaleString('en-IN')}
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            id="swipePartAmountInput"
+                            type="number"
+                            step="0.01"
+                            aria-label="Swipe Part Amount"
+                            value={swipeDraftAmount}
+                            onChange={(e) => setSwipeDraftAmount(e.target.value)}
+                            disabled={Boolean(savedSwipeTxId) && remainingToSwipe <= 0.01}
+                            placeholder="e.g. 30000"
+                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold disabled:bg-slate-100"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="add-swipe-split-btn"
+                          onClick={handleAddSwipeSplit}
+                          disabled={savingSwipeStep || (Boolean(savedSwipeTxId) && remainingToSwipe <= 0.01)}
+                          className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-extrabold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {savingSwipeStep
+                            ? 'Saving Swipe...'
+                            : Boolean(savedSwipeTxId) && remainingToSwipe <= 0.01
+                              ? '✓ All Swiped & Credited'
+                              : `💾 + Save Part to ${paymentMode || 'Wallet'}`}
+                        </button>
+                      </div>
+
+                      {/* Saved Swipe Splits List */}
+                      {swipeSplits.length > 0 && (
+                        <div className="space-y-1 pt-1">
+                          {swipeSplits.map((sw, idx) => (
+                            <div
+                              key={sw.id || idx}
+                              className="flex items-center justify-between bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg text-xs"
+                            >
+                              <span className="font-bold text-emerald-900">
+                                {idx + 1}. {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}: Swiped ₹{Number(sw.amount).toLocaleString('en-IN')} → Credited ₹{Number(sw.settled_amount ?? sw.amount).toLocaleString('en-IN')} to {sw.gateway} Wallet
+                              </span>
+                              <span className="text-[10px] font-extrabold text-emerald-700">✓ Saved</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Customer Payout Section (Payment Method + Website Wallet Deduction) */}
@@ -2216,6 +2586,144 @@ export default function TransactionsTable({
           </div>
         </div>
       )}
+
+      {/* Quick Add Remaining Card Swipe Modal (Partial Swipe on Same Card) */}
+      {swipeMoreModalTx && (() => {
+        const existingSwipes = Array.isArray(swipeMoreModalTx.swipe_splits) ? swipeMoreModalTx.swipe_splits : [];
+        const swipedSoFar = existingSwipes.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+        const remSwipe = Math.max(0, Number((Number(swipeMoreModalTx.amount || 0) - swipedSoFar).toFixed(2)));
+        const modalGwObj = (platformCharges || []).find(
+          (p) => String(p.name).trim().toUpperCase() === String(swipeMoreGateway).trim().toUpperCase()
+        );
+        const modalSubOpts = modalGwObj && Array.isArray(modalGwObj.sub_gateways) ? modalGwObj.sub_gateways : [];
+        return (
+          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-5 space-y-4">
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    💳 Add Remaining Swipe (Same Card)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Customer: <strong className="text-slate-800">{swipeMoreModalTx.customer_name || 'Customer'}</strong> • Card [{swipeMoreModalTx.last_4_digits || '—'}]
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSwipeMoreModalTx(null)}
+                  className="text-slate-400 hover:text-slate-600 text-lg font-bold leading-none cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="bg-purple-50 border border-purple-200 rounded-xl p-3 space-y-1">
+                <div className="flex justify-between text-xs text-slate-700">
+                  <span>Total Principal Target:</span>
+                  <strong>₹{Number(swipeMoreModalTx.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+                </div>
+                <div className="flex justify-between text-xs text-emerald-700">
+                  <span>Swiped So Far:</span>
+                  <strong>₹{swipedSoFar.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+                </div>
+                <div className="flex justify-between text-sm font-black text-purple-900 pt-1 border-t border-purple-200">
+                  <span>Remaining to Swipe:</span>
+                  <span>₹{remSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                </div>
+              </div>
+
+              {swipeMoreError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold px-3 py-2 rounded-lg">
+                  {swipeMoreError}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveSwipeMore} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                    Swipe Through Gateway *
+                  </label>
+                  <select
+                    aria-label="Swipe More Gateway"
+                    value={swipeMoreGateway}
+                    onChange={(e) => {
+                      const nextGw = e.target.value;
+                      setSwipeMoreGateway(nextGw);
+                      const found = (platformCharges || []).find(
+                        (p) => String(p.name).trim().toUpperCase() === String(nextGw).trim().toUpperCase()
+                      );
+                      setSwipeMoreSubGateway(
+                        found && Array.isArray(found.sub_gateways) && found.sub_gateways.length > 0
+                          ? found.sub_gateways[0].name
+                          : ''
+                      );
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white"
+                  >
+                    {platformOptions.map((gw) => (
+                      <option key={gw} value={gw}>
+                        {gw}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {modalSubOpts.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                      Sub-Gateway *
+                    </label>
+                    <select
+                      aria-label="Swipe More Sub-Gateway"
+                      value={swipeMoreSubGateway}
+                      onChange={(e) => setSwipeMoreSubGateway(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white"
+                    >
+                      {modalSubOpts.map((sub) => (
+                        <option key={sub.name} value={sub.name}>
+                          {sub.name}{isAdmin ? ` (${Number(sub.charge_percent).toFixed(2)}%)` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                    Swipe Amount Now (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    aria-label="Swipe More Amount"
+                    value={swipeMoreAmount}
+                    onChange={(e) => setSwipeMoreAmount(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-black text-purple-900"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setSwipeMoreModalTx(null)}
+                    className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={swipeMoreSaving}
+                    className="px-4 py-2 text-xs font-extrabold text-white bg-purple-600 hover:bg-purple-700 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {swipeMoreSaving ? 'Saving...' : '✅ Save Swipe & Credit Wallet'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -42,6 +42,18 @@ class TransactionSerializer(serializers.ModelSerializer):
             data.pop('original_charges', None)
             data.pop('platform_charge', None)
             data.pop('profit_made', None)
+            if isinstance(data.get('swipe_splits'), list):
+                sanitized_swipes = []
+                for sw in data['swipe_splits']:
+                    if isinstance(sw, dict):
+                        s_copy = dict(sw)
+                        s_copy.pop('orig_rate', None)
+                        s_copy.pop('pg_charges', None)
+                        s_copy.pop('profit', None)
+                        sanitized_swipes.append(s_copy)
+                    else:
+                        sanitized_swipes.append(sw)
+                data['swipe_splits'] = sanitized_swipes
         return data
 
 
