@@ -1075,6 +1075,65 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(ok_card.status_code, status.HTTP_201_CREATED)
         self.assertEqual(len(ok_card.data['cards']), 2)
 
+    def test_swipe_wallet_settled_one_time_credit_and_payout_leaves_net_balance(self):
+        PlatformCharge.objects.create(
+            name='FINKEDA',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'GOLD', 'charge_percent': 2.0}],
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'gsandeep',
+        }
+
+        # Step 1: Save Swipe to FINKEDA Wallet (1,00,000 - 2% = 98,000 credited once)
+        save_res = self.client.post('/api/transactions/', {
+            'date': str(datetime.date.today()),
+            'branch': 'Vijayawada',
+            'client_name': 'G SANDEEP',
+            'customer_name': 'Rajesh',
+            'title': '9876543210',
+            'bank_issuer': 'HDFC',
+            'network': 'RUPAY',
+            'last_4_digits': '1234',
+            'amount': '100000.00',
+            'rate': '3.00',
+            'payment_mode': 'FINKEDA',
+            'sub_gateway': 'GOLD',
+            'wallet_settled': True,
+            'payout_splits': [],
+        }, format='json', **staff_headers)
+        self.assertEqual(save_res.status_code, status.HTTP_201_CREATED)
+        tx_id = save_res.data['id']
+        self.assertTrue(save_res.data['wallet_settled'])
+        self.assertEqual(float(save_res.data['settled_wallet_amount']), 98000.00)
+        self.assertEqual(float(save_res.data['total_customer_paid']), 0.00)
+        self.assertEqual(float(save_res.data['pending_customer_payout']), 97000.00)
+
+        w1 = self.client.get('/api/gateway-wallets/?branch=Vijayawada', **staff_headers)
+        self.assertEqual(w1.status_code, status.HTTP_200_OK)
+        finkeda1 = next(w for w in w1.data['wallets'] if w['gateway'] == 'FINKEDA')
+        self.assertEqual(finkeda1['total_balance'], 98000.0)
+
+        # Step 2: Pay customer 97,000 from FINKEDA Wallet via PATCH -> wallet balance becomes 1,000 and settled amount stays locked
+        patch_res = self.client.patch(f'/api/transactions/{tx_id}/', {
+            'wallet_settled': True,
+            'settled_wallet_amount': '196000.00',
+            'payout_splits': [{'gateway': 'FINKEDA', 'payment_method': 'IMPS', 'amount': 97000}],
+        }, format='json', **staff_headers)
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(patch_res.data['settled_wallet_amount']), 98000.00)
+        self.assertEqual(float(patch_res.data['total_customer_paid']), 97000.00)
+        self.assertEqual(float(patch_res.data['pending_customer_payout']), 0.00)
+
+        w2 = self.client.get('/api/gateway-wallets/?branch=Vijayawada', **staff_headers)
+        self.assertEqual(w2.status_code, status.HTTP_200_OK)
+        finkeda2 = next(w for w in w2.data['wallets'] if w['gateway'] == 'FINKEDA')
+        self.assertEqual(finkeda2['total_balance'], 1000.0)
+
+
 
 
 

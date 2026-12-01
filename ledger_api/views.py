@@ -352,6 +352,17 @@ class TransactionViewSet(viewsets.ModelViewSet):
             validated_data['original_charges'] = our_rate
             validated_data['platform_charge'] = gateway_fee
             validated_data['profit_made'] = net_profit
+            effective_our_rate = our_rate
+            effective_gateway_fee = gateway_fee
+        else:
+            effective_our_rate = Decimal(str(explicit_orig or 0))
+            effective_gateway_fee = Decimal(str(validated_data.get('platform_charge') or 0))
+
+        if validated_data.get('wallet_settled'):
+            settled_amt = (
+                amount - (amount * (effective_our_rate / Decimal('100'))) - effective_gateway_fee
+            ).quantize(Decimal('0.01'))
+            validated_data['settled_wallet_amount'] = max(Decimal('0.00'), settled_amt)
         return validated_data
 
     def _compute_payout_summary(self, cust_amt, raw_splits, explicit_splits_provided, fallback_date='', default_user=''):
@@ -419,10 +430,17 @@ class TransactionViewSet(viewsets.ModelViewSet):
             'payout_dest': serializer.validated_data.get('payout_dest', instance.payout_dest),
             'source_id': serializer.validated_data.get('source_id', instance.source_id),
             'original_charges': serializer.validated_data.get('original_charges', instance.original_charges),
+            'platform_charge': serializer.validated_data.get('platform_charge', instance.platform_charge),
+            'wallet_settled': serializer.validated_data.get('wallet_settled', instance.wallet_settled),
         }
         save_kwargs = {}
         if role in ('staff', 'team_lead'):
             save_kwargs.update(self._enrich_transaction_data(merged, role))
+
+        if instance.wallet_settled:
+            # Lock settled_wallet_amount once wallet has been credited so updates cannot double-credit
+            save_kwargs['wallet_settled'] = True
+            save_kwargs['settled_wallet_amount'] = instance.settled_wallet_amount
 
         if 'payout_splits' in self.request.data:
             cust_amt = parse_decimal_safe(save_kwargs.get('source_id') or merged['source_id']) or (
@@ -2004,7 +2022,7 @@ def gateway_wallets_view(request):
 
     for tx in tx_qs:
         bkt = _ensure(tx.payment_mode or tx.transaction_type or 'OTHER')
-        amt = float(tx.profit_made or 0)
+        amt = float(tx.settled_wallet_amount or 0) if tx.wallet_settled else float(tx.profit_made or 0)
         bkt['swipe_balance'] = round(bkt['swipe_balance'] + amt, 2)
         bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
         bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
-import { API_BASE_URL, addTransactionPayout } from '../api';
+import { API_BASE_URL, addTransactionPayout, getGatewayWallets } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
 const EMPTY_LIST = [];
@@ -107,6 +107,9 @@ export default function TransactionsTable({
 
   // Live Website Wallet Balances + Customer Payout Split State
   const [walletBalances, setWalletBalances] = useState([]);
+  const [savedSwipeTxId, setSavedSwipeTxId] = useState(null);
+  const [savingSwipeStep, setSavingSwipeStep] = useState(false);
+  const [walletCreditSummary, setWalletCreditSummary] = useState(null);
   const [payoutMode, setPayoutMode] = useState('full'); // 'full' | 'partial'
   const [fullPayoutGateway, setFullPayoutGateway] = useState('');
   const [payoutSplits, setPayoutSplits] = useState([]);
@@ -518,6 +521,9 @@ export default function TransactionsTable({
     setIsVerified(true);
     setLookupFeedback(null);
     setCopiedAmount(false);
+    setSavedSwipeTxId(null);
+    setSavingSwipeStep(false);
+    setWalletCreditSummary(null);
     setPayoutMode('full');
     setFullPayoutGateway('');
     setPayoutSplits([]);
@@ -584,6 +590,133 @@ export default function TransactionsTable({
     setShowModal(false);
   };
 
+  const buildBaseTransactionPayload = () => {
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    const principalVal = parseFloat(principalAmount) || 0;
+    const rateVal = parseFloat(customerChargesRate) || 0;
+    const computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
+    const payload = {
+      title: `${currentSheet} - ${clientName} - ${customerName || 'General'}${phoneDigits ? ` (${phoneDigits})` : ''}`,
+      branch: currentSheet,
+      amount: principalVal,
+      transaction_type: paymentMode || 'Credit',
+      client_name: clientName,
+      customer_name: customerName,
+      source_id: computedSourceId.toString(),
+      payment_mode: paymentMode,
+      sub_gateway: subGateway,
+      rate: rateVal,
+      bank_issuer: bankIssuer,
+      network: network,
+      card_variant: cardVariant,
+      last_4_digits: last4Digits,
+      payout_dest: payoutDest || '',
+      wallet_settled: true,
+      date: todayStr || new Date().toISOString().split('T')[0],
+      is_verified: Boolean(isVerified),
+    };
+    if (isAdmin) {
+      payload.platform_charge = parseFloat(deductedCharge) || 0;
+      payload.original_charges = parseFloat(originalChargesRate) || 0;
+      payload.profit_made = parseFloat(profitMade) || 0;
+    }
+    return { payload, custAmtNum: parseFloat(computedSourceId) || 0 };
+  };
+
+  // Step 1 One-Time Save: Saves swipe & credits Net Settled amount (e.g., 1,00,000 - 2% = 98,000) to Website Wallet ONCE
+  const handleSaveSwipeToWallet = async () => {
+    if (savedSwipeTxId || savingSwipeStep) return;
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    if (phoneDigits.length !== 10) {
+      alert('Customer Mobile Number must be strictly 10 digits.');
+      return;
+    }
+    if (!clientName || !clientName.trim()) {
+      alert(`Please select or enter a staff member for ${currentSheet}.`);
+      return;
+    }
+    if (!paymentMode || !paymentMode.trim()) {
+      alert('Please select a Gateway / Website.');
+      return;
+    }
+    if (!(parseFloat(principalAmount) > 0)) {
+      alert('Please enter Principal Amount (₹) greater than 0.');
+      return;
+    }
+    if (String(customerChargesRate ?? '').trim() === '') {
+      alert('Please enter Customer Charges (%) to calculate Customer Amount.');
+      return;
+    }
+
+    setSavingSwipeStep(true);
+    try {
+      const { payload } = buildBaseTransactionPayload();
+      payload.payout_splits = [];
+      const res = await axios.post(`${API_BASE_URL}transactions/`, payload);
+      const createdTx = res?.data || {};
+      const gwUpper = String(paymentMode || 'BANKPAY').trim().toUpperCase();
+      const ourRateNum = parseFloat(originalChargesRate) || 0;
+      const fallbackCredited = Number(
+        Math.max(0, (parseFloat(principalAmount) || 0) * (1 - ourRateNum / 100)).toFixed(2)
+      );
+      const creditedAmt =
+        createdTx.settled_wallet_amount !== undefined
+          ? Number(createdTx.settled_wallet_amount)
+          : fallbackCredited;
+
+      setSavedSwipeTxId(createdTx.id || `saved-${Date.now()}`);
+      setWalletCreditSummary({ gateway: gwUpper, amount: creditedAmt });
+      setFullPayoutGateway(gwUpper);
+      setSplitDraftGateway(gwUpper);
+
+      // Refresh live wallet balances immediately so "How Are You Paying the Customer?" shows updated balance
+      try {
+        const wRes = await getGatewayWallets({ branch: currentSheet });
+        if (wRes?.data && Array.isArray(wRes.data.wallets)) {
+          setWalletBalances(
+            wRes.data.wallets.map((w) => ({
+              gateway: w.gateway,
+              walletTitle: w.wallet_title || `${w.gateway} Wallet`,
+              addedBalance: Number(w.added_balance || 0),
+              swipeBalance: Number(w.swipe_balance || 0),
+              billBalance: Number(w.bill_balance || 0),
+              earnedBalance: Number(w.earned_balance || 0),
+              paidOut: Number(w.paid_out || 0),
+              totalBalance: Number(w.total_balance || 0),
+              txCount: Number(w.tx_count || 0),
+            }))
+          );
+        }
+      } catch {
+        setWalletBalances((prev) => {
+          const compactGw = gwUpper.replace(/[^A-Z0-9]/g, '');
+          const exists = (prev || []).some(
+            (w) => String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
+          );
+          if (exists) {
+            return prev.map((w) =>
+              String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
+                ? { ...w, totalBalance: Number((Number(w.totalBalance || 0) + creditedAmt).toFixed(2)) }
+                : w
+            );
+          }
+          return [
+            ...(prev || []),
+            { gateway: gwUpper, walletTitle: `${gwUpper} Wallet`, totalBalance: creditedAmt },
+          ];
+        });
+      }
+
+      if (reloadData) await reloadData();
+    } catch (err) {
+      console.error('Error saving swipe to wallet:', err);
+      const msg = err.response?.data?.detail || err.message || 'Could not save swipe to wallet.';
+      alert(`Failed to save swipe to wallet: ${msg}`);
+    } finally {
+      setSavingSwipeStep(false);
+    }
+  };
+
   const handleAddTransaction = async (e) => {
     e.preventDefault();
     const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
@@ -603,10 +736,7 @@ export default function TransactionsTable({
       alert('Please enter Customer Charges (%) to calculate Customer Amount.');
       return;
     }
-    const principalVal = parseFloat(principalAmount) || 0;
-    const rateVal = parseFloat(customerChargesRate) || 0;
-    const computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
-    const custAmtNum = parseFloat(computedSourceId) || 0;
+    const { payload, custAmtNum } = buildBaseTransactionPayload();
 
     let finalPayoutSplits = [];
     if (payoutMode === 'full') {
@@ -640,32 +770,17 @@ export default function TransactionsTable({
 
     setLoadingState(true);
     try {
-      const payload = {
-        title: `${currentSheet} - ${clientName} - ${customerName || 'General'}${phoneDigits ? ` (${phoneDigits})` : ''}`,
-        branch: currentSheet,
-        amount: principalVal,
-        transaction_type: paymentMode || 'Credit',
-        client_name: clientName,
-        customer_name: customerName,
-        source_id: computedSourceId.toString(),
-        payment_mode: paymentMode,
-        sub_gateway: subGateway,
-        rate: rateVal,
-        bank_issuer: bankIssuer,
-        network: network,
-        card_variant: cardVariant,
-        last_4_digits: last4Digits,
-        payout_dest: derivedPayoutDest || '',
-        payout_splits: finalPayoutSplits,
-        date: todayStr || new Date().toISOString().split('T')[0],
-        is_verified: Boolean(isVerified),
-      };
-      if (isAdmin) {
-        payload.platform_charge = parseFloat(deductedCharge) || 0;
-        payload.original_charges = parseFloat(originalChargesRate) || 0;
-        payload.profit_made = parseFloat(profitMade) || 0;
+      if (savedSwipeTxId && typeof savedSwipeTxId === 'number') {
+        await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, {
+          payout_dest: derivedPayoutDest || '',
+          payout_splits: finalPayoutSplits,
+          is_verified: Boolean(isVerified),
+        });
+      } else if (!savedSwipeTxId) {
+        payload.payout_dest = derivedPayoutDest || '';
+        payload.payout_splits = finalPayoutSplits;
+        await axios.post(`${API_BASE_URL}transactions/`, payload);
       }
-      await axios.post(`${API_BASE_URL}transactions/`, payload);
 
       resetForm();
       setShowModal(false);
@@ -1414,8 +1529,9 @@ export default function TransactionsTable({
                     value={principalAmount}
                     onChange={(e) => setPrincipalAmount(e.target.value)}
                     onWheel={(e) => e.currentTarget.blur()}
+                    disabled={Boolean(savedSwipeTxId)}
                     placeholder="e.g. 99999"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-base font-bold focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-base font-bold focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-600 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     required
                   />
                   <p className="text-[11px] text-slate-400 mt-1">Total card swipe amount to process.</p>
@@ -1472,8 +1588,9 @@ export default function TransactionsTable({
                     value={customerChargesRate}
                     onChange={(e) => setCustomerChargesRate(e.target.value)}
                     onWheel={(e) => e.currentTarget.blur()}
+                    disabled={Boolean(savedSwipeTxId)}
                     placeholder="e.g. 1.50"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-600 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     required
                   />
                 </div>
@@ -1507,7 +1624,8 @@ export default function TransactionsTable({
                     aria-label="Gateway"
                     value={paymentMode}
                     onChange={(e) => setPaymentMode(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800"
+                    disabled={Boolean(savedSwipeTxId)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
                     required
                   >
                     {platformOptions.map((opt) => {
@@ -1540,7 +1658,7 @@ export default function TransactionsTable({
                     aria-label="Sub-Gateway"
                     value={subGateway}
                     onChange={(e) => setSubGateway(e.target.value)}
-                    disabled={subGatewayOptions.length === 0}
+                    disabled={Boolean(savedSwipeTxId) || subGatewayOptions.length === 0}
                     required={subGatewayOptions.length > 0}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
                   >
@@ -1629,6 +1747,37 @@ export default function TransactionsTable({
                     placeholder="e.g. SIMPLESAVE / MILLENNIA / CORAL"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
                   />
+                </div>
+
+                {/* One-Time Save Swipe to Website Wallet Button */}
+                <div className="md:col-span-2 bg-emerald-50/70 border-2 border-emerald-300 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-black uppercase tracking-wider text-emerald-950">
+                      💾 Step 1: Save Swipe &amp; Add Net Amount to {paymentMode || 'Website'} Wallet
+                    </h4>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      {walletCreditSummary
+                        ? `✓ Credited ₹${Number(walletCreditSummary.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })} to ${walletCreditSummary.gateway} Wallet. You can now send Customer Payout below.`
+                        : `Adds Principal minus ${paymentMode || 'Website'} charges into ${paymentMode || 'Website'} Wallet once so it updates live for customer payout below.`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="save-swipe-to-wallet-btn"
+                    onClick={handleSaveSwipeToWallet}
+                    disabled={Boolean(savedSwipeTxId) || savingSwipeStep}
+                    className={`px-4 py-2 rounded-xl text-xs font-extrabold shadow-xs transition shrink-0 ${
+                      savedSwipeTxId
+                        ? 'bg-emerald-700 text-white opacity-75 cursor-not-allowed'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                    } disabled:opacity-70 disabled:cursor-not-allowed`}
+                  >
+                    {savingSwipeStep
+                      ? 'Saving to Wallet...'
+                      : savedSwipeTxId
+                        ? `✓ Saved (${walletCreditSummary ? `₹${Number(walletCreditSummary.amount).toLocaleString('en-IN')}` : 'Credited'})`
+                        : `💾 Save Swipe to ${paymentMode || 'Website'} Wallet`}
+                  </button>
                 </div>
 
                 {/* Customer Payout Section (Payment Method + Website Wallet Deduction) */}
@@ -1944,7 +2093,11 @@ export default function TransactionsTable({
                   disabled={loading}
                   className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold shadow-md transition duration-150 disabled:opacity-50"
                 >
-                  {loading ? 'Saving...' : `Add to ${currentSheet} Ledger`}
+                  {loading
+                    ? 'Saving...'
+                    : savedSwipeTxId
+                      ? '✅ Confirm Payout & Finish'
+                      : `Add to ${currentSheet} Ledger`}
                 </button>
               </div>
             </form>

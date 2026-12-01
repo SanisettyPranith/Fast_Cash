@@ -89,7 +89,7 @@ export function computeGatewayWalletProfits({
     if (matchesDateFilter(tx.date)) {
       const gwName = tx.payment_mode || tx.transaction_type || 'OTHER';
       const bkt = ensureBucket(gwName);
-      const amt = Number(tx.profit_made || 0);
+      const amt = tx.wallet_settled ? Number(tx.settled_wallet_amount || 0) : Number(tx.profit_made || 0);
       bkt.swipeBalance += amt;
       bkt.earnedBalance += amt;
       bkt.totalBalance += amt;
@@ -178,6 +178,8 @@ export default function GatewayWalletProfitGrid({
         (acc, t) =>
           acc +
           Number(t.amount || 0) +
+          Number(t.settled_wallet_amount || 0) +
+          (t.wallet_settled ? 1 : 0) +
           Number(t.total_customer_paid || 0) +
           (Array.isArray(t.payout_splits) ? t.payout_splits.length : 0),
         0

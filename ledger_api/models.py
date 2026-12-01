@@ -24,6 +24,8 @@ class Transaction(models.Model):
     payout_splits = models.JSONField(default=list, blank=True)
     total_customer_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    wallet_settled = models.BooleanField(default=False)
+    settled_wallet_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     date = models.DateField(default=datetime.date.today, blank=True)
     is_verified = models.BooleanField(default=False)
 

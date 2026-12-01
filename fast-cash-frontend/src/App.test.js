@@ -3244,6 +3244,143 @@ test('Registration page renders KYC uploads, supports New Card Entry, and blocks
   expect(screen.getByRole('alert')).toHaveTextContent(/already registered/i);
 });
 
+test('TransactionsTable Save Swipe adds net amount to Website Wallet once, locks Save button, and leaves remaining balance after customer payout', async () => {
+  const axios = require('axios');
+  const API = require('./api').default;
+  const { computeGatewayWalletProfits } = require('./components/GatewayWalletProfitGrid');
+
+  // 1. Unit verify net remaining balance when wallet_settled=true (1,00,000 - 2% = 98,000 credited, 97,000 paid out -> 1,000 left)
+  const netRows = computeGatewayWalletProfits({
+    transactions: [
+      {
+        id: 901,
+        branch: 'Vijayawada',
+        payment_mode: 'FINKEDA',
+        sub_gateway: 'GOLD',
+        amount: '100000.00',
+        profit_made: '1000.00',
+        wallet_settled: true,
+        settled_wallet_amount: '98000.00',
+        payout_splits: [{ gateway: 'FINKEDA', payment_method: 'IMPS', amount: 97000 }],
+      },
+    ],
+    billingTransactions: [],
+    platformCharges: [{ name: 'FINKEDA', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'GOLD', charge_percent: 2.0 }] }],
+  });
+  const finkedaSummary = netRows.find((w) => w.gateway === 'FINKEDA');
+  expect(finkedaSummary.totalBalance).toBe(1000);
+
+  // 2. UI flow verify one-time Save Swipe to Wallet button + locked repeat click + PATCH on final submit
+  const getApiSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (url.includes('gateway-wallets')) {
+      return Promise.resolve({
+        data: {
+          branch: 'Vijayawada',
+          total_balance: 98000,
+          wallets: [
+            { gateway: 'FINKEDA', wallet_title: 'FINKEDA Wallet', total_balance: 98000 },
+          ],
+        },
+      });
+    }
+    return Promise.resolve({ data: {} });
+  });
+  const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
+  const postAxiosSpy = jest.spyOn(axios, 'post').mockResolvedValue({
+    data: {
+      id: 901,
+      branch: 'Vijayawada',
+      payment_mode: 'FINKEDA',
+      sub_gateway: 'GOLD',
+      amount: '100000.00',
+      rate: '3.00',
+      customer_amount: '97000.00',
+      wallet_settled: true,
+      settled_wallet_amount: '98000.00',
+      payout_splits: [],
+    },
+  });
+  const patchAxiosSpy = jest.spyOn(axios, 'patch').mockResolvedValue({
+    data: {
+      id: 901,
+      wallet_settled: true,
+      settled_wallet_amount: '98000.00',
+      payout_splits: [{ gateway: 'FINKEDA', payment_method: 'IMPS', amount: 97000 }],
+    },
+  });
+
+  try {
+    const reloadMock = jest.fn();
+    render(
+      <TransactionsTable
+        transactions={[]}
+        billingTransactions={[]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="G SANDEEP"
+        platformCharges={[
+          { name: 'FINKEDA', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'GOLD', charge_percent: 2.0 }] },
+        ]}
+        reloadData={reloadMock}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+
+    fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), { target: { value: '1234' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Rajesh' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '100000' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '3' } });
+
+    expect(screen.getByDisplayValue('₹ 97000.00')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/^Gateway/i), { target: { value: 'FINKEDA' } });
+    fireEvent.change(screen.getByLabelText(/^Sub-Gateway/i), { target: { value: 'GOLD' } });
+
+    const saveWalletBtn = screen.getByTestId('save-swipe-to-wallet-btn');
+    expect(saveWalletBtn).toBeEnabled();
+    expect(saveWalletBtn).toHaveTextContent(/Save Swipe to FINKEDA Wallet/i);
+
+    // Click Save Swipe once -> POSTs with wallet_settled: true, payout_splits: []
+    fireEvent.click(saveWalletBtn);
+    await waitFor(() => expect(postAxiosSpy).toHaveBeenCalledTimes(1));
+
+    const [, postPayload] = postAxiosSpy.mock.calls[0];
+    expect(postPayload.wallet_settled).toBe(true);
+    expect(postPayload.payout_splits).toEqual([]);
+    expect(postPayload.payment_mode).toBe('FINKEDA');
+    expect(postPayload.sub_gateway).toBe('GOLD');
+
+    // Save button becomes permanently disabled & cannot credit a second time
+    await waitFor(() => expect(screen.getByTestId('save-swipe-to-wallet-btn')).toBeDisabled());
+    fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
+    expect(postAxiosSpy).toHaveBeenCalledTimes(1);
+
+    // Live wallet selector below reflects 98,000 credited from FINKEDA Gold
+    await waitFor(() => {
+      const walletSelect = screen.getByLabelText(/Send Money From Website Wallet/i);
+      expect(walletSelect.textContent).toContain('98,000');
+    });
+
+    // Final submit updates existing saved transaction 901 via PATCH instead of duplicating POST
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payout & Finish/i }));
+    await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(1));
+
+    const [patchUrl, patchPayload] = patchAxiosSpy.mock.calls[0];
+    expect(patchUrl).toMatch(/\/api\/transactions\/901\/$/);
+    expect(patchPayload.payout_splits).toEqual([
+      expect.objectContaining({ gateway: 'FINKEDA', amount: 97000 }),
+    ]);
+    expect(postAxiosSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    getApiSpy.mockRestore();
+    getAxiosSpy.mockRestore();
+    postAxiosSpy.mockRestore();
+    patchAxiosSpy.mockRestore();
+  }
+});
+
 
 
 
