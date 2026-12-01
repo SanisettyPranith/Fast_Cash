@@ -101,7 +101,7 @@ export default function TransactionsTable({
   const [cardVariant, setCardVariant] = useState('');
   const [last4Digits, setLast4Digits] = useState('');
   const [payoutDest, setPayoutDest] = useState('');
-  const [isVerified, setIsVerified] = useState(false);
+  const [isVerified, setIsVerified] = useState(true);
   const [lookupFeedback, setLookupFeedback] = useState(null);
   const [copiedAmount, setCopiedAmount] = useState(false);
 
@@ -515,7 +515,7 @@ export default function TransactionsTable({
     setBankIssuer('HDFC');
     setNetwork('RUPAY');
     setCardVariant('');
-    setIsVerified(false);
+    setIsVerified(true);
     setLookupFeedback(null);
     setCopiedAmount(false);
     setPayoutMode('full');

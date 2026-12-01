@@ -544,6 +544,11 @@ test('renders card verification radio options in Add Transaction modal', () => {
   expect(screen.getByText(/Card Details Verification/i)).toBeInTheDocument();
   expect(screen.getByText(/Verified \(Checked\)/i)).toBeInTheDocument();
   expect(screen.getByText(/Unverified \(Unchecked\)/i)).toBeInTheDocument();
+  const radios = screen.getAllByRole('radio');
+  expect(radios[0]).toBeChecked();
+  expect(radios[1]).not.toBeChecked();
+  fireEvent.click(radios[1]);
+  expect(radios[1]).toBeChecked();
 });
 
 test('opens New Billing Case with 2-step flow without cancel button and auto-advances to splits', async () => {

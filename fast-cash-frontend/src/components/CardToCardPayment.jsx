@@ -57,7 +57,7 @@ export default function CardToCardPayment({
   const [ourChargeRate, setOurChargeRate] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('IMPS');
   const [remarks, setRemarks] = useState('');
-  const [isVerified, setIsVerified] = useState(false);
+  const [isVerified, setIsVerified] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const selectedGatewayObj = useMemo(() => {
@@ -130,7 +130,7 @@ export default function CardToCardPayment({
     setCustomerChargeRate('');
     setPaymentMethod('IMPS');
     setRemarks('');
-    setIsVerified(false);
+    setIsVerified(true);
   };
 
   const handleSubmit = async (e) => {
