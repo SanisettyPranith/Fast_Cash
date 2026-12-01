@@ -176,14 +176,22 @@ export default function TransactionsTable({
     }
   };
 
-  // Track whether phone or last4 were auto-filled by lookup so backspacing can clear cleanly
-  const autoFilledRef = useRef({ phone: false, last4: false, details: false });
+  // Track whether phone or last4 were auto-filled by lookup (or manually edited) so backspacing never resurrects old values
+  const autoFilledRef = useRef({
+    phone: false,
+    last4: false,
+    details: false,
+    suppressPhoneAutoFill: false,
+    suppressLast4AutoFill: false,
+  });
 
   // Handle phone input changes: strictly max 10 digits with auto-clear when backspacing
   const handlePhoneChange = (val) => {
     const clean = String(val || '').replace(/\D/g, '').slice(0, 10);
     setCustomerPhone(clean);
     autoFilledRef.current.phone = false; // User is manually typing/editing phone
+    autoFilledRef.current.suppressPhoneAutoFill = true;
+    autoFilledRef.current.suppressLast4AutoFill = false;
 
     if (clean.length < 10) {
       setLookupFeedback(null);
@@ -203,9 +211,11 @@ export default function TransactionsTable({
 
   // Handle card last 4 digits change with auto-clear of auto-filled phone
   const handleLast4Change = (val) => {
-    const clean = String(val || '').replace(/\D/g, '');
+    const clean = String(val || '').replace(/\D/g, '').slice(0, 4);
     setLast4Digits(clean);
     autoFilledRef.current.last4 = false; // User is manually typing/editing last4
+    autoFilledRef.current.suppressLast4AutoFill = true;
+    autoFilledRef.current.suppressPhoneAutoFill = false;
 
     if (clean.length < 4) {
       if (String(customerPhone || '').replace(/\D/g, '').length < 10) {
@@ -235,7 +245,13 @@ export default function TransactionsTable({
     setNetwork('RUPAY');
     setCardVariant('');
     setLookupFeedback(null);
-    autoFilledRef.current = { phone: false, last4: false, details: false };
+    autoFilledRef.current = {
+      phone: false,
+      last4: false,
+      details: false,
+      suppressPhoneAutoFill: false,
+      suppressLast4AutoFill: false,
+    };
   };
 
   // Auto-fetch customer history in swipe table modal when phone (>=10 digits) or last 4 digits (4 digits) are entered
@@ -245,6 +261,14 @@ export default function TransactionsTable({
 
     // Do not run lookup if neither field has complete required length
     if (cleanPhone.length < 10 && cleanLast4.length !== 4) {
+      return;
+    }
+
+    // Do not re-run lookup while user is actively deleting/editing Card Last 4 Digits (e.g. adding a 2nd card for the same phone)
+    if (autoFilledRef.current.suppressLast4AutoFill && cleanLast4.length < 4) {
+      return;
+    }
+    if (autoFilledRef.current.suppressPhoneAutoFill && cleanPhone.length < 10 && cleanLast4.length === 4) {
       return;
     }
 
@@ -261,22 +285,26 @@ export default function TransactionsTable({
               setCustomerName(res.data.customer_name);
               autoFilledRef.current.details = true;
             }
-            if (res.data.cc_bank) {
-              setBankIssuer(res.data.cc_bank);
+            const returnedLast4 = String(res.data.cc_last_4 || '').trim();
+            const isCardMatch = !cleanLast4 || !returnedLast4 || returnedLast4.toUpperCase() === cleanLast4.toUpperCase();
+            if (isCardMatch) {
+              if (res.data.cc_bank) {
+                setBankIssuer(res.data.cc_bank);
+              }
+              if (res.data.card_type) {
+                setNetwork(res.data.card_type);
+              }
+              if (res.data.cc_variant) {
+                setCardVariant(res.data.cc_variant);
+              }
             }
-            if (res.data.card_type) {
-              setNetwork(res.data.card_type);
-            }
-            if (res.data.cc_variant) {
-              setCardVariant(res.data.cc_variant);
-            }
-            // Auto-fill last 4 digits ONLY if empty and looking up by phone
-            if (res.data.cc_last_4 && !cleanLast4 && cleanPhone.length >= 10) {
+            // Auto-fill last 4 digits ONLY if empty, looking up by phone, and user has NOT manually cleared/edited last 4 digits
+            if (res.data.cc_last_4 && !cleanLast4 && cleanPhone.length >= 10 && !autoFilledRef.current.suppressLast4AutoFill) {
               setLast4Digits(res.data.cc_last_4);
               autoFilledRef.current.last4 = true;
             }
-            // Auto-fill phone ONLY if empty and looking up by last 4 digits
-            if (res.data.customer_phone && !cleanPhone && cleanLast4.length === 4) {
+            // Auto-fill phone ONLY if empty, looking up by last 4 digits, and user has NOT manually cleared phone
+            if (res.data.customer_phone && !cleanPhone && cleanLast4.length === 4 && !autoFilledRef.current.suppressPhoneAutoFill) {
               setCustomerPhone(res.data.customer_phone);
               autoFilledRef.current.phone = true;
             }
@@ -468,7 +496,13 @@ export default function TransactionsTable({
     setSplitDraftAmount('');
     setEntryDate(todayStr);
     setClientName((currentUser || '').trim() || branchStaffOptions[0] || '');
-    autoFilledRef.current = { phone: false, last4: false, details: false };
+    autoFilledRef.current = {
+      phone: false,
+      last4: false,
+      details: false,
+      suppressPhoneAutoFill: false,
+      suppressLast4AutoFill: false,
+    };
   };
 
   const openPendingPayModal = (tx) => {

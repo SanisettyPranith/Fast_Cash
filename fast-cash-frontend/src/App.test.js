@@ -3109,6 +3109,59 @@ test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves
   expect(screen.getByLabelText(/Staff Name \(Auto-Fetched from Login\)/i).value).toBe('G SANDEEP');
 });
 
+test('Auto-filled Card Last 4 Digits can be backspaced and changed to a second card for the same phone number without bouncing back', async () => {
+  const axios = require('axios');
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+    if (String(url).includes('customer-lookup')) {
+      return Promise.resolve({
+        data: {
+          found: true,
+          previous_bills_count: 1,
+          previous_swipes_count: 1,
+          customer_name: 'Dummy',
+          customer_phone: '9346097378',
+          cc_bank: 'HDFC',
+          card_type: 'RUPAY',
+          cc_variant: 'Millennia',
+          cc_last_4: '4567',
+        },
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="staff"
+      currentUser="Pranith"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+  const phoneInput = screen.getByPlaceholderText(/10 digits/i);
+  const last4Input = screen.getByPlaceholderText(/e\.g\. 4567/i);
+
+  // Step 1: Enter existing phone -> auto-fills Card Last 4 = 4567
+  fireEvent.change(phoneInput, { target: { value: '9346097378' } });
+  await waitFor(() => expect(last4Input.value).toBe('4567'), { timeout: 1500 });
+
+  // Step 2: Backspace Card Last 4 to empty -> must stay empty even after 300ms lookup debounce
+  fireEvent.change(last4Input, { target: { value: '' } });
+  await new Promise((r) => setTimeout(r, 400));
+  expect(last4Input.value).toBe('');
+
+  // Step 3: Enter customer's 2nd card (9988) -> must keep 9988 and Customer Name Dummy
+  fireEvent.change(last4Input, { target: { value: '9988' } });
+  await new Promise((r) => setTimeout(r, 400));
+  expect(last4Input.value).toBe('9988');
+  expect(screen.getByDisplayValue('Dummy')).toBeInTheDocument();
+
+  getSpy.mockRestore();
+});
+
 
 
 

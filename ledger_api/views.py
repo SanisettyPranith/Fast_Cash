@@ -998,7 +998,11 @@ def customer_lookup_view(request):
 
     bills_qs = BillingTransaction.objects.filter(billing_q).order_by('-date', '-id')
     previous_bills_count = bills_qs.count()
-    latest_bill = bills_qs.first()
+    latest_bill = (
+        bills_qs.filter(cc_last_4__iexact=last_4_digits[-4:]).first()
+        if len(last_4_digits) >= 4
+        else None
+    ) or bills_qs.first()
 
     # Search Transaction (Card Swipes)
     swipe_q = models.Q()
@@ -1014,7 +1018,11 @@ def customer_lookup_view(request):
 
     swipes_qs = Transaction.objects.filter(swipe_q).order_by('-date', '-id')
     previous_swipes_count = swipes_qs.count()
-    latest_swipe = swipes_qs.first()
+    latest_swipe = (
+        swipes_qs.filter(last_4_digits__iexact=last_4_digits[-4:]).first()
+        if len(last_4_digits) >= 4
+        else None
+    ) or swipes_qs.first()
 
     # Determine best details from bill or swipe
     customer_name = ''

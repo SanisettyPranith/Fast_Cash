@@ -1220,14 +1220,22 @@ function AddBillingModal({
     approvalRequest,
   ]);
 
-  // Track whether phone or last4 were auto-filled by lookup so backspacing can clear cleanly
-  const autoFilledRef = useRef({ phone: false, last4: false, details: false });
+  // Track whether phone or last4 were auto-filled by lookup (or manually edited) so backspacing never resurrects old values
+  const autoFilledRef = useRef({
+    phone: false,
+    last4: false,
+    details: false,
+    suppressPhoneAutoFill: false,
+    suppressLast4AutoFill: false,
+  });
 
   // Handle phone changes: strictly digits only max 10 digits with auto-clear when backspacing
   const handlePhoneChange = (val) => {
     const clean = String(val || '').replace(/\D/g, '').slice(0, 10);
     setPhone(clean);
     autoFilledRef.current.phone = false; // User is manually editing phone
+    autoFilledRef.current.suppressPhoneAutoFill = true;
+    autoFilledRef.current.suppressLast4AutoFill = false;
 
     if (clean.length < 10) {
       setPreviousBillsCount(null);
@@ -1248,9 +1256,11 @@ function AddBillingModal({
 
   // Handle card last 4 digits change with auto-clear of auto-filled phone
   const handleLast4Change = (val) => {
-    const clean = String(val || '').replace(/\D/g, '');
+    const clean = String(val || '').replace(/\D/g, '').slice(0, 4);
     setLast4(clean);
     autoFilledRef.current.last4 = false; // User is manually editing last4
+    autoFilledRef.current.suppressLast4AutoFill = true;
+    autoFilledRef.current.suppressPhoneAutoFill = false;
 
     if (clean.length < 4) {
       if (String(phone || '').replace(/\D/g, '').length < 10) {
@@ -1287,7 +1297,13 @@ function AddBillingModal({
     } catch {
       // ignore
     }
-    autoFilledRef.current = { phone: false, last4: false, details: false };
+    autoFilledRef.current = {
+      phone: false,
+      last4: false,
+      details: false,
+      suppressPhoneAutoFill: false,
+      suppressLast4AutoFill: false,
+    };
   };
 
   // Auto-fetch customer history when mobile number (>= 10 digits) or card 4-digits are entered
@@ -1296,6 +1312,13 @@ function AddBillingModal({
     const cleanLast4 = String(last4 || '').replace(/\D/g, '');
 
     if (cleanPhone.length < 10 && cleanLast4.length !== 4) {
+      return;
+    }
+
+    if (autoFilledRef.current.suppressLast4AutoFill && cleanLast4.length < 4) {
+      return;
+    }
+    if (autoFilledRef.current.suppressPhoneAutoFill && cleanPhone.length < 10 && cleanLast4.length === 4) {
       return;
     }
 
@@ -1323,20 +1346,25 @@ function AddBillingModal({
           } else if (appReq?.customer_name) {
             setCustomer((prev) => prev || appReq.customer_name);
           }
-          if (res.data.cc_bank) {
-            setBank(res.data.cc_bank);
-          } else if (appReq?.cc_bank) {
-            setBank((prev) => prev || appReq.cc_bank);
-          }
-          if (res.data.card_type) {
-            setCardType(res.data.card_type);
-          } else if (appReq?.card_type) {
-            setCardType(appReq.card_type);
-          }
-          if (res.data.cc_variant) {
-            setVariant(res.data.cc_variant);
-          } else if (appReq?.cc_variant) {
-            setVariant((prev) => prev || appReq.cc_variant);
+
+          const returnedLast4 = String(res.data.cc_last_4 || '').trim();
+          const isCardMatch = !cleanLast4 || !returnedLast4 || returnedLast4.toUpperCase() === cleanLast4.toUpperCase();
+          if (isCardMatch) {
+            if (res.data.cc_bank) {
+              setBank(res.data.cc_bank);
+            } else if (appReq?.cc_bank) {
+              setBank((prev) => prev || appReq.cc_bank);
+            }
+            if (res.data.card_type) {
+              setCardType(res.data.card_type);
+            } else if (appReq?.card_type) {
+              setCardType(appReq.card_type);
+            }
+            if (res.data.cc_variant) {
+              setVariant(res.data.cc_variant);
+            } else if (appReq?.cc_variant) {
+              setVariant((prev) => prev || appReq.cc_variant);
+            }
           }
           if (appReq?.total_bill_amount && Number(appReq.total_bill_amount) > 0) {
             setTotalBill((prev) => prev || String(appReq.total_bill_amount));
@@ -1344,15 +1372,31 @@ function AddBillingModal({
           if (appReq?.remarks) {
             setRemarks((prev) => (prev === 'NOT ANSWER' ? appReq.remarks : prev));
           }
-          // Auto-fill last 4 digits ONLY if empty and looking up by phone
-          if (res.data.cc_last_4 && !cleanLast4 && res.data.cc_last_4.length === 4 && cleanPhone.length >= 10) {
+          // Auto-fill last 4 digits ONLY if empty, looking up by phone, and user hasn't manually cleared/edited last4
+          if (
+            res.data.cc_last_4 &&
+            !cleanLast4 &&
+            res.data.cc_last_4.length === 4 &&
+            cleanPhone.length >= 10 &&
+            !autoFilledRef.current.suppressLast4AutoFill
+          ) {
             setLast4(res.data.cc_last_4);
             autoFilledRef.current.last4 = true;
-          } else if (appReq?.cc_last_4 && !cleanLast4 && appReq.cc_last_4.length === 4) {
+          } else if (
+            appReq?.cc_last_4 &&
+            !cleanLast4 &&
+            appReq.cc_last_4.length === 4 &&
+            !autoFilledRef.current.suppressLast4AutoFill
+          ) {
             setLast4(appReq.cc_last_4);
           }
-          // Auto-fill phone ONLY if empty and looking up by last 4 digits
-          if (res.data.customer_phone && !cleanPhone && cleanLast4.length === 4) {
+          // Auto-fill phone ONLY if empty, looking up by last 4 digits, and user hasn't manually cleared phone
+          if (
+            res.data.customer_phone &&
+            !cleanPhone &&
+            cleanLast4.length === 4 &&
+            !autoFilledRef.current.suppressPhoneAutoFill
+          ) {
             setPhone(res.data.customer_phone);
             autoFilledRef.current.phone = true;
           }
