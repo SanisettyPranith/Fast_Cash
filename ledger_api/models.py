@@ -354,4 +354,46 @@ class CustomerDebtPayment(models.Model):
         return f"[{self.branch}] Debt Paid: {self.customer_name} ₹{self.amount_paid} by {self.staff_name}"
 
 
+class RegisteredCustomer(models.Model):
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    full_name = models.CharField(max_length=150)
+    phone = models.CharField(max_length=10, unique=True)
+    email = models.EmailField(blank=True, default='')
+    address = models.CharField(max_length=300, blank=True, default='')
+    aadhaar_number = models.CharField(max_length=20, blank=True, default='')
+    aadhaar_document = models.FileField(upload_to='kyc_documents/aadhaar/', blank=True, null=True)
+    pan_number = models.CharField(max_length=20, blank=True, default='')
+    pan_document = models.FileField(upload_to='kyc_documents/pan/', blank=True, null=True)
+    registered_by = models.CharField(max_length=150, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.full_name} ({self.phone})"
+
+
+class RegisteredCustomerCard(models.Model):
+    customer = models.ForeignKey(
+        RegisteredCustomer,
+        on_delete=models.CASCADE,
+        related_name='cards',
+    )
+    bank_name = models.CharField(max_length=100)
+    card_network = models.CharField(max_length=50, blank=True, default='RUPAY')
+    card_variant = models.CharField(max_length=120, blank=True, default='')
+    last_4_digits = models.CharField(max_length=4)
+    added_by = models.CharField(max_length=150, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return f"{self.customer.full_name} - {self.bank_name} [{self.last_4_digits}]"
+
+
+
 

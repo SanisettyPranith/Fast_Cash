@@ -29,6 +29,8 @@ from .models import (
     WalletLedgerEntry,
     CustomerDebtCharge,
     CustomerDebtPayment,
+    RegisteredCustomer,
+    RegisteredCustomerCard,
 )
 from .serializers import (
     TransactionSerializer,
@@ -43,6 +45,8 @@ from .serializers import (
     WalletLedgerEntrySerializer,
     CustomerDebtChargeSerializer,
     CustomerDebtPaymentSerializer,
+    RegisteredCustomerSerializer,
+    RegisteredCustomerCardSerializer,
 )
 
 def normalize_col(header):
@@ -1057,7 +1061,40 @@ def customer_lookup_view(request):
         if not cc_last_4:
             cc_last_4 = latest_swipe.last_4_digits or ''
 
-    found = bool(previous_bills_count > 0 or previous_swipes_count > 0 or customer_name)
+    # Also check RegisteredCustomer KYC registry (without inflating previous_bills_count)
+    reg_customer = None
+    if len(phone_digits) >= 10:
+        reg_customer = RegisteredCustomer.objects.prefetch_related('cards').filter(phone=phone_digits[-10:]).first()
+    elif len(last_4_digits) >= 4:
+        reg_customer = RegisteredCustomer.objects.prefetch_related('cards').filter(
+            cards__last_4_digits__iexact=last_4_digits[-4:]
+        ).first()
+
+    if reg_customer:
+        if not customer_name:
+            customer_name = reg_customer.full_name or ''
+        if not customer_phone:
+            customer_phone = reg_customer.phone or ''
+        reg_cards = list(reg_customer.cards.all())
+        chosen_reg_card = None
+        if len(last_4_digits) >= 4:
+            chosen_reg_card = next(
+                (c for c in reg_cards if c.last_4_digits == last_4_digits[-4:]),
+                None,
+            )
+        if not chosen_reg_card and reg_cards:
+            chosen_reg_card = reg_cards[-1]
+        if chosen_reg_card:
+            if not cc_bank:
+                cc_bank = chosen_reg_card.bank_name or ''
+            if not card_type:
+                card_type = chosen_reg_card.card_network or ''
+            if not cc_variant:
+                cc_variant = chosen_reg_card.card_variant or ''
+            if not cc_last_4:
+                cc_last_4 = chosen_reg_card.last_4_digits or ''
+
+    found = bool(previous_bills_count > 0 or previous_swipes_count > 0 or customer_name or reg_customer)
 
     # Check today's approval request status for this customer
     approval_q = models.Q()
@@ -2350,4 +2387,122 @@ class CustomerDebtPaymentViewSet(viewsets.ModelViewSet):
         elif branch_param:
             qs = qs.filter(branch__iexact=branch_param)
         return qs
+
+
+class RegisteredCustomerViewSet(viewsets.ModelViewSet):
+    serializer_class = RegisteredCustomerSerializer
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_queryset(self):
+        role, user_branch, _ = get_requester_info(self.request)
+        qs = RegisteredCustomer.objects.prefetch_related('cards').all().order_by('-created_at', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if role == 'staff' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param:
+            qs = qs.filter(branch__iexact=branch_param)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        from django.db import transaction as db_transaction
+
+        role, user_branch, _ = get_requester_info(request)
+        branch_val = (user_branch if role == 'staff' and user_branch else (request.data.get('branch') or user_branch or 'Vijayawada')).strip()
+        full_name = str(request.data.get('full_name') or '').strip()
+        phone_digits = ''.join(c for c in str(request.data.get('phone') or '') if c.isdigit())
+        email = str(request.data.get('email') or '').strip()
+        address = str(request.data.get('address') or '').strip()
+        aadhaar_number = str(request.data.get('aadhaar_number') or '').strip()
+        pan_number = str(request.data.get('pan_number') or '').strip().upper()
+        aadhaar_doc = request.FILES.get('aadhaar_document')
+        pan_doc = request.FILES.get('pan_document')
+
+        bank_name = str(request.data.get('bank_name') or '').strip().upper()
+        card_network = str(request.data.get('card_network') or 'RUPAY').strip().upper()
+        card_variant = str(request.data.get('card_variant') or '').strip()
+        last_4_digits = ''.join(c for c in str(request.data.get('last_4_digits') or '') if c.isdigit())
+
+        if not full_name:
+            return Response({'detail': 'Customer full name is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(phone_digits) != 10:
+            return Response({'detail': 'Customer mobile number must be strictly 10 digits.'}, status=status.HTTP_400_BAD_REQUEST)
+        if RegisteredCustomer.objects.filter(phone=phone_digits).exists():
+            return Response({
+                'detail': f'Mobile number {phone_digits} is already registered! Use "New Card Entry" to add another card for this customer.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        if not aadhaar_doc:
+            return Response({'detail': 'Please upload the Aadhaar Card photo or document.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not pan_doc:
+            return Response({'detail': 'Please upload the PAN Card photo or document.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not bank_name:
+            return Response({'detail': 'Please select the Card Bank name.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(last_4_digits) != 4:
+            return Response({'detail': 'Card last 4 digits must be strictly 4 digits.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        staff_name = _resolve_session_staff_name(request)
+        with db_transaction.atomic():
+            customer = RegisteredCustomer.objects.create(
+                branch=branch_val,
+                full_name=full_name,
+                phone=phone_digits,
+                email=email,
+                address=address,
+                aadhaar_number=aadhaar_number,
+                aadhaar_document=aadhaar_doc,
+                pan_number=pan_number,
+                pan_document=pan_doc,
+                registered_by=staff_name,
+            )
+            RegisteredCustomerCard.objects.create(
+                customer=customer,
+                bank_name=bank_name,
+                card_network=card_network or 'RUPAY',
+                card_variant=card_variant,
+                last_4_digits=last_4_digits,
+                added_by=staff_name,
+            )
+
+        serializer = self.get_serializer(customer)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='add-card')
+    def add_card(self, request, pk=None):
+        """
+        Add another card to an existing registered customer.
+        Strictly rejects duplicate last 4 digits OR duplicate bank already registered for that customer.
+        """
+        customer = self.get_object()
+        bank_name = str(request.data.get('bank_name') or '').strip().upper()
+        card_network = str(request.data.get('card_network') or 'RUPAY').strip().upper()
+        card_variant = str(request.data.get('card_variant') or '').strip()
+        last_4_digits = ''.join(c for c in str(request.data.get('last_4_digits') or '') if c.isdigit())
+
+        if not bank_name:
+            return Response({'detail': 'Please select a Card Bank.'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(last_4_digits) != 4:
+            return Response({'detail': 'Card last 4 digits must be strictly 4 digits.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if customer.cards.filter(last_4_digits__iexact=last_4_digits).exists():
+            return Response({
+                'detail': f'Card ending in [{last_4_digits}] already exists for {customer.full_name}! Please enter a different card last 4 digits.',
+                'field': 'last_4_digits',
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        if customer.cards.filter(bank_name__iexact=bank_name).exists():
+            return Response({
+                'detail': f"Bank '{bank_name}' is already registered for {customer.full_name}! Please select a different bank.",
+                'field': 'bank_name',
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        RegisteredCustomerCard.objects.create(
+            customer=customer,
+            bank_name=bank_name,
+            card_network=card_network or 'RUPAY',
+            card_variant=card_variant,
+            last_4_digits=last_4_digits,
+            added_by=_resolve_session_staff_name(request),
+        )
+        customer.refresh_from_db()
+        return Response(self.get_serializer(customer).data, status=status.HTTP_201_CREATED)
+
 

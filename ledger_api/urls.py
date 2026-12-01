@@ -13,6 +13,7 @@ from .views import (
     WalletLedgerEntryViewSet,
     CustomerDebtChargeViewSet,
     CustomerDebtPaymentViewSet,
+    RegisteredCustomerViewSet,
     login_view,
     customer_lookup_view,
     admin_password_view,
@@ -36,6 +37,7 @@ router.register(r'card-to-card', CardToCardPaymentViewSet, basename='card-to-car
 router.register(r'wallet-ledger', WalletLedgerEntryViewSet, basename='wallet-ledger')
 router.register(r'debt-charges', CustomerDebtChargeViewSet, basename='debt-charge')
 router.register(r'debt-payments', CustomerDebtPaymentViewSet, basename='debt-payment')
+router.register(r'registrations', RegisteredCustomerViewSet, basename='registration')
 
 urlpatterns = [
     path('', include(router.urls)),

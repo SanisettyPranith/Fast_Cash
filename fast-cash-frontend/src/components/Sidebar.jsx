@@ -21,6 +21,7 @@ export default function Sidebar({
     { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
     { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
     { id: 'card-to-card', label: 'Card to Card Payment', icon: '🔄' },
+    { id: 'registration', label: 'Registration', icon: '🆔' },
     { id: 'attendance', label: 'Attendance', icon: '🗓️' },
     { id: 'expenses', label: 'Expenses', icon: '💸' },
     { id: 'debts', label: 'Debts', icon: '📒' },

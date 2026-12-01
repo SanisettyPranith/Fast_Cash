@@ -1010,6 +1010,72 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(sum2.data['customers'][0]['total_paid'], 5000.0)
         self.assertEqual(sum2.data['customers'][0]['pending_amount'], 2725.0)
 
+    def test_customer_registration_kyc_upload_and_duplicate_card_or_bank_rejection(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'gsandeep',
+        }
+        aadhaar = SimpleUploadedFile('aadhaar.png', b'fake-aadhaar-img', content_type='image/png')
+        pan = SimpleUploadedFile('pan.pdf', b'%PDF-1.4 fake-pan', content_type='application/pdf')
+
+        # 1. Register new customer with Aadhaar, PAN, and first card HDFC [4567]
+        reg_res = self.client.post('/api/registrations/', {
+            'branch': 'Vijayawada',
+            'full_name': 'Suresh Babu',
+            'phone': '9123456780',
+            'aadhaar_document': aadhaar,
+            'pan_document': pan,
+            'bank_name': 'HDFC',
+            'card_network': 'RUPAY',
+            'card_variant': 'Millennia',
+            'last_4_digits': '4567',
+        }, format='multipart', **staff_headers)
+        self.assertEqual(reg_res.status_code, status.HTTP_201_CREATED)
+        reg_id = reg_res.data['id']
+        self.assertEqual(len(reg_res.data['cards']), 1)
+        self.assertEqual(reg_res.data['cards'][0]['bank_name'], 'HDFC')
+        self.assertIsNotNone(reg_res.data['aadhaar_document_url'])
+        self.assertIsNotNone(reg_res.data['pan_document_url'])
+
+        # Lookup finds registered customer without inflating previous_bills_count
+        lk_res = self.client.get('/api/customer-lookup/?phone=9123456780', **staff_headers)
+        self.assertEqual(lk_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(lk_res.data['found'])
+        self.assertEqual(lk_res.data['customer_name'], 'Suresh Babu')
+        self.assertEqual(lk_res.data['previous_bills_count'], 0)
+
+        # 2. Duplicate last 4 digits [4567] rejected even with a different bank (SBI)
+        dup_last4 = self.client.post(f'/api/registrations/{reg_id}/add-card/', {
+            'bank_name': 'SBI',
+            'card_network': 'VISA',
+            'last_4_digits': '4567',
+        }, format='json', **staff_headers)
+        self.assertEqual(dup_last4.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('already exists', dup_last4.data['detail'])
+
+        # 3. Same bank (HDFC) rejected even with different last 4 digits [9988]
+        dup_bank = self.client.post(f'/api/registrations/{reg_id}/add-card/', {
+            'bank_name': 'HDFC',
+            'card_network': 'VISA',
+            'last_4_digits': '9988',
+        }, format='json', **staff_headers)
+        self.assertEqual(dup_bank.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('already registered', dup_bank.data['detail'])
+
+        # 4. Different bank (ICICI) + different last 4 [8899] succeeds cleanly
+        ok_card = self.client.post(f'/api/registrations/{reg_id}/add-card/', {
+            'bank_name': 'ICICI',
+            'card_network': 'VISA',
+            'card_variant': 'Coral',
+            'last_4_digits': '8899',
+        }, format='json', **staff_headers)
+        self.assertEqual(ok_card.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(ok_card.data['cards']), 2)
+
+
 
 
 

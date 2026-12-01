@@ -3175,6 +3175,71 @@ test('Auto-filled Card Last 4 Digits can be backspaced and changed to a second c
   getSpy.mockRestore();
 });
 
+test('Registration page renders KYC uploads, supports New Card Entry, and blocks duplicate last 4 digits or duplicate bank', () => {
+  const Sidebar = require('./components/Sidebar').default;
+  const RegistrationManager = require('./components/RegistrationManager').default;
+
+  // 1. Sidebar displays Registration for Staff
+  const { unmount } = render(
+    <Sidebar
+      role="staff"
+      user="G SANDEEP"
+      currentTab="registration"
+      setCurrentTab={jest.fn()}
+      currentSheet="Vijayawada"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+  expect(screen.getByText('Registration')).toBeInTheDocument();
+  unmount();
+
+  // 2. Render RegistrationManager with an existing registered customer having HDFC [4567]
+  render(
+    <RegistrationManager
+      initialRegistrations={[
+        {
+          id: 1,
+          branch: 'Vijayawada',
+          full_name: 'Suresh Babu',
+          phone: '9123456780',
+          aadhaar_document_url: '/media/kyc_documents/aadhaar/a.png',
+          pan_document_url: '/media/kyc_documents/pan/p.pdf',
+          registered_by: 'G SANDEEP',
+          cards: [
+            { id: 10, bank_name: 'HDFC', card_network: 'RUPAY', card_variant: 'Millennia', last_4_digits: '4567' },
+          ],
+        },
+      ]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="G SANDEEP"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Verify KYC file inputs and customer row are present
+  expect(screen.getByLabelText(/Aadhaar Card Photo \/ Document/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/PAN Card Photo \/ Document/i)).toBeInTheDocument();
+  expect(screen.getByText('Suresh Babu')).toBeInTheDocument();
+  expect(screen.getByText(/HDFC • RUPAY \[4567\]/i)).toBeInTheDocument();
+
+  // Click "+ New Card Entry" on existing customer row
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Card Entry/i }));
+
+  // Duplicate last 4 [4567] with SBI -> throws error
+  fireEvent.change(screen.getByLabelText(/New Card Bank/i), { target: { value: 'SBI' } });
+  fireEvent.change(screen.getByLabelText(/New Card Last 4 Digits/i), { target: { value: '4567' } });
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Card to Customer/i }));
+  expect(screen.getByRole('alert')).toHaveTextContent(/already exists/i);
+
+  // Duplicate bank (HDFC) with new last 4 [9988] -> throws error
+  fireEvent.change(screen.getByLabelText(/New Card Bank/i), { target: { value: 'HDFC' } });
+  fireEvent.change(screen.getByLabelText(/New Card Last 4 Digits/i), { target: { value: '9988' } });
+  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Card to Customer/i }));
+  expect(screen.getByRole('alert')).toHaveTextContent(/already registered/i);
+});
+
 
 
 

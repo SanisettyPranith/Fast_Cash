@@ -109,4 +109,9 @@ export const addDebtCharge = (data) => API.post('debts/add-charge/', data);
 export const deleteDebtCharge = (id) => API.delete(`debt-charges/${id}/`);
 export const deleteDebtPayment = (id) => API.delete(`debt-payments/${id}/`);
 
+export const getRegistrations = (params) => API.get('registrations/', { params });
+export const createRegistration = (formData) => API.post('registrations/', formData);
+export const addCustomerCard = (customerId, data) => API.post(`registrations/${customerId}/add-card/`, data);
+export const deleteRegistration = (id) => API.delete(`registrations/${id}/`);
+
 export default API;

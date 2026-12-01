@@ -12,6 +12,8 @@ from .models import (
     WalletLedgerEntry,
     CustomerDebtCharge,
     CustomerDebtPayment,
+    RegisteredCustomer,
+    RegisteredCustomerCard,
 )
 
 
@@ -265,5 +267,53 @@ class CustomerDebtPaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = CustomerDebtPayment
         fields = '__all__'
+
+
+class RegisteredCustomerCardSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RegisteredCustomerCard
+        fields = '__all__'
+
+    def validate_bank_name(self, value):
+        clean = str(value or '').strip().upper()
+        if not clean:
+            raise serializers.ValidationError("Bank name is required.")
+        return clean
+
+    def validate_last_4_digits(self, value):
+        digits = ''.join(c for c in str(value or '') if c.isdigit())
+        if len(digits) != 4:
+            raise serializers.ValidationError("Card last 4 digits must be strictly 4 digits.")
+        return digits
+
+
+class RegisteredCustomerSerializer(serializers.ModelSerializer):
+    cards = RegisteredCustomerCardSerializer(many=True, read_only=True)
+    aadhaar_document_url = serializers.SerializerMethodField()
+    pan_document_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RegisteredCustomer
+        fields = '__all__'
+
+    def _build_file_url(self, file_field):
+        if not file_field:
+            return None
+        url = file_field.url
+        request = self.context.get('request') if self.context else None
+        return request.build_absolute_uri(url) if request else url
+
+    def get_aadhaar_document_url(self, obj):
+        return self._build_file_url(obj.aadhaar_document)
+
+    def get_pan_document_url(self, obj):
+        return self._build_file_url(obj.pan_document)
+
+    def validate_phone(self, value):
+        digits = ''.join(c for c in str(value or '') if c.isdigit())
+        if len(digits) != 10:
+            raise serializers.ValidationError("Customer mobile number must be strictly 10 digits.")
+        return digits
+
 
 
