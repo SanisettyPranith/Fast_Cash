@@ -3148,7 +3148,10 @@ test('Auto-filled Card Last 4 Digits can be backspaced and changed to a second c
   fireEvent.change(phoneInput, { target: { value: '9346097378' } });
   await waitFor(() => expect(last4Input.value).toBe('4567'), { timeout: 1500 });
 
-  // Step 2: Backspace Card Last 4 to empty -> must stay empty even after 300ms lookup debounce
+  // Step 2: Backspace Card Last 4 digit by digit (456 -> 45 -> 4 -> '') -> must stay empty even after 300ms lookup debounce
+  fireEvent.change(last4Input, { target: { value: '456' } });
+  fireEvent.change(last4Input, { target: { value: '45' } });
+  fireEvent.change(last4Input, { target: { value: '4' } });
   fireEvent.change(last4Input, { target: { value: '' } });
   await new Promise((r) => setTimeout(r, 400));
   expect(last4Input.value).toBe('');
@@ -3158,6 +3161,11 @@ test('Auto-filled Card Last 4 Digits can be backspaced and changed to a second c
   await new Promise((r) => setTimeout(r, 400));
   expect(last4Input.value).toBe('9988');
   expect(screen.getByDisplayValue('Dummy')).toBeInTheDocument();
+
+  // Step 4: Clicking "+ New Card" clears 9988 cleanly and does not revert to 4567
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Card/i }));
+  await new Promise((r) => setTimeout(r, 400));
+  expect(last4Input.value).toBe('');
 
   getSpy.mockRestore();
 });

@@ -177,12 +177,14 @@ export default function TransactionsTable({
   };
 
   // Track whether phone or last4 were auto-filled by lookup (or manually edited) so backspacing never resurrects old values
+  const last4InputRef = useRef(null);
   const autoFilledRef = useRef({
     phone: false,
     last4: false,
     details: false,
     suppressPhoneAutoFill: false,
     suppressLast4AutoFill: false,
+    autoFilledPhoneKey: '',
   });
 
   // Handle phone input changes: strictly max 10 digits with auto-clear when backspacing
@@ -192,6 +194,9 @@ export default function TransactionsTable({
     autoFilledRef.current.phone = false; // User is manually typing/editing phone
     autoFilledRef.current.suppressPhoneAutoFill = true;
     autoFilledRef.current.suppressLast4AutoFill = false;
+    if (clean !== autoFilledRef.current.autoFilledPhoneKey) {
+      autoFilledRef.current.autoFilledPhoneKey = '';
+    }
 
     if (clean.length < 10) {
       setLookupFeedback(null);
@@ -235,6 +240,16 @@ export default function TransactionsTable({
     }
   };
 
+  const handleUseNewCardForCustomer = () => {
+    autoFilledRef.current.last4 = false;
+    autoFilledRef.current.suppressLast4AutoFill = true;
+    setLast4Digits('');
+    setCardVariant('');
+    if (last4InputRef.current) {
+      last4InputRef.current.focus();
+    }
+  };
+
   // Clear customer details manually
   const handleClearCustomer = () => {
     setCustomerPhone('');
@@ -251,6 +266,7 @@ export default function TransactionsTable({
       details: false,
       suppressPhoneAutoFill: false,
       suppressLast4AutoFill: false,
+      autoFilledPhoneKey: '',
     };
   };
 
@@ -272,6 +288,7 @@ export default function TransactionsTable({
       return;
     }
 
+    let isCancelled = false;
     const timer = setTimeout(async () => {
       try {
         const params = { branch: currentSheet };
@@ -279,6 +296,7 @@ export default function TransactionsTable({
         if (cleanLast4.length === 4) params.last_4 = cleanLast4;
 
         const res = await axios.get(`${API_BASE_URL}customer-lookup/`, { params });
+        if (isCancelled || !res.data) return;
         if (res.data) {
           if (res.data.found) {
             if (res.data.customer_name) {
@@ -298,10 +316,17 @@ export default function TransactionsTable({
                 setCardVariant(res.data.cc_variant);
               }
             }
-            // Auto-fill last 4 digits ONLY if empty, looking up by phone, and user has NOT manually cleared/edited last 4 digits
-            if (res.data.cc_last_4 && !cleanLast4 && cleanPhone.length >= 10 && !autoFilledRef.current.suppressLast4AutoFill) {
-              setLast4Digits(res.data.cc_last_4);
+            // Auto-fill last 4 digits at most ONCE per phone number, ONLY if empty and not suppressed by user edit
+            if (
+              res.data.cc_last_4 &&
+              !cleanLast4 &&
+              cleanPhone.length >= 10 &&
+              !autoFilledRef.current.suppressLast4AutoFill &&
+              autoFilledRef.current.autoFilledPhoneKey !== cleanPhone
+            ) {
+              autoFilledRef.current.autoFilledPhoneKey = cleanPhone;
               autoFilledRef.current.last4 = true;
+              setLast4Digits(res.data.cc_last_4);
             }
             // Auto-fill phone ONLY if empty, looking up by last 4 digits, and user has NOT manually cleared phone
             if (res.data.customer_phone && !cleanPhone && cleanLast4.length === 4 && !autoFilledRef.current.suppressPhoneAutoFill) {
@@ -323,11 +348,16 @@ export default function TransactionsTable({
           }
         }
       } catch (err) {
-        console.warn('Auto lookup in transaction error:', err);
+        if (!isCancelled) {
+          console.warn('Auto lookup in transaction error:', err);
+        }
       }
     }, 300);
 
-    return () => clearTimeout(timer);
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
   }, [customerPhone, last4Digits, currentSheet]);
 
   // Update selected staff default: always prioritize the active logged in user
@@ -502,6 +532,7 @@ export default function TransactionsTable({
       details: false,
       suppressPhoneAutoFill: false,
       suppressLast4AutoFill: false,
+      autoFilledPhoneKey: '',
     };
   };
 
@@ -1273,15 +1304,31 @@ export default function TransactionsTable({
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold uppercase text-indigo-950 mb-1 flex items-center justify-between">
-                        <span>Card Last 4 Digits *</span>
-                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
-                          ★ Mandatory
-                        </span>
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label htmlFor="swipeCardLast4Input" className="block text-xs font-bold uppercase text-indigo-950">
+                          Card Last 4 Digits *
+                        </label>
+                        <div className="flex items-center space-x-1.5">
+                          {last4Digits && (
+                            <button
+                              type="button"
+                              onClick={handleUseNewCardForCustomer}
+                              className="text-[10px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
+                              title="Clear last 4 digits to add another card for this customer"
+                            >
+                              + New Card
+                            </button>
+                          )}
+                          <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                            ★ Mandatory
+                          </span>
+                        </div>
+                      </div>
                       <input
+                        id="swipeCardLast4Input"
+                        ref={last4InputRef}
                         type="text"
-                        maxLength="4"
+                        maxLength={4}
                         value={last4Digits}
                         onChange={(e) => handleLast4Change(e.target.value)}
                         placeholder="e.g. 4567"

@@ -1221,12 +1221,14 @@ function AddBillingModal({
   ]);
 
   // Track whether phone or last4 were auto-filled by lookup (or manually edited) so backspacing never resurrects old values
+  const last4InputRef = useRef(null);
   const autoFilledRef = useRef({
     phone: false,
     last4: false,
     details: false,
     suppressPhoneAutoFill: false,
     suppressLast4AutoFill: false,
+    autoFilledPhoneKey: '',
   });
 
   // Handle phone changes: strictly digits only max 10 digits with auto-clear when backspacing
@@ -1236,6 +1238,9 @@ function AddBillingModal({
     autoFilledRef.current.phone = false; // User is manually editing phone
     autoFilledRef.current.suppressPhoneAutoFill = true;
     autoFilledRef.current.suppressLast4AutoFill = false;
+    if (clean !== autoFilledRef.current.autoFilledPhoneKey) {
+      autoFilledRef.current.autoFilledPhoneKey = '';
+    }
 
     if (clean.length < 10) {
       setPreviousBillsCount(null);
@@ -1281,6 +1286,17 @@ function AddBillingModal({
     }
   };
 
+  const handleUseNewCardForBilling = () => {
+    autoFilledRef.current.last4 = false;
+    autoFilledRef.current.suppressLast4AutoFill = true;
+    setLast4('');
+    setBank('');
+    setVariant('');
+    if (last4InputRef.current) {
+      last4InputRef.current.focus();
+    }
+  };
+
   // Clear all customer details manually
   const handleClearCustomer = () => {
     setPhone('');
@@ -1303,6 +1319,7 @@ function AddBillingModal({
       details: false,
       suppressPhoneAutoFill: false,
       suppressLast4AutoFill: false,
+      autoFilledPhoneKey: '',
     };
   };
 
@@ -1322,6 +1339,7 @@ function AddBillingModal({
       return;
     }
 
+    let isCancelled = false;
     const timer = setTimeout(async () => {
       setIsLookingUp(true);
       try {
@@ -1332,6 +1350,7 @@ function AddBillingModal({
             branch: activeBranch,
           },
         });
+        if (isCancelled || !res.data) return;
         if (res.data) {
           const billsCount = res.data.previous_bills_count ?? 0;
           const swipesCount = res.data.previous_swipes_count ?? 0;
@@ -1372,22 +1391,26 @@ function AddBillingModal({
           if (appReq?.remarks) {
             setRemarks((prev) => (prev === 'NOT ANSWER' ? appReq.remarks : prev));
           }
-          // Auto-fill last 4 digits ONLY if empty, looking up by phone, and user hasn't manually cleared/edited last4
+          // Auto-fill last 4 digits at most ONCE per phone number, ONLY if empty and not suppressed by user edit
           if (
             res.data.cc_last_4 &&
             !cleanLast4 &&
             res.data.cc_last_4.length === 4 &&
             cleanPhone.length >= 10 &&
-            !autoFilledRef.current.suppressLast4AutoFill
+            !autoFilledRef.current.suppressLast4AutoFill &&
+            autoFilledRef.current.autoFilledPhoneKey !== cleanPhone
           ) {
-            setLast4(res.data.cc_last_4);
+            autoFilledRef.current.autoFilledPhoneKey = cleanPhone;
             autoFilledRef.current.last4 = true;
+            setLast4(res.data.cc_last_4);
           } else if (
             appReq?.cc_last_4 &&
             !cleanLast4 &&
             appReq.cc_last_4.length === 4 &&
-            !autoFilledRef.current.suppressLast4AutoFill
+            !autoFilledRef.current.suppressLast4AutoFill &&
+            autoFilledRef.current.autoFilledPhoneKey !== cleanPhone
           ) {
+            autoFilledRef.current.autoFilledPhoneKey = cleanPhone;
             setLast4(appReq.cc_last_4);
           }
           // Auto-fill phone ONLY if empty, looking up by last 4 digits, and user hasn't manually cleared phone
@@ -1402,13 +1425,20 @@ function AddBillingModal({
           }
         }
       } catch (err) {
-        console.warn('Customer lookup error:', err);
+        if (!isCancelled) {
+          console.warn('Customer lookup error:', err);
+        }
       } finally {
-        setIsLookingUp(false);
+        if (!isCancelled) {
+          setIsLookingUp(false);
+        }
       }
     }, 300);
 
-    return () => clearTimeout(timer);
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
   }, [phone, last4, activeBranch]);
 
   const refreshApprovalStatus = React.useCallback(async () => {
@@ -1705,9 +1735,22 @@ function AddBillingModal({
                 <label className="block text-xs font-bold uppercase text-slate-700">
                   Card Last 4 Digits *
                 </label>
-                <span className="text-[10px] text-indigo-600 font-bold">Mandatory</span>
+                <div className="flex items-center space-x-1.5">
+                  {last4 && (
+                    <button
+                      type="button"
+                      onClick={handleUseNewCardForBilling}
+                      className="text-[10px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
+                      title="Clear last 4 digits to add another card for this customer"
+                    >
+                      + New Card
+                    </button>
+                  )}
+                  <span className="text-[10px] text-indigo-600 font-bold">Mandatory</span>
+                </div>
               </div>
               <input
+                ref={last4InputRef}
                 type="text"
                 maxLength={4}
                 value={last4}
