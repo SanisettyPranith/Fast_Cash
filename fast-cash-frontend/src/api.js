@@ -104,6 +104,7 @@ export const getCardToCardPayments = (params) => API.get('card-to-card/', { para
 export const createCardToCardPayment = (data) => API.post('card-to-card/', data);
 export const updateCardToCardPayment = (id, data) => API.patch(`card-to-card/${id}/`, data);
 export const deleteCardToCardPayment = (id) => API.delete(`card-to-card/${id}/`);
+export const addCardToCardPayout = (id, data) => API.post(`card-to-card/${id}/add-payout/`, data);
 
 export const getPendingDrafts = (params) => API.get('pending-drafts/', { params });
 export const autosavePendingDraft = (data) => API.post('pending-drafts/autosave/', data);

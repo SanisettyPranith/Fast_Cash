@@ -109,7 +109,7 @@ export function computeGatewayWalletProfits({
           const bkt = ensureBucket(gwName);
           const swAmt = Number(sw.amount || 0);
           let amt = 0;
-          if (swAmt > 0 && (sw.pg_charges !== undefined && sw.pg_charges !== null || sw.orig_rate !== undefined && sw.orig_rate !== null)) {
+          if (swAmt > 0 && ((sw.pg_charges !== undefined && sw.pg_charges !== null) || (sw.orig_rate !== undefined && sw.orig_rate !== null))) {
             const pgC = sw.pg_charges !== undefined && sw.pg_charges !== null
               ? Number(sw.pg_charges)
               : (swAmt * (Number(sw.orig_rate || 0) / 100));
@@ -135,6 +135,7 @@ export function computeGatewayWalletProfits({
     // 1. Aggregate wallet amounts & customer payout deductions from Card Swipe entries
     (transactions || []).forEach((tx) => {
       const swipeSplits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+      const pSplits = Array.isArray(tx.payout_splits) ? tx.payout_splits : [];
       if (swipeSplits.length > 0) {
         swipeSplits.forEach((sw) => {
           if (!sw || typeof sw !== 'object') return;
@@ -150,14 +151,37 @@ export function computeGatewayWalletProfits({
       } else if (matchesDateFilter(tx.date)) {
         const gwName = tx.payment_mode || tx.transaction_type || 'OTHER';
         const bkt = ensureBucket(gwName);
-        const amt = tx.wallet_settled ? Number(tx.settled_wallet_amount || 0) : Number(tx.profit_made || 0);
+        const amtF = Number(tx.amount || 0);
+        const rateF = Number(tx.rate || 0);
+        const origF = Number(tx.original_charges || 0);
+        const feeF = Number(tx.platform_charge || 0);
+        const srcF = Number(tx.source_id || 0);
+
+        let amt = 0;
+        if (tx.wallet_settled) {
+          amt = Number(tx.settled_wallet_amount || 0);
+        } else if (
+          amtF > 0 &&
+          (rateF > 0 || origF > 0 || srcF > 0) &&
+          pSplits.length === 0 &&
+          Number(tx.total_customer_paid || 0) === 0 &&
+          Number(tx.pending_customer_payout || 0) === 0
+        ) {
+          amt = Math.max(0, Number((amtF - amtF * (origF / 100) - feeF).toFixed(2)));
+          const legacyCust = srcF > 0 ? srcF : Math.max(0, Number((amtF - amtF * (rateF / 100)).toFixed(2)));
+          if (legacyCust > 0) {
+            bkt.paidOut += legacyCust;
+            bkt.totalBalance -= legacyCust;
+          }
+        } else {
+          amt = Number(tx.profit_made || 0);
+        }
         bkt.swipeBalance += amt;
         bkt.earnedBalance += amt;
         bkt.totalBalance += amt;
         bkt.txCount += 1;
       }
 
-      const pSplits = Array.isArray(tx.payout_splits) ? tx.payout_splits : [];
       pSplits.forEach((sp) => {
         if (!sp || typeof sp !== 'object') return;
         if (!matchesDateFilter(sp.date || tx.date)) return;
@@ -175,31 +199,41 @@ export function computeGatewayWalletProfits({
       if (!matchesDateFilter(c2c.date)) return;
       const gwName = c2c.gateway || 'OTHER';
       const bkt = ensureBucket(gwName);
-      if (c2c.wallet_settled !== false) {
-        const p = Number(c2c.principal_amount || 0);
-        let settled = Number(c2c.settled_wallet_amount || 0);
-        if (settled === 0 && p > 0) {
-          const ourR = Number(c2c.our_charge_rate || 0);
-          const fee = Number(c2c.platform_charge || 0);
-          settled = Math.max(0, p - p * (ourR / 100) - fee);
-        }
-        bkt.c2cBalance += settled;
-        bkt.earnedBalance += settled;
-        bkt.totalBalance += settled;
-        bkt.txCount += 1;
+      const p = Number(c2c.principal_amount || 0);
+      const ourR = Number(c2c.our_charge_rate || 0);
+      const fee = Number(c2c.platform_charge || 0);
+      const payAmt = Number(c2c.customer_payout_amount || 0);
+      const profitF = Number(c2c.profit_made || 0);
 
-        const payAmt = Number(c2c.customer_payout_amount || 0);
-        if (payAmt > 0) {
-          const payBkt = ensureBucket(c2c.payout_gateway || c2c.gateway || 'OTHER');
-          payBkt.paidOut += payAmt;
-          payBkt.totalBalance -= payAmt;
+      let settled = c2c.wallet_settled !== false ? Number(c2c.settled_wallet_amount || 0) : 0;
+      if (settled === 0 && p > 0) {
+        if (ourR > 0 || fee > 0) {
+          settled = Math.max(0, Number((p - p * (ourR / 100) - fee).toFixed(2)));
+        } else if (profitF > 0 && payAmt > 0) {
+          settled = Number((payAmt + profitF).toFixed(2));
+        } else {
+          settled = p;
         }
-      } else {
-        const amt = Number(c2c.profit_made || 0);
-        bkt.c2cBalance += amt;
-        bkt.earnedBalance += amt;
-        bkt.totalBalance += amt;
-        bkt.txCount += 1;
+      }
+      bkt.c2cBalance += settled;
+      bkt.earnedBalance += settled;
+      bkt.totalBalance += settled;
+      bkt.txCount += 1;
+
+      const c2cSplits = Array.isArray(c2c.payout_splits) ? c2c.payout_splits : [];
+      if (c2cSplits.length > 0) {
+        c2cSplits.forEach((sp) => {
+          if (!sp || typeof sp !== 'object') return;
+          const spAmt = Number(sp.amount || 0);
+          if (spAmt <= 0) return;
+          const payBkt = ensureBucket(sp.gateway || c2c.payout_gateway || c2c.gateway || 'OTHER');
+          payBkt.paidOut += spAmt;
+          payBkt.totalBalance -= spAmt;
+        });
+      } else if (Number(c2c.pending_customer_payout || 0) === 0 && Number(c2c.total_customer_paid || 0) === 0 && payAmt > 0) {
+        const payBkt = ensureBucket(c2c.payout_gateway || c2c.gateway || 'OTHER');
+        payBkt.paidOut += payAmt;
+        payBkt.totalBalance -= payAmt;
       }
     });
   }
@@ -246,8 +280,18 @@ export default function GatewayWalletProfitGrid({
           (Array.isArray(t.swipe_splits) ? t.swipe_splits.length : 0) +
           (Array.isArray(t.payout_splits) ? t.payout_splits.length : 0),
         0
+      ) +
+      (cardToCardPayments || []).reduce(
+        (acc, c) =>
+          acc +
+          Number(c.principal_amount || 0) +
+          Number(c.settled_wallet_amount || 0) +
+          Number(c.customer_payout_amount || 0) +
+          Number(c.total_customer_paid || 0) +
+          (Array.isArray(c.payout_splits) ? c.payout_splits.length : 0),
+        0
       ),
-    [transactions]
+    [transactions, cardToCardPayments]
   );
 
   useEffect(() => {

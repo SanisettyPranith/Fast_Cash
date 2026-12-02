@@ -12,6 +12,7 @@ from .models import (
     BranchOfficeConfig,
     AttendanceRecord,
     Expense,
+    CardToCardPayment,
 )
 
 class TransactionAPITests(TestCase):
@@ -1521,6 +1522,185 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         disc = self.client.post('/api/pending-drafts/discard/', {'draft_key': 'swipe_vja_lakshmi_1'}, format='json', **lakshmi_headers)
         self.assertEqual(disc.status_code, status.HTTP_200_OK)
         self.assertEqual(len(self.client.get('/api/pending-drafts/', **lakshmi_headers).data), 0)
+
+    def test_backfill_0023_applies_98k_minus_97k_for_existing_swipe_and_c2c_not_billing(self):
+        import importlib
+        from django.apps import apps
+
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 2.0}],
+        )
+        # 1. Existing un-settled Swipe: 1,00,000 @ our 2%, cust 3%
+        tx_old = Transaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 11, 29),
+            payment_mode='N1 PAY',
+            amount='100000.00',
+            rate='3.00',
+            original_charges='2.00',
+            platform_charge='0.00',
+            profit_made='1000.00',
+            wallet_settled=False,
+            payout_splits=[],
+        )
+        # 2. Existing pre-cutoff Swipe from 0020 (settled=98k, payout_splits=[])
+        tx_0020 = Transaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 12, 1),
+            payment_mode='N1 PAY',
+            amount='100000.00',
+            rate='3.00',
+            source_id='97000.00',
+            original_charges='2.00',
+            platform_charge='0.00',
+            profit_made='1000.00',
+            wallet_settled=True,
+            settled_wallet_amount='98000.00',
+            payout_splits=[],
+            total_customer_paid='0.00',
+            pending_customer_payout='97000.00',
+        )
+        # 3. Existing Card-to-Card: 1,00,000 @ our 2%, cust 3%, settled=0
+        c2c_old = CardToCardPayment.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 12, 1),
+            staff_name='Lakshmi',
+            customer_name='C2C Old',
+            customer_phone='9876543210',
+            gateway='N1 PAY',
+            principal_amount='100000.00',
+            customer_charge_rate='3.00',
+            customer_payout_amount='97000.00',
+            our_charge_rate='2.00',
+            platform_charge='0.00',
+            profit_made='1000.00',
+            settled_wallet_amount='0.00',
+        )
+        # 4. Existing Bill Payment (must NOT be touched by Swipe/C2C backfill)
+        bill_old = BillingTransaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 12, 1),
+            customer_name='Bill Cust',
+            total_bill_amount='50000.00',
+            bill_splits=[{'id': 1, 'gateway': 'N1 PAY', 'amount': 50000}],
+            swipe_splits=[{'id': 1, 'gateway': 'N1 PAY', 'amount': 50000, 'orig_rate': 2.0, 'pg_charges': 1000}],
+        )
+
+        mig23 = importlib.import_module('ledger_api.migrations.0023_backfill_existing_swipe_and_c2c_wallets')
+        mig23.backfill_existing_swipe_and_c2c_wallets(apps, None)
+
+        tx_old.refresh_from_db()
+        tx_0020.refresh_from_db()
+        c2c_old.refresh_from_db()
+        bill_old.refresh_from_db()
+
+        self.assertEqual(float(tx_old.settled_wallet_amount), 98000.0)
+        self.assertEqual(float(tx_old.total_customer_paid), 97000.0)
+        self.assertEqual(float(tx_old.pending_customer_payout), 0.0)
+        self.assertEqual(float(tx_0020.total_customer_paid), 97000.0)
+        self.assertEqual(float(tx_0020.pending_customer_payout), 0.0)
+        self.assertEqual(float(c2c_old.settled_wallet_amount), 98000.0)
+        self.assertEqual(float(c2c_old.total_customer_paid), 97000.0)
+        self.assertEqual(float(c2c_old.pending_customer_payout), 0.0)
+
+        w_swipe = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **self.admin_headers)
+        n1_swipe = next(w for w in w_swipe.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_swipe['earned_balance'], 294000.0)
+        self.assertEqual(n1_swipe['paid_out'], 291000.0)
+        self.assertEqual(n1_swipe['total_balance'], 3000.0)
+
+        w_bill = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **self.admin_headers)
+        n1_bill = next(w for w in w_bill.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_bill['total_balance'], -1000.0)
+
+    def test_two_step_swipe_and_c2c_save_before_customer_charges_98k_then_97k_payout(self):
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 2.0}],
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'manohar',
+        }
+
+        # 1. Swipe Step 1 Save (before customer charges % entered) -> +98,000 in N1 PAY wallet
+        s1 = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Manohar',
+            'customer_name': 'Ravi',
+            'amount': '100000.00',
+            'rate': '0.00',
+            'payment_mode': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'wallet_settled': True,
+            'payout_splits': [],
+        }, format='json', **staff_headers)
+        self.assertEqual(s1.status_code, status.HTTP_201_CREATED)
+        tx_id = s1.data['id']
+        self.assertEqual(float(s1.data['settled_wallet_amount']), 98000.0)
+
+        w1 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **staff_headers)
+        n1_1 = next(w for w in w1.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_1['total_balance'], 98000.0)
+
+        # 2. Swipe Step 2 Payout (Customer Charges 3% -> 97,000) -> 98k - 97k = 1,000 remaining
+        s2 = self.client.patch(f'/api/transactions/{tx_id}/', {
+            'rate': '3.00',
+            'source_id': '97000.00',
+            'payout_splits': [{'gateway': 'N1 PAY', 'payment_method': 'IMPS', 'amount': 97000}],
+        }, format='json', **staff_headers)
+        self.assertEqual(s2.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(s2.data['settled_wallet_amount']), 98000.0)
+        self.assertEqual(float(s2.data['pending_customer_payout']), 0.0)
+
+        w2 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **staff_headers)
+        n1_2 = next(w for w in w2.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_2['total_balance'], 1000.0)
+
+        # 3. C2C Step 1 Save (1L through N1 PAY @ 2%, payout_splits=[]) -> +98,000 added (1,000 + 98,000 = 99,000)
+        c1 = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'staff_name': 'Manohar',
+            'customer_name': 'Kiran',
+            'customer_phone': '9876543210',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '1111',
+            'gateway': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'principal_amount': '100000.00',
+            'customer_charge_rate': '0.00',
+            'payout_splits': [],
+        }, format='json', **staff_headers)
+        self.assertEqual(c1.status_code, status.HTTP_201_CREATED)
+        c2c_id = c1.data['id']
+        self.assertEqual(float(c1.data['settled_wallet_amount']), 98000.0)
+
+        w3 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **staff_headers)
+        n1_3 = next(w for w in w3.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_3['total_balance'], 99000.0)
+
+        # 4. C2C Step 2 Payout (Customer Charges 3% -> 97,000) -> 99,000 - 97,000 = 2,000 remaining
+        c2 = self.client.patch(f'/api/card-to-card/{c2c_id}/', {
+            'customer_charge_rate': '3.00',
+            'customer_payout_amount': '97000.00',
+            'target_card_bank': 'ICICI',
+            'target_card_last4': '2222',
+            'payout_gateway': 'N1 PAY',
+            'payout_splits': [{'gateway': 'N1 PAY', 'payment_method': 'IMPS', 'amount': 97000}],
+        }, format='json', **staff_headers)
+        self.assertEqual(c2.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(c2.data['settled_wallet_amount']), 98000.0)
+        self.assertEqual(float(c2.data['total_customer_paid']), 97000.0)
+
+        w4 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **staff_headers)
+        n1_4 = next(w for w in w4.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_4['total_balance'], 2000.0)
 
 
 

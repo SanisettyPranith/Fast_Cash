@@ -283,6 +283,9 @@ class CardToCardPayment(models.Model):
 
     payment_method = models.CharField(max_length=100, blank=True, default='IMPS')
     payout_gateway = models.CharField(max_length=100, blank=True, default='')
+    payout_splits = models.JSONField(default=list, blank=True)
+    total_customer_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     wallet_settled = models.BooleanField(default=True)
     settled_wallet_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     remarks = models.CharField(max_length=255, blank=True, default='')

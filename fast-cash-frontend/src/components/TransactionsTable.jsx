@@ -996,7 +996,7 @@ export default function TransactionsTable({
 
   const refreshLiveWalletsAfterCredit = async (gwUpper, creditedDelta) => {
     try {
-      const wRes = await getGatewayWallets({ branch: currentSheet });
+      const wRes = await getGatewayWallets({ branch: currentSheet, wallet_scope: 'SWIPE' });
       if (wRes?.data && Array.isArray(wRes.data.wallets)) {
         setWalletBalances(
           wRes.data.wallets.map((w) => ({
@@ -1055,22 +1055,23 @@ export default function TransactionsTable({
       alert('Please enter Principal Amount (₹) greater than 0.');
       return;
     }
-    if (String(customerChargesRate ?? '').trim() === '') {
-      alert('Please enter Customer Charges (%) to calculate Customer Amount.');
-      return;
-    }
 
     setSavingSwipeStep(true);
     try {
       const { payload } = buildBaseTransactionPayload();
+      if (String(customerChargesRate ?? '').trim() === '') {
+        payload.rate = 0;
+        payload.source_id = '';
+      }
       payload.payout_splits = [];
       payload.swipe_splits = [];
       const res = await axios.post(`${API_BASE_URL}transactions/`, payload);
       const createdTx = res?.data || {};
       const gwUpper = String(paymentMode || 'BANKPAY').trim().toUpperCase();
       const ourRateNum = parseFloat(originalChargesRate) || 0;
+      const feeNum = parseFloat(deductedCharge) || 0;
       const fallbackCredited = Number(
-        Math.max(0, (parseFloat(principalAmount) || 0) * (1 - ourRateNum / 100)).toFixed(2)
+        Math.max(0, (parseFloat(principalAmount) || 0) * (1 - ourRateNum / 100) - feeNum).toFixed(2)
       );
       const creditedAmt =
         createdTx.settled_wallet_amount !== undefined
@@ -1113,10 +1114,6 @@ export default function TransactionsTable({
       alert('Please enter Total Principal Amount (₹) greater than 0.');
       return;
     }
-    if (String(customerChargesRate ?? '').trim() === '') {
-      alert('Please enter Customer Charges (%) to calculate Customer Amount.');
-      return;
-    }
     const partAmt = parseFloat(swipeDraftAmount);
     if (!(partAmt > 0)) {
       alert('Please enter a Swipe Part Amount (₹) greater than 0.');
@@ -1154,6 +1151,10 @@ export default function TransactionsTable({
         savedTx = res?.data || {};
       } else {
         const { payload } = buildBaseTransactionPayload();
+        if (String(customerChargesRate ?? '').trim() === '') {
+          payload.rate = 0;
+          payload.source_id = '';
+        }
         payload.swipe_splits = nextSplits;
         payload.payout_splits = [];
         const res = await axios.post(`${API_BASE_URL}transactions/`, payload);
@@ -1254,11 +1255,17 @@ export default function TransactionsTable({
         payload.payout_splits = finalPayoutSplits;
         await axios.patch(`${API_BASE_URL}transactions/${editingTx.id}/`, payload);
       } else if (savedSwipeTxId && typeof savedSwipeTxId === 'number') {
-        await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, {
+        const step2Patch = {
+          rate: payload.rate,
+          source_id: payload.source_id,
           payout_dest: derivedPayoutDest || '',
           payout_splits: finalPayoutSplits,
           is_verified: Boolean(isVerified),
-        });
+        };
+        if (isAdmin) {
+          step2Patch.profit_made = payload.profit_made;
+        }
+        await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, step2Patch);
       } else if (!savedSwipeTxId) {
         if (swipeMode === 'partial') {
           let finalSwipeSplits = [...swipeSplits];
@@ -2149,9 +2156,8 @@ export default function TransactionsTable({
                     value={customerChargesRate}
                     onChange={(e) => setCustomerChargesRate(e.target.value)}
                     onWheel={(e) => e.currentTarget.blur()}
-                    disabled={Boolean(savedSwipeTxId)}
                     placeholder="e.g. 1.50"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-600 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     required
                   />
                 </div>

@@ -3,6 +3,8 @@ import {
   createCardToCardPayment,
   updateCardToCardPayment,
   deleteCardToCardPayment,
+  addCardToCardPayout,
+  getGatewayWallets,
   autosavePendingDraft,
   discardPendingDraft,
   saveLocalPendingDraft,
@@ -81,6 +83,24 @@ export default function CardToCardPayment({
   const [isVerified, setIsVerified] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Two-step wallet settlement + split payout state (same workflow as Credit Swipe)
+  const [savedC2CSwipeId, setSavedC2CSwipeId] = useState(null);
+  const [savingSwipeStep, setSavingSwipeStep] = useState(false);
+  const [walletCreditSummary, setWalletCreditSummary] = useState(null);
+  const [payoutMode, setPayoutMode] = useState('full');
+  const [payoutSplits, setPayoutSplits] = useState([]);
+  const [splitDraftGateway, setSplitDraftGateway] = useState('N1 PAY');
+  const [splitDraftMethod, setSplitDraftMethod] = useState('IMPS');
+  const [splitDraftAmount, setSplitDraftAmount] = useState('');
+
+  // Pending Target Payout Modal State
+  const [pendingModalRec, setPendingModalRec] = useState(null);
+  const [pendingPayGateway, setPendingPayGateway] = useState('N1 PAY');
+  const [pendingPayMethod, setPendingPayMethod] = useState('IMPS');
+  const [pendingPayAmount, setPendingPayAmount] = useState('');
+  const [pendingPaySaving, setPendingPaySaving] = useState(false);
+  const [pendingPayError, setPendingPayError] = useState('');
+
   const walletGatewayOptions = useMemo(() => {
     const names = new Set(['BANKPAY', 'N1 PAY', 'DIGISEVA', 'FINKEDA', 'PAYBIJILI 9']);
     (gatewayOptions || []).forEach((g) => {
@@ -156,8 +176,87 @@ export default function CardToCardPayment({
     return (p * ((custR - ourR) / 100) - fee).toFixed(2);
   }, [principalAmount, customerChargeRate, ourChargeRate, selectedGatewayObj, paymentMethod]);
 
+  const totalDraftSplitsPaid = useMemo(
+    () => payoutSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0),
+    [payoutSplits]
+  );
+
+  const pendingAfterDraftSplits = useMemo(() => {
+    const target = Number(computedPayout || 0);
+    return Math.max(0, Number((target - totalDraftSplitsPaid).toFixed(2)));
+  }, [computedPayout, totalDraftSplitsPaid]);
+
+  const handleAddSplitDraft = () => {
+    const amt = Number(splitDraftAmount || 0);
+    if (amt <= 0) {
+      alert('Please enter the amount sent from this website.');
+      return;
+    }
+    const gw = String(splitDraftGateway || gateway || 'N1 PAY').trim().toUpperCase();
+    const pm = String(splitDraftMethod || paymentMethod || 'IMPS').trim().toUpperCase();
+    setPayoutSplits((prev) => [
+      ...prev,
+      { gateway: gw, payment_method: pm, amount: Number(amt.toFixed(2)), date: todayStr },
+    ]);
+    const nextRem = Math.max(0, Number(((Number(computedPayout || 0)) - (totalDraftSplitsPaid + amt)).toFixed(2)));
+    setSplitDraftAmount(nextRem > 0 ? String(nextRem) : '');
+  };
+
+  const handleRemoveSplitDraft = (idx) => {
+    setPayoutSplits((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const refreshLiveWalletsAfterCredit = async (gwUpper, creditedDelta) => {
+    try {
+      const wRes = await getGatewayWallets({ branch: activeBranch, wallet_scope: 'SWIPE' });
+      if (wRes?.data && Array.isArray(wRes.data.wallets)) {
+        setWalletBalances(
+          wRes.data.wallets.map((w) => ({
+            gateway: w.gateway,
+            walletTitle: w.wallet_title || `${w.gateway} Wallet`,
+            addedBalance: Number(w.added_balance || 0),
+            swipeBalance: Number(w.swipe_balance || 0),
+            c2cBalance: Number(w.c2c_balance || 0),
+            earnedBalance: Number(w.earned_balance || 0),
+            paidOut: Number(w.paid_out || 0),
+            totalBalance: Number(w.total_balance || 0),
+            txCount: Number(w.tx_count || 0),
+          }))
+        );
+        return;
+      }
+    } catch {
+      // fallback optimistic update when offline/unit test mocks omit wallets
+    }
+    setWalletBalances((prev) => {
+      const compactGw = gwUpper.replace(/[^A-Z0-9]/g, '');
+      const exists = (prev || []).some(
+        (w) => String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
+      );
+      if (exists) {
+        return prev.map((w) =>
+          String(w.gateway || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === compactGw
+            ? { ...w, totalBalance: Number((Number(w.totalBalance || 0) + creditedDelta).toFixed(2)) }
+            : w
+        );
+      }
+      return [
+        ...(prev || []),
+        { gateway: gwUpper, walletTitle: `${gwUpper} Wallet`, totalBalance: creditedDelta },
+      ];
+    });
+  };
+
   const resetForm = () => {
     setEditingRecord(null);
+    setSavedC2CSwipeId(null);
+    setSavingSwipeStep(false);
+    setWalletCreditSummary(null);
+    setPayoutMode('full');
+    setPayoutSplits([]);
+    setSplitDraftGateway(gatewayOptions[0] || 'N1 PAY');
+    setSplitDraftMethod('IMPS');
+    setSplitDraftAmount('');
     setEntryDate(todayStr);
     setStaffName((currentUser || '').trim() || staffOptions[0] || '');
     setCustomerPhone('');
@@ -199,6 +298,7 @@ export default function CardToCardPayment({
   };
 
   const openEditModal = (rec) => {
+    resetForm();
     setEditingRecord(rec);
     setActiveDraftKey('');
     setEntryDate(String(rec.date || todayStr).slice(0, 10));
@@ -220,6 +320,15 @@ export default function CardToCardPayment({
     setPaymentMethod(rec.payment_method || 'IMPS');
     setRemarks(rec.remarks || '');
     setIsVerified(rec.is_verified !== false);
+    const existingPayouts = Array.isArray(rec.payout_splits) ? rec.payout_splits : [];
+    const hasPending = Number(rec.pending_customer_payout || 0) > 0.01;
+    if (existingPayouts.length > 1 || hasPending) {
+      setPayoutMode('partial');
+      setPayoutSplits(existingPayouts);
+    } else {
+      setPayoutMode('full');
+      setPayoutSplits([]);
+    }
     setShowModal(true);
   };
 
@@ -358,6 +467,124 @@ export default function CardToCardPayment({
     }
   };
 
+  // Step 1 One-Time Save: Saves Source Card Swipe & credits Net Settled amount to Gateway Wallet ONCE
+  const handleSaveSwipeToWallet = async () => {
+    if (savedC2CSwipeId || savingSwipeStep) return;
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    if (phoneDigits.length !== 10) {
+      alert('Customer Mobile Number must be strictly 10 digits.');
+      return;
+    }
+    if (!customerName || !customerName.trim()) {
+      alert('Please enter Customer Full Name.');
+      return;
+    }
+    if (!sourceCardLast4 || sourceCardLast4.length !== 4) {
+      alert('Source Card Last 4 digits must be strictly 4 digits.');
+      return;
+    }
+    if (!gateway || !gateway.trim()) {
+      alert('Please select a Gateway / Website.');
+      return;
+    }
+    if (!(parseFloat(principalAmount) > 0)) {
+      alert('Please enter Principal Amount (₹) greater than 0.');
+      return;
+    }
+
+    setSavingSwipeStep(true);
+    try {
+      const gwUpper = String(gateway || 'N1 PAY').trim().toUpperCase();
+      const hasCustRate = String(customerChargeRate ?? '').trim() !== '';
+      const payload = {
+        branch: activeBranch,
+        date: todayStr,
+        staff_name: staffName,
+        customer_name: customerName.trim(),
+        customer_phone: phoneDigits,
+        source_card_bank: sourceCardBank.trim(),
+        source_card_network: sourceCardNetwork,
+        source_card_last4: sourceCardLast4,
+        gateway: gwUpper,
+        sub_gateway: subGateway,
+        payout_gateway: gwUpper,
+        target_card_bank: targetCardBank.trim(),
+        target_card_network: targetCardNetwork,
+        target_card_last4: targetCardLast4,
+        principal_amount: parseFloat(principalAmount) || 0,
+        customer_charge_rate: hasCustRate ? parseFloat(customerChargeRate) || 0 : 0,
+        customer_payout_amount: hasCustRate ? parseFloat(computedPayout) || 0 : 0,
+        payment_method: paymentMethod,
+        payout_splits: [],
+        remarks: remarks.trim(),
+        is_verified: Boolean(isVerified),
+      };
+      if (isAdmin) {
+        payload.our_charge_rate = parseFloat(ourChargeRate) || 0;
+        payload.profit_made = hasCustRate ? parseFloat(computedProfit) || 0 : 0;
+      }
+
+      const res = await createCardToCardPayment(payload);
+      const created = res?.data || {};
+      const ourRateNum = parseFloat(ourChargeRate) || 0;
+      const fallbackCredited = Number(
+        Math.max(0, (parseFloat(principalAmount) || 0) * (1 - ourRateNum / 100)).toFixed(2)
+      );
+      const creditedAmt =
+        created.settled_wallet_amount !== undefined
+          ? Number(created.settled_wallet_amount)
+          : fallbackCredited;
+
+      setSavedC2CSwipeId(created.id || `saved-${Date.now()}`);
+      setWalletCreditSummary({ gateway: gwUpper, amount: creditedAmt });
+      setPayoutGateway(gwUpper);
+      setSplitDraftGateway(gwUpper);
+
+      await refreshLiveWalletsAfterCredit(gwUpper, creditedAmt);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      alert(err.response?.data?.detail || err.message || 'Failed to save swipe to wallet.');
+    } finally {
+      setSavingSwipeStep(false);
+    }
+  };
+
+  const openPendingPayModal = (rec) => {
+    const rem = Number(rec.pending_customer_payout || 0);
+    const defaultGw = String(rec.payout_gateway || rec.gateway || 'N1 PAY').trim().toUpperCase();
+    setPendingModalRec(rec);
+    setPendingPayGateway(defaultGw);
+    setPendingPayMethod(rec.payment_method || 'IMPS');
+    setPendingPayAmount(rem > 0 ? rem.toFixed(2) : '');
+    setPendingPayError('');
+  };
+
+  const handleSavePendingPayout = async (e) => {
+    e.preventDefault();
+    if (!pendingModalRec) return;
+    const amt = Number(pendingPayAmount || 0);
+    if (amt <= 0) {
+      setPendingPayError('Please enter an amount greater than ₹0.');
+      return;
+    }
+    setPendingPaySaving(true);
+    setPendingPayError('');
+    try {
+      await addCardToCardPayout(pendingModalRec.id, {
+        gateway: pendingPayGateway,
+        payment_method: pendingPayMethod,
+        amount: amt,
+        date: todayStr,
+      });
+      setPendingModalRec(null);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      setPendingPayError(err?.response?.data?.detail || 'Failed to save pending payout.');
+    } finally {
+      setPendingPaySaving(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
@@ -374,9 +601,35 @@ export default function CardToCardPayment({
       return;
     }
 
+    const effectivePayoutGw = String(payoutGateway || gateway || '').trim().toUpperCase();
+    const custAmtNum = parseFloat(computedPayout) || 0;
+    let finalPayoutSplits = [];
+    if (payoutMode === 'full') {
+      if (custAmtNum > 0) {
+        finalPayoutSplits = [
+          {
+            gateway: effectivePayoutGw || 'OTHER',
+            payment_method: String(paymentMethod || 'IMPS').trim().toUpperCase(),
+            amount: Number(custAmtNum.toFixed(2)),
+            date: todayStr,
+          },
+        ];
+      }
+    } else {
+      finalPayoutSplits = [...payoutSplits];
+      const draftAmt = Number(splitDraftAmount || 0);
+      if (draftAmt > 0 && finalPayoutSplits.length === 0) {
+        finalPayoutSplits.push({
+          gateway: String(splitDraftGateway || gateway || 'N1 PAY').trim().toUpperCase(),
+          payment_method: String(splitDraftMethod || paymentMethod || 'IMPS').trim().toUpperCase(),
+          amount: Number(draftAmt.toFixed(2)),
+          date: todayStr,
+        });
+      }
+    }
+
     setSaving(true);
     try {
-      const effectivePayoutGw = String(payoutGateway || gateway || '').trim().toUpperCase();
       const payload = {
         branch: activeBranch,
         date: editingRecord ? (isAdmin ? entryDate : editingRecord.date || todayStr) : todayStr,
@@ -388,14 +641,15 @@ export default function CardToCardPayment({
         source_card_last4: sourceCardLast4,
         gateway,
         sub_gateway: subGateway,
-        payout_gateway: effectivePayoutGw,
+        payout_gateway: finalPayoutSplits[0]?.gateway || effectivePayoutGw,
         target_card_bank: targetCardBank.trim(),
         target_card_network: targetCardNetwork,
         target_card_last4: targetCardLast4,
         principal_amount: parseFloat(principalAmount) || 0,
         customer_charge_rate: parseFloat(customerChargeRate) || 0,
-        customer_payout_amount: parseFloat(computedPayout) || 0,
+        customer_payout_amount: custAmtNum,
         payment_method: paymentMethod,
+        payout_splits: finalPayoutSplits,
         remarks: remarks.trim(),
         is_verified: Boolean(isVerified),
       };
@@ -405,6 +659,27 @@ export default function CardToCardPayment({
       }
       if (editingRecord && editingRecord.id) {
         await updateCardToCardPayment(editingRecord.id, payload);
+      } else if (savedC2CSwipeId && typeof savedC2CSwipeId === 'number') {
+        const step2Patch = {
+          customer_charge_rate: payload.customer_charge_rate,
+          customer_payout_amount: payload.customer_payout_amount,
+          payout_gateway: payload.payout_gateway,
+          target_card_bank: payload.target_card_bank,
+          target_card_network: payload.target_card_network,
+          target_card_last4: payload.target_card_last4,
+          payment_method: payload.payment_method,
+          payout_splits: finalPayoutSplits,
+          remarks: payload.remarks,
+          is_verified: payload.is_verified,
+        };
+        if (isAdmin) {
+          step2Patch.profit_made = payload.profit_made;
+        }
+        await updateCardToCardPayment(savedC2CSwipeId, step2Patch);
+        if (activeDraftKey) {
+          await clearDraftByKey(activeDraftKey);
+          setActiveDraftKey('');
+        }
       } else {
         await createCardToCardPayment(payload);
         if (activeDraftKey) {
@@ -633,7 +908,12 @@ export default function CardToCardPayment({
                   <td className="p-3 text-right font-bold">{formatINR(rec.principal_amount)}</td>
                   <td className="p-3 text-right">{Number(rec.customer_charge_rate || 0).toFixed(2)}%</td>
                   <td className="p-3 text-right font-extrabold text-blue-700">
-                    {formatINR(rec.customer_payout_amount)}
+                    <div>{formatINR(rec.customer_payout_amount)}</div>
+                    {Number(rec.pending_customer_payout || 0) > 0.01 && (
+                      <div className="text-[10px] font-bold text-amber-700">
+                        Pending: {formatINR(rec.pending_customer_payout)}
+                      </div>
+                    )}
                   </td>
                   {isAdmin && (
                     <td className="p-3 text-right text-slate-600">
@@ -646,6 +926,16 @@ export default function CardToCardPayment({
                     </td>
                   )}
                   <td className="p-3 text-center whitespace-nowrap space-x-1">
+                    {Number(rec.pending_customer_payout || 0) > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() => openPendingPayModal(rec)}
+                        className="text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 px-2 py-1 rounded text-xs font-bold cursor-pointer"
+                        title="Pay pending balance to Target Card"
+                      >
+                        💸 Pay Pending
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditModal(rec)}
@@ -790,9 +1080,11 @@ export default function CardToCardPayment({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <select
+                      aria-label="C2C Gateway"
                       value={gateway}
                       onChange={(e) => setGateway(e.target.value)}
-                      className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold"
+                      disabled={Boolean(savedC2CSwipeId)}
+                      className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold disabled:bg-slate-100"
                     >
                       {gatewayOptions.map((g) => (
                         <option key={g} value={g}>{g}</option>
@@ -800,9 +1092,11 @@ export default function CardToCardPayment({
                     </select>
                     {subGatewayOptions.length > 0 ? (
                       <select
+                        aria-label="C2C Sub-Gateway"
                         value={subGateway}
                         onChange={(e) => setSubGateway(e.target.value)}
-                        className="px-3 py-2 bg-white border border-indigo-300 rounded-lg text-xs font-bold text-indigo-900"
+                        disabled={Boolean(savedC2CSwipeId)}
+                        className="px-3 py-2 bg-white border border-indigo-300 rounded-lg text-xs font-bold text-indigo-900 disabled:bg-slate-100"
                       >
                         {subGatewayOptions.map((s) => (
                           <option key={s.name} value={s.name}>{s.name}</option>
@@ -813,11 +1107,56 @@ export default function CardToCardPayment({
                         type="text"
                         value={subGateway}
                         onChange={(e) => setSubGateway(e.target.value)}
+                        disabled={Boolean(savedC2CSwipeId)}
                         placeholder="Sub-Gateway (optional)"
-                        className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
+                        className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs disabled:bg-slate-100"
                       />
                     )}
                   </div>
+                </div>
+
+                {/* Principal Amount + Step 1 Save Swipe to Wallet */}
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Principal Amount (₹) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={principalAmount}
+                    onChange={(e) => setPrincipalAmount(e.target.value)}
+                    disabled={Boolean(savedC2CSwipeId)}
+                    placeholder="e.g. 50000"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold disabled:bg-slate-100"
+                    required
+                  />
+                </div>
+
+                <div className="flex flex-col justify-end">
+                  {!editingRecord && (
+                    <div className="bg-emerald-50/80 border border-emerald-300 rounded-xl p-2.5 space-y-1.5">
+                      <p className="text-[11px] font-semibold text-emerald-950">
+                        {walletCreditSummary
+                          ? `✓ Credited ₹${Number(walletCreditSummary.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })} to ${walletCreditSummary.gateway} Wallet.`
+                          : `Adds Principal minus ${gateway || 'Website'} charges to ${gateway || 'Website'} Wallet first.`}
+                      </p>
+                      <button
+                        type="button"
+                        data-testid="c2c-save-swipe-btn"
+                        onClick={handleSaveSwipeToWallet}
+                        disabled={Boolean(savedC2CSwipeId) || savingSwipeStep}
+                        className={`w-full px-3 py-2 rounded-lg text-xs font-extrabold shadow-xs transition ${
+                          savedC2CSwipeId
+                            ? 'bg-emerald-700 text-white opacity-75 cursor-not-allowed'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                        }`}
+                      >
+                        {savingSwipeStep
+                          ? 'Saving to Wallet...'
+                          : savedC2CSwipeId
+                            ? `✓ Saved (${walletCreditSummary ? `₹${Number(walletCreditSummary.amount).toLocaleString('en-IN')}` : 'Credited'})`
+                            : `💾 Save Swipe to ${gateway || 'Website'} Wallet`}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Target Card (Bill Paid To) */}
@@ -856,20 +1195,6 @@ export default function CardToCardPayment({
                   </div>
                 </div>
 
-                {/* Amounts */}
-                <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Principal Amount (₹) *</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={principalAmount}
-                    onChange={(e) => setPrincipalAmount(e.target.value)}
-                    placeholder="e.g. 50000"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold"
-                    required
-                  />
-                </div>
-
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Customer Charges (%) *</label>
                   <input
@@ -896,23 +1221,143 @@ export default function CardToCardPayment({
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
-                    Pay Target Card From Website Wallet
-                  </label>
-                  <select
-                    aria-label="Pay Target Card From Wallet"
-                    value={payoutGateway || gateway}
-                    onChange={(e) => setPayoutGateway(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white"
-                  >
-                    {walletGatewayOptions.map((gw) => (
-                      <option key={gw} value={gw}>{formatWalletLabel(gw)}</option>
-                    ))}
-                  </select>
+                {/* Step 2: Payout Wallet Section (Full or Split/Pending) */}
+                <div className="md:col-span-2 bg-indigo-50/60 border-2 border-indigo-200 rounded-xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-black uppercase text-indigo-950 block">
+                        💸 Step 2: Pay Target Card From Website Wallet
+                      </span>
+                      <span className="text-[11px] text-slate-600">
+                        Deducts the customer payout from the selected Website Wallet (remaining balance stays in wallet).
+                      </span>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-indigo-300 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPayoutMode('full')}
+                        className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                          payoutMode === 'full' ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        ✅ Pay Full Now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayoutMode('partial');
+                          if (!splitDraftGateway) setSplitDraftGateway(gateway || 'N1 PAY');
+                        }}
+                        className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                          payoutMode === 'partial' ? 'bg-amber-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        ⏳ Pay in Parts / Pending
+                      </button>
+                    </div>
+                  </div>
+
+                  {payoutMode === 'full' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                          Pay Target Card From Website Wallet
+                        </label>
+                        <select
+                          aria-label="Pay Target Card From Wallet"
+                          value={payoutGateway || gateway}
+                          onChange={(e) => setPayoutGateway(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white"
+                        >
+                          {walletGatewayOptions.map((gw) => (
+                            <option key={gw} value={gw}>{formatWalletLabel(gw)}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Payment Method</label>
+                        <select
+                          value={paymentMethod}
+                          onChange={(e) => setPaymentMethod(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white"
+                        >
+                          <option value="IMPS">IMPS</option>
+                          <option value="NEFT">NEFT</option>
+                          <option value="RTGS">RTGS</option>
+                          <option value="UPI">UPI</option>
+                        </select>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 bg-white p-3 rounded-xl border border-amber-200">
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="bg-blue-50 border border-blue-200 rounded-lg p-1.5">
+                          <div className="text-[10px] font-bold uppercase text-blue-700">Customer Amount</div>
+                          <div className="text-xs font-black text-blue-900">{formatINR(computedPayout || 0)}</div>
+                        </div>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-1.5">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Paid So Far</div>
+                          <div className="text-xs font-black text-emerald-800">{formatINR(totalDraftSplitsPaid)}</div>
+                        </div>
+                        <div className="bg-amber-50 border border-amber-200 rounded-lg p-1.5">
+                          <div className="text-[10px] font-bold uppercase text-amber-800">Pending</div>
+                          <div className="text-xs font-black text-amber-900">{formatINR(pendingAfterDraftSplits)}</div>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                        <select
+                          aria-label="C2C Part Payout Website"
+                          value={splitDraftGateway}
+                          onChange={(e) => setSplitDraftGateway(e.target.value)}
+                          className="px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                        >
+                          {walletGatewayOptions.map((gw) => (
+                            <option key={gw} value={gw}>{formatWalletLabel(gw)}</option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={splitDraftMethod}
+                          onChange={(e) => setSplitDraftMethod(e.target.value)}
+                          placeholder="IMPS / UPI"
+                          className="px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          aria-label="C2C Part Payout Amount"
+                          value={splitDraftAmount}
+                          onChange={(e) => setSplitDraftAmount(e.target.value)}
+                          placeholder="Amount (₹)"
+                          className="px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddSplitDraft}
+                          className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-extrabold cursor-pointer"
+                        >
+                          + Add Payment
+                        </button>
+                      </div>
+                      {payoutSplits.map((sp, idx) => (
+                        <div key={idx} className="flex items-center justify-between bg-emerald-50 border border-emerald-200 px-3 py-1 rounded text-xs">
+                          <span className="font-bold text-emerald-900">
+                            {idx + 1}. {sp.gateway} ({sp.payment_method}): {formatINR(sp.amount)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSplitDraft(idx)}
+                            className="text-rose-600 font-bold cursor-pointer"
+                          >
+                            ✕ Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
-                <div>
+                <div className="md:col-span-2">
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Remarks</label>
                   <input
                     type="text"
@@ -937,7 +1382,78 @@ export default function CardToCardPayment({
                   disabled={saving}
                   className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-bold shadow cursor-pointer"
                 >
-                  {saving ? 'Saving...' : editingRecord ? 'Save Changes' : 'Save Card to Card Payment'}
+                  {saving
+                    ? 'Saving...'
+                    : editingRecord
+                      ? 'Save Changes'
+                      : savedC2CSwipeId
+                        ? '✅ Confirm Payout & Finish'
+                        : 'Save Card to Card Payment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {pendingModalRec && (
+        <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">
+                💸 Pay Pending Target Card Balance
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPendingModalRec(null)}
+                className="text-slate-400 hover:text-slate-600 text-lg font-bold leading-none cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+            {pendingPayError && (
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold px-3 py-2 rounded-lg">
+                {pendingPayError}
+              </div>
+            )}
+            <form onSubmit={handleSavePendingPayout} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Website Wallet *</label>
+                <select
+                  value={pendingPayGateway}
+                  onChange={(e) => setPendingPayGateway(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
+                >
+                  {walletGatewayOptions.map((gw) => (
+                    <option key={gw} value={gw}>{formatWalletLabel(gw)}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Amount Sending (₹) *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={pendingPayAmount}
+                  onChange={(e) => setPendingPayAmount(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-black"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingModalRec(null)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pendingPaySaving}
+                  className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 rounded-lg cursor-pointer"
+                >
+                  {pendingPaySaving ? 'Paying...' : '💸 Pay & Deduct Wallet'}
                 </button>
               </div>
             </form>

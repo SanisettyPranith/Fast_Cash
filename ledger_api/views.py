@@ -569,10 +569,12 @@ class TransactionViewSet(viewsets.ModelViewSet):
         instance = serializer.instance
         req_data = self.request.data
         updating_swipe_splits = 'swipe_splits' in req_data
-        financial_keys = {
-            'amount', 'rate', 'original_charges', 'platform_charge',
-            'payment_mode', 'sub_gateway', 'payout_dest', 'swipe_splits',
+        swipe_edit_keys = {
+            'amount', 'original_charges', 'platform_charge',
+            'payment_mode', 'sub_gateway', 'swipe_splits',
         }
+        updating_swipe_core = any(k in req_data for k in swipe_edit_keys)
+        financial_keys = swipe_edit_keys | {'rate', 'payout_dest'}
         updating_financials = any(k in req_data for k in financial_keys)
         amount_or_rate_changed = ('amount' in req_data) or ('rate' in req_data)
 
@@ -599,10 +601,17 @@ class TransactionViewSet(viewsets.ModelViewSet):
         if updating_financials or role in ('staff', 'team_lead'):
             save_kwargs.update(self._enrich_transaction_data(merged, role))
 
-        if instance.wallet_settled and not updating_financials:
-            # Lock settled_wallet_amount once wallet has been credited if financial fields weren't edited
+        if instance.wallet_settled and not updating_swipe_core:
+            # Lock settled_wallet_amount once wallet has been credited when swipe terms didn't change
             save_kwargs['wallet_settled'] = True
             save_kwargs['settled_wallet_amount'] = instance.settled_wallet_amount
+            if amount_or_rate_changed and instance.settled_wallet_amount is not None:
+                # Recompute profit against existing settled net amount if only customer rate changed in Step 2
+                eff_amt = Decimal(str(merged['amount'] or 0))
+                eff_rate = Decimal(str(merged['rate'] or 0))
+                eff_cust = (eff_amt - (eff_amt * (eff_rate / Decimal('100')))).quantize(Decimal('0.01'))
+                save_kwargs['source_id'] = str(eff_cust)
+                save_kwargs['profit_made'] = (Decimal(str(instance.settled_wallet_amount)) - eff_cust).quantize(Decimal('0.01'))
 
         cust_amt = parse_decimal_safe(save_kwargs.get('source_id') or merged['source_id']) or (
             Decimal(str(merged['amount'] or 0))
@@ -711,6 +720,29 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 verified_str = str(norm.get('card_verified') or '').upper()
                 is_verified_val = verified_str in ['TRUE', 'VERIFIED', '1', 'YES', 'CHECKED']
 
+                settled_amt_val = max(
+                    Decimal('0.00'),
+                    (amount_val - (amount_val * (orig_charges_val / Decimal('100'))) - plat_charge_val).quantize(Decimal('0.01')),
+                )
+                cust_amt_val = parse_decimal_safe(source_id_val)
+                if cust_amt_val <= Decimal('0.00') and amount_val > Decimal('0.00'):
+                    cust_amt_val = max(
+                        Decimal('0.00'),
+                        (amount_val - (amount_val * (rate_val / Decimal('100')))).quantize(Decimal('0.01')),
+                    )
+                    source_id_val = str(cust_amt_val)
+                csv_payout_splits = (
+                    [{
+                        'gateway': payment_mode_val.strip().upper() or 'OTHER',
+                        'payment_method': payout_val.strip().upper() or 'IMPS',
+                        'amount': float(cust_amt_val),
+                        'date': date_val.isoformat(),
+                        'added_by': client_name_val or 'CSV',
+                    }]
+                    if cust_amt_val > Decimal('0.00')
+                    else []
+                )
+
                 Transaction.objects.create(
                     branch=branch_val,
                     date=date_val,
@@ -728,6 +760,11 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     card_variant=variant_val,
                     last_4_digits=last_4_val,
                     payout_dest=payout_val,
+                    payout_splits=csv_payout_splits,
+                    total_customer_paid=cust_amt_val,
+                    pending_customer_payout=Decimal('0.00'),
+                    wallet_settled=True,
+                    settled_wallet_amount=settled_amt_val,
                     is_verified=is_verified_val,
                 )
                 created_count += 1
@@ -2238,7 +2275,30 @@ def gateway_wallets_view(request):
             if tx_swipes:
                 continue  # Handled per-split across branch_tx_for_splits below
             bkt = _ensure(tx.payment_mode or tx.transaction_type or 'OTHER')
-            amt = float(tx.settled_wallet_amount or 0) if tx.wallet_settled else float(tx.profit_made or 0)
+            amt_f = float(tx.amount or 0)
+            rate_f = float(tx.rate or 0)
+            orig_f = float(tx.original_charges or 0)
+            fee_f = float(tx.platform_charge or 0)
+            src_f = float(parse_decimal_safe(tx.source_id))
+            p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+
+            if tx.wallet_settled:
+                amt = float(tx.settled_wallet_amount or 0)
+            elif (
+                amt_f > 0
+                and (rate_f > 0 or orig_f > 0 or src_f > 0)
+                and not p_splits
+                and float(tx.total_customer_paid or 0) == 0.0
+                and float(tx.pending_customer_payout or 0) == 0.0
+            ):
+                amt = max(0.0, round(amt_f - (amt_f * (orig_f / 100.0)) - fee_f, 2))
+                legacy_cust = src_f if src_f > 0.0 else max(0.0, round(amt_f - (amt_f * (rate_f / 100.0)), 2))
+                if legacy_cust > 0.0:
+                    bkt['paid_out'] = round(bkt['paid_out'] + legacy_cust, 2)
+                    bkt['total_balance'] = round(bkt['total_balance'] - legacy_cust, 2)
+            else:
+                amt = float(tx.profit_made or 0)
+
             bkt['swipe_balance'] = round(bkt['swipe_balance'] + amt, 2)
             bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
             bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
@@ -2289,29 +2349,45 @@ def gateway_wallets_view(request):
         # Card to Card transactions share the same Swipe wallet pool
         for c2c in c2c_qs:
             bkt = _ensure(c2c.gateway or 'OTHER')
-            if c2c.wallet_settled:
-                principal_f = float(c2c.principal_amount or 0)
-                settled_f = float(c2c.settled_wallet_amount or 0)
-                if settled_f == 0.0 and principal_f > 0.0:
-                    our_r = float(c2c.our_charge_rate or 0)
-                    fee_f = float(c2c.platform_charge or 0)
-                    settled_f = max(0.0, round(principal_f - (principal_f * (our_r / 100.0)) - fee_f, 2))
-                bkt['c2c_balance'] = round(bkt['c2c_balance'] + settled_f, 2)
-                bkt['earned_balance'] = round(bkt['earned_balance'] + settled_f, 2)
-                bkt['total_balance'] = round(bkt['total_balance'] + settled_f, 2)
-                bkt['tx_count'] += 1
+            principal_f = float(c2c.principal_amount or 0)
+            our_r = float(c2c.our_charge_rate or 0)
+            fee_f = float(c2c.platform_charge or 0)
+            pay_amt = float(c2c.customer_payout_amount or 0)
+            profit_f = float(c2c.profit_made or 0)
 
-                pay_amt = float(c2c.customer_payout_amount or 0)
-                if pay_amt > 0:
-                    pay_bkt = _ensure(c2c.payout_gateway or c2c.gateway or 'OTHER')
-                    pay_bkt['paid_out'] = round(pay_bkt['paid_out'] + pay_amt, 2)
-                    pay_bkt['total_balance'] = round(pay_bkt['total_balance'] - pay_amt, 2)
-            else:
-                amt = float(c2c.profit_made or 0)
-                bkt['c2c_balance'] = round(bkt['c2c_balance'] + amt, 2)
-                bkt['earned_balance'] = round(bkt['earned_balance'] + amt, 2)
-                bkt['total_balance'] = round(bkt['total_balance'] + amt, 2)
-                bkt['tx_count'] += 1
+            settled_f = float(c2c.settled_wallet_amount or 0) if c2c.wallet_settled else 0.0
+            if settled_f == 0.0 and principal_f > 0.0:
+                if our_r > 0.0 or fee_f > 0.0:
+                    settled_f = max(0.0, round(principal_f - (principal_f * (our_r / 100.0)) - fee_f, 2))
+                elif profit_f > 0.0 and pay_amt > 0.0:
+                    settled_f = round(pay_amt + profit_f, 2)
+                else:
+                    settled_f = principal_f
+
+            bkt['c2c_balance'] = round(bkt['c2c_balance'] + settled_f, 2)
+            bkt['earned_balance'] = round(bkt['earned_balance'] + settled_f, 2)
+            bkt['total_balance'] = round(bkt['total_balance'] + settled_f, 2)
+            bkt['tx_count'] += 1
+
+            c2c_splits = c2c.payout_splits if isinstance(c2c.payout_splits, list) else []
+            if c2c_splits:
+                for sp in c2c_splits:
+                    if not isinstance(sp, dict):
+                        continue
+                    amt = float(sp.get('amount') or 0)
+                    if amt <= 0:
+                        continue
+                    pay_bkt = _ensure(sp.get('gateway') or c2c.payout_gateway or c2c.gateway or 'OTHER')
+                    pay_bkt['paid_out'] = round(pay_bkt['paid_out'] + amt, 2)
+                    pay_bkt['total_balance'] = round(pay_bkt['total_balance'] - amt, 2)
+            elif (
+                float(c2c.pending_customer_payout or 0) == 0.0
+                and float(c2c.total_customer_paid or 0) == 0.0
+                and pay_amt > 0.0
+            ):
+                pay_bkt = _ensure(c2c.payout_gateway or c2c.gateway or 'OTHER')
+                pay_bkt['paid_out'] = round(pay_bkt['paid_out'] + pay_amt, 2)
+                pay_bkt['total_balance'] = round(pay_bkt['total_balance'] - pay_amt, 2)
     else:
         # Separate Credit Bill Payment Wallets
         for bill in bill_qs:
@@ -2470,6 +2546,48 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
             validated_data['payout_gateway'] = str(validated_data.get('payout_gateway') or '').strip().upper()
         return validated_data
 
+    def _compute_payout_summary(self, cust_amt, raw_splits, explicit_splits_provided, fallback_date='', default_user='', fallback_gateway='', fallback_method='IMPS'):
+        cust_amt_dec = max(Decimal('0.00'), Decimal(str(cust_amt or 0)).quantize(Decimal('0.01')))
+        if not explicit_splits_provided:
+            gw = str(fallback_gateway or 'OTHER').strip().upper()
+            pm = str(fallback_method or 'IMPS').strip().upper()
+            dt = str(fallback_date or datetime.date.today().isoformat()).strip()
+            splits = (
+                [{
+                    'gateway': gw,
+                    'payment_method': pm,
+                    'amount': float(cust_amt_dec),
+                    'date': dt,
+                    'added_by': str(default_user or '').strip(),
+                }]
+                if cust_amt_dec > Decimal('0.00')
+                else []
+            )
+            return splits, cust_amt_dec, Decimal('0.00')
+
+        clean_splits = []
+        total_paid = Decimal('0.00')
+        if isinstance(raw_splits, list):
+            for s in raw_splits:
+                if not isinstance(s, dict):
+                    continue
+                amt = parse_decimal_safe(s.get('amount'))
+                if amt <= Decimal('0.00'):
+                    continue
+                amt_q = amt.quantize(Decimal('0.01'))
+                clean_splits.append({
+                    'gateway': str(s.get('gateway') or fallback_gateway or 'OTHER').strip().upper(),
+                    'payment_method': str(s.get('payment_method') or fallback_method or 'IMPS').strip().upper(),
+                    'amount': float(amt_q),
+                    'date': str(s.get('date') or fallback_date or datetime.date.today().isoformat()).strip(),
+                    'added_by': str(s.get('added_by') or default_user or '').strip(),
+                })
+                total_paid += amt_q
+
+        total_paid = total_paid.quantize(Decimal('0.01'))
+        pending = max(Decimal('0.00'), (cust_amt_dec - total_paid).quantize(Decimal('0.01')))
+        return clean_splits, total_paid, pending
+
     def perform_create(self, serializer):
         role, _, username = get_requester_info(self.request)
         vd = dict(serializer.validated_data)
@@ -2477,12 +2595,34 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
             emp = resolve_logged_in_employee(username)
             vd['staff_name'] = emp.name if (emp and emp.name) else username
         enriched = self._enrich_data(vd, role)
+
+        explicit_splits_provided = 'payout_splits' in self.request.data
+        raw_splits = serializer.validated_data.get('payout_splits') if explicit_splits_provided else []
+        tx_date = enriched.get('date') or datetime.date.today()
+        date_str = tx_date.isoformat() if hasattr(tx_date, 'isoformat') else str(tx_date)
+        payout_amt = enriched.get('customer_payout_amount') or Decimal('0.00')
+        clean_splits, total_paid, pending = self._compute_payout_summary(
+            payout_amt,
+            raw_splits,
+            explicit_splits_provided,
+            fallback_date=date_str,
+            default_user=username or enriched.get('staff_name') or '',
+            fallback_gateway=enriched.get('payout_gateway') or enriched.get('gateway') or 'OTHER',
+            fallback_method=enriched.get('payment_method') or 'IMPS',
+        )
+        enriched['payout_splits'] = clean_splits
+        enriched['total_customer_paid'] = total_paid
+        enriched['pending_customer_payout'] = pending
         serializer.save(**enriched)
 
     def perform_update(self, serializer):
-        role, _, _ = get_requester_info(self.request)
+        role, _, username = get_requester_info(self.request)
         instance = serializer.instance
         req_data = self.request.data
+        swipe_edit_keys = {
+            'principal_amount', 'gateway', 'sub_gateway', 'our_charge_rate', 'platform_charge',
+        }
+        updating_swipe_core = any(k in req_data for k in swipe_edit_keys)
         merged = {
             'principal_amount': serializer.validated_data.get('principal_amount', instance.principal_amount),
             'customer_charge_rate': serializer.validated_data.get('customer_charge_rate', instance.customer_charge_rate),
@@ -2498,16 +2638,104 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
             'our_charge_rate': (
                 serializer.validated_data.get('our_charge_rate')
                 if 'our_charge_rate' in req_data
-                else (None if role in ('staff', 'team_lead') or 'gateway' in req_data or 'sub_gateway' in req_data else instance.our_charge_rate)
+                else (None if (role in ('staff', 'team_lead') or 'gateway' in req_data or 'sub_gateway' in req_data) and updating_swipe_core else instance.our_charge_rate)
             ),
             'platform_charge': (
                 serializer.validated_data.get('platform_charge')
                 if 'platform_charge' in req_data
-                else (None if role in ('staff', 'team_lead') or 'gateway' in req_data or 'payment_method' in req_data or 'principal_amount' in req_data else instance.platform_charge)
+                else (None if (role in ('staff', 'team_lead') or 'gateway' in req_data or 'principal_amount' in req_data) and updating_swipe_core else instance.platform_charge)
             ),
         }
         enriched = self._enrich_data(merged, role)
+        if instance.wallet_settled and not updating_swipe_core:
+            enriched['wallet_settled'] = True
+            enriched['settled_wallet_amount'] = instance.settled_wallet_amount
+            enriched['profit_made'] = (
+                Decimal(str(instance.settled_wallet_amount or 0))
+                - Decimal(str(enriched.get('customer_payout_amount') or 0))
+            ).quantize(Decimal('0.01'))
+
+        payout_amt = Decimal(str(enriched.get('customer_payout_amount') or 0)).quantize(Decimal('0.01'))
+        if 'payout_splits' in req_data:
+            raw_splits = serializer.validated_data.get('payout_splits')
+            tx_date = serializer.validated_data.get('date', instance.date) or datetime.date.today()
+            date_str = tx_date.isoformat() if hasattr(tx_date, 'isoformat') else str(tx_date)
+            clean_splits, total_paid, pending = self._compute_payout_summary(
+                payout_amt,
+                raw_splits,
+                True,
+                fallback_date=date_str,
+                default_user=username or instance.staff_name or '',
+                fallback_gateway=enriched.get('payout_gateway') or enriched.get('gateway') or 'OTHER',
+                fallback_method=enriched.get('payment_method') or 'IMPS',
+            )
+            enriched['payout_splits'] = clean_splits
+            enriched['total_customer_paid'] = total_paid
+            enriched['pending_customer_payout'] = pending
+        elif updating_swipe_core or 'customer_charge_rate' in req_data or 'payout_gateway' in req_data:
+            existing_splits = list(instance.payout_splits) if isinstance(instance.payout_splits, list) else []
+            if len(existing_splits) <= 1 and float(instance.pending_customer_payout or 0) == 0.0:
+                tx_date = serializer.validated_data.get('date', instance.date) or datetime.date.today()
+                date_str = tx_date.isoformat() if hasattr(tx_date, 'isoformat') else str(tx_date)
+                clean_splits, total_paid, pending = self._compute_payout_summary(
+                    payout_amt,
+                    [],
+                    False,
+                    fallback_date=date_str,
+                    default_user=username or instance.staff_name or '',
+                    fallback_gateway=enriched.get('payout_gateway') or enriched.get('gateway') or 'OTHER',
+                    fallback_method=enriched.get('payment_method') or 'IMPS',
+                )
+                enriched['payout_splits'] = clean_splits
+                enriched['total_customer_paid'] = total_paid
+                enriched['pending_customer_payout'] = pending
+            else:
+                existing_paid = Decimal(str(instance.total_customer_paid or 0)).quantize(Decimal('0.01'))
+                enriched['pending_customer_payout'] = max(Decimal('0.00'), (payout_amt - existing_paid).quantize(Decimal('0.01')))
+
         serializer.save(**enriched)
+
+    @action(detail=True, methods=['post'], url_path='add-payout')
+    def add_payout(self, request, pk=None):
+        c2c = self.get_object()
+        _, _, username = get_requester_info(request)
+
+        gateway = str(request.data.get('gateway') or '').strip().upper()
+        payment_method = str(request.data.get('payment_method') or c2c.payment_method or 'IMPS').strip().upper()
+        amt = parse_decimal_safe(request.data.get('amount')).quantize(Decimal('0.01'))
+        date_str = str(request.data.get('date') or datetime.date.today().isoformat()).strip()
+        added_by = str(request.data.get('added_by') or username or c2c.staff_name or '').strip()
+
+        if not gateway:
+            return Response({'detail': 'Please select which Website Wallet you are paying from.'}, status=status.HTTP_400_BAD_REQUEST)
+        if amt <= Decimal('0.00'):
+            return Response({'detail': 'Payout amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        cust_amt = Decimal(str(c2c.customer_payout_amount or 0)).quantize(Decimal('0.01'))
+        existing_splits = list(c2c.payout_splits) if isinstance(c2c.payout_splits, list) else []
+        current_paid = sum((parse_decimal_safe(s.get('amount')) for s in existing_splits if isinstance(s, dict)), Decimal('0.00')).quantize(Decimal('0.01'))
+        current_pending = max(Decimal('0.00'), (cust_amt - current_paid).quantize(Decimal('0.01')))
+        if amt > current_pending + Decimal('0.01'):
+            return Response({
+                'detail': f'Cannot pay ₹{amt} — pending amount is only ₹{current_pending}.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        existing_splits.append({
+            'gateway': gateway,
+            'payment_method': payment_method,
+            'amount': float(amt),
+            'date': date_str,
+            'added_by': added_by,
+        })
+        new_total_paid = (current_paid + amt).quantize(Decimal('0.01'))
+        new_pending = max(Decimal('0.00'), (cust_amt - new_total_paid).quantize(Decimal('0.01')))
+
+        c2c.payout_splits = existing_splits
+        c2c.total_customer_paid = new_total_paid
+        c2c.pending_customer_payout = new_pending
+        c2c.payout_gateway = gateway
+        c2c.save()
+        return Response(CardToCardPaymentSerializer(c2c, context={'request': request}).data, status=status.HTTP_200_OK)
 
     def get_queryset(self):
         qs = CardToCardPayment.objects.all().order_by('-date', '-id')

@@ -3844,6 +3844,159 @@ test('Requirement 6: Auto-saves swipe entry on power cut and resumes it from Pen
   saveLocalPendingDraft(null);
 });
 
+test('Wallet Flow: Save adds 98k before Customer Charges %, Payout deducts 97k leaving 1k for Swipe & C2C, plus existing rows', async () => {
+  const API = require('./api').default;
+  const CardToCardPayment = require('./components/CardToCardPayment').default;
+  const { computeGatewayWalletProfits } = require('./components/GatewayWalletProfitGrid');
+
+  // 1. Existing Swipe (wallet_settled=false) + Existing C2C (settled_wallet_amount=0) both compute 98k - 97k = 1k each (2k total), NOT Billing
+  const existingBuckets = computeGatewayWalletProfits({
+    transactions: [
+      {
+        id: 1,
+        date: '2026-11-30',
+        payment_mode: 'N1 PAY',
+        amount: '100000.00',
+        original_charges: '2.00',
+        rate: '3.00',
+        platform_charge: '0.00',
+        profit_made: '1000.00',
+        wallet_settled: false,
+        payout_splits: [],
+      },
+    ],
+    cardToCardPayments: [
+      {
+        id: 2,
+        date: '2026-12-01',
+        gateway: 'N1 PAY',
+        payout_gateway: 'N1 PAY',
+        principal_amount: '100000.00',
+        our_charge_rate: '2.00',
+        customer_charge_rate: '3.00',
+        customer_payout_amount: '97000.00',
+        settled_wallet_amount: '0.00',
+        payout_splits: [],
+      },
+    ],
+    walletScope: 'SWIPE',
+  });
+  const n1Existing = existingBuckets.find((w) => w.gateway === 'N1 PAY');
+  expect(n1Existing.earnedBalance).toBe(196000);
+  expect(n1Existing.paidOut).toBe(194000);
+  expect(n1Existing.totalBalance).toBe(2000);
+
+  // 2. Credit Swipe 2-step flow: click Save Swipe BEFORE entering Customer Charges % -> 98k credited -> enter 3% -> payout 97k
+  const getApiSpy = jest.spyOn(API, 'get').mockResolvedValue({
+    data: {
+      branch: 'Vijayawada',
+      wallets: [{ gateway: 'N1 PAY', wallet_title: 'N1 PAY Wallet', total_balance: 98000 }],
+    },
+  });
+  const postApiSpy = jest.spyOn(API, 'post').mockResolvedValue({
+    data: { id: 801, gateway: 'N1 PAY', settled_wallet_amount: '98000.00' },
+  });
+  const patchApiSpy = jest.spyOn(API, 'patch').mockResolvedValue({
+    data: { id: 801, settled_wallet_amount: '98000.00', total_customer_paid: '97000.00' },
+  });
+  const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
+  const postAxiosSpy = jest.spyOn(axios, 'post').mockResolvedValue({
+    data: { id: 701, payment_mode: 'N1 PAY', settled_wallet_amount: '98000.00' },
+  });
+  const patchAxiosSpy = jest.spyOn(axios, 'patch').mockResolvedValue({
+    data: { id: 701, settled_wallet_amount: '98000.00' },
+  });
+
+  try {
+    const { unmount } = render(
+      <TransactionsTable
+        transactions={[]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="Lakshmi"
+        platformCharges={[
+          { name: 'N1 PAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'N TRAVEL', charge_percent: 2.0 }] },
+        ]}
+        reloadData={jest.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), { target: { value: '1234' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Lakshmi Cust' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '100000' } });
+    fireEvent.change(screen.getByLabelText(/^Gateway/i), { target: { value: 'N1 PAY' } });
+
+    // Click Save Swipe BEFORE entering Customer Charges (%) -> adds 98k to N1 PAY Wallet
+    fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
+    await waitFor(() => expect(postAxiosSpy).toHaveBeenCalledTimes(1));
+    expect(postAxiosSpy.mock.calls[0][1].payout_splits).toEqual([]);
+
+    // Customer Charges (%) remains editable -> enter 3% -> Customer Amount ₹ 97000.00 -> confirm payout 97k
+    const custRateInput = screen.getByPlaceholderText(/e\.g\. 1\.50/i);
+    expect(custRateInput).toBeEnabled();
+    fireEvent.change(custRateInput, { target: { value: '3' } });
+    expect(screen.getByDisplayValue('₹ 97000.00')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payout & Finish/i }));
+    await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(1));
+    expect(patchAxiosSpy.mock.calls[0][1].rate).toBe(3);
+    expect(patchAxiosSpy.mock.calls[0][1].payout_splits).toEqual([
+      expect.objectContaining({ gateway: 'N1 PAY', amount: 97000 }),
+    ]);
+    unmount();
+
+    // 3. Card to Card 2-step flow: Step 1 Save -> credits 98k -> enter 3% + Target Card -> Confirm Payout & Finish deducts 97k
+    render(
+      <CardToCardPayment
+        cardToCardPayments={[]}
+        activeBranch="Vijayawada"
+        role="staff"
+        currentUser="Lakshmi"
+        platformCharges={[
+          { name: 'N1 PAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'N TRAVEL', charge_percent: 2.0 }] },
+        ]}
+        reloadData={jest.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Card to Card Payment/i }));
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9876543210/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. RAMESH KUMAR/i), { target: { value: 'C2C Cust' } });
+    fireEvent.change(screen.getByPlaceholderText(/Source Bank/i), { target: { value: 'HDFC' } });
+    fireEvent.change(screen.getByPlaceholderText(/Source Last 4/i), { target: { value: '1111' } });
+    fireEvent.change(screen.getByLabelText(/C2C Gateway/i), { target: { value: 'N1 PAY' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 50000/i), { target: { value: '100000' } });
+
+    fireEvent.click(screen.getByTestId('c2c-save-swipe-btn'));
+    await waitFor(() => {
+      const c2cPosts = postApiSpy.mock.calls.filter(([u]) => u === 'card-to-card/');
+      expect(c2cPosts).toHaveLength(1);
+    });
+    const [, c2cPostPayload] = postApiSpy.mock.calls.find(([u]) => u === 'card-to-card/');
+    expect(c2cPostPayload.payout_splits).toEqual([]);
+    await waitFor(() => expect(screen.getByTestId('c2c-save-swipe-btn')).toBeDisabled());
+
+    fireEvent.change(screen.getByPlaceholderText(/Target Bank/i), { target: { value: 'ICICI' } });
+    fireEvent.change(screen.getByPlaceholderText(/Target Last 4/i), { target: { value: '2222' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 2\.50/i), { target: { value: '3' } });
+    expect(screen.getByDisplayValue('₹ 97000.00')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payout & Finish/i }));
+    await waitFor(() => expect(patchApiSpy).toHaveBeenCalledTimes(1));
+    expect(patchApiSpy.mock.calls[0][0]).toBe('card-to-card/801/');
+    expect(patchApiSpy.mock.calls[0][1].payout_splits).toEqual([
+      expect.objectContaining({ gateway: 'N1 PAY', amount: 97000 }),
+    ]);
+  } finally {
+    getApiSpy.mockRestore();
+    postApiSpy.mockRestore();
+    patchApiSpy.mockRestore();
+    getAxiosSpy.mockRestore();
+    postAxiosSpy.mockRestore();
+    patchAxiosSpy.mockRestore();
+  }
+});
+
 
 
 
