@@ -343,6 +343,36 @@ class TransactionAPITests(TestCase):
         self.assertEqual(res_last4.data['previous_bills_count'], 1)
         self.assertEqual(res_last4.data['customer_name'], 'Chanti')
 
+        # Lookup unknown phone WITH existing last_4='4567' must NOT leak Chanti's name or card details
+        res_diff_phone_same_last4 = self.client.get('/api/customer-lookup/?phone=1234657890&last_4=4567')
+        self.assertEqual(res_diff_phone_same_last4.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_diff_phone_same_last4.data['found'])
+        self.assertEqual(res_diff_phone_same_last4.data['previous_bills_count'], 0)
+        self.assertEqual(res_diff_phone_same_last4.data['previous_swipes_count'], 0)
+        self.assertEqual(res_diff_phone_same_last4.data['customer_name'], '')
+        self.assertEqual(res_diff_phone_same_last4.data['cc_bank'], '')
+        self.assertEqual(res_diff_phone_same_last4.data['cc_last_4'], '')
+
+        # Lookup same phone WITH a different last_4='9988' keeps customer_name but must NOT auto-fill 4567's card details
+        res_same_phone_diff_last4 = self.client.get('/api/customer-lookup/?phone=9704414567&last_4=9988')
+        self.assertEqual(res_same_phone_diff_last4.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_same_phone_diff_last4.data['found'])
+        self.assertEqual(res_same_phone_diff_last4.data['customer_name'], 'Chanti')
+        self.assertEqual(res_same_phone_diff_last4.data['cc_bank'], '')
+        self.assertEqual(res_same_phone_diff_last4.data['card_type'], '')
+        self.assertEqual(res_same_phone_diff_last4.data['cc_variant'], '')
+        self.assertEqual(res_same_phone_diff_last4.data['cc_last_4'], '')
+
+        # Lookup same phone AND same last_4='4567' auto-fills card details
+        res_both_match = self.client.get('/api/customer-lookup/?phone=9704414567&last_4=4567')
+        self.assertEqual(res_both_match.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_both_match.data['found'])
+        self.assertEqual(res_both_match.data['customer_name'], 'Chanti')
+        self.assertEqual(res_both_match.data['cc_bank'], 'AXIS')
+        self.assertEqual(res_both_match.data['card_type'], 'RUPAY')
+        self.assertEqual(res_both_match.data['cc_variant'], 'PULSE')
+        self.assertEqual(res_both_match.data['cc_last_4'], '4567')
+
         # Lookup unknown customer
         res_unknown = self.client.get('/api/customer-lookup/?phone=9999999999&last_4=9999')
         self.assertEqual(res_unknown.status_code, status.HTTP_200_OK)

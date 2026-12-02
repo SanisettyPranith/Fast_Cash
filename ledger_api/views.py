@@ -1262,83 +1262,84 @@ def customer_lookup_view(request):
             'cc_last_4': '',
         })
 
-    # Search BillingTransaction
-    billing_q = models.Q()
-    if len(phone_digits) >= 10:
-        phone_key = phone_digits[-10:]
-        billing_q |= models.Q(customer_phone__icontains=phone_key)
-    elif phone_digits:
-        billing_q |= models.Q(customer_phone__icontains=phone_digits)
+    # Search BillingTransaction:
+    # When phone is provided, strictly scope customer identity to that phone number so
+    # sharing the same card last-4 digits with another customer never leaks their details.
+    if phone_digits:
+        phone_key = phone_digits[-10:] if len(phone_digits) >= 10 else phone_digits
+        bills_qs = BillingTransaction.objects.filter(customer_phone__icontains=phone_key).order_by('-date', '-id')
+    elif len(last_4_digits) >= 4:
+        bills_qs = BillingTransaction.objects.filter(cc_last_4__iexact=last_4_digits[-4:]).order_by('-date', '-id')
+    else:
+        bills_qs = BillingTransaction.objects.none()
 
-    if len(last_4_digits) >= 4:
-        billing_q |= models.Q(cc_last_4__iexact=last_4_digits[-4:])
-
-    bills_qs = BillingTransaction.objects.filter(billing_q).order_by('-date', '-id')
     previous_bills_count = bills_qs.count()
-    latest_bill = (
-        bills_qs.filter(cc_last_4__iexact=last_4_digits[-4:]).first()
-        if len(last_4_digits) >= 4
-        else None
-    ) or bills_qs.first()
+    phone_bill = bills_qs.first()
+    if len(last_4_digits) >= 4:
+        card_bill = bills_qs.filter(cc_last_4__iexact=last_4_digits[-4:]).first()
+    else:
+        card_bill = phone_bill
 
-    # Search Transaction (Card Swipes)
-    swipe_q = models.Q()
-    if len(phone_digits) >= 10:
-        phone_key = phone_digits[-10:]
-        swipe_q |= (
+    # Search Transaction (Card Swipes) with the same strict phone scoping
+    if phone_digits:
+        phone_key = phone_digits[-10:] if len(phone_digits) >= 10 else phone_digits
+        swipes_qs = Transaction.objects.filter(
             models.Q(source_id__icontains=phone_key) |
             models.Q(payout_dest__icontains=phone_key) |
             models.Q(title__icontains=phone_key)
-        )
-    if len(last_4_digits) >= 4:
-        swipe_q |= models.Q(last_4_digits__iexact=last_4_digits[-4:])
+        ).order_by('-date', '-id')
+    elif len(last_4_digits) >= 4:
+        swipes_qs = Transaction.objects.filter(last_4_digits__iexact=last_4_digits[-4:]).order_by('-date', '-id')
+    else:
+        swipes_qs = Transaction.objects.none()
 
-    swipes_qs = Transaction.objects.filter(swipe_q).order_by('-date', '-id')
     previous_swipes_count = swipes_qs.count()
-    latest_swipe = (
-        swipes_qs.filter(last_4_digits__iexact=last_4_digits[-4:]).first()
-        if len(last_4_digits) >= 4
-        else None
-    ) or swipes_qs.first()
+    phone_swipe = swipes_qs.first()
+    if len(last_4_digits) >= 4:
+        card_swipe = swipes_qs.filter(last_4_digits__iexact=last_4_digits[-4:]).first()
+    else:
+        card_swipe = phone_swipe
 
-    # Determine best details from bill or swipe
+    # Determine customer identity from phone-matched records, and card details ONLY when card also matches
     customer_name = ''
     customer_phone = phone
     cc_bank = ''
     card_type = ''
     cc_variant = ''
-    cc_last_4 = last_4
+    cc_last_4 = ''
 
-    if latest_bill:
-        customer_name = latest_bill.customer_name or customer_name
-        customer_phone = latest_bill.customer_phone or customer_phone
-        cc_bank = latest_bill.cc_bank or cc_bank
-        card_type = latest_bill.card_type or card_type
-        cc_variant = latest_bill.cc_variant or cc_variant
-        cc_last_4 = latest_bill.cc_last_4 or cc_last_4
+    if phone_bill:
+        customer_name = phone_bill.customer_name or customer_name
+        customer_phone = phone_bill.customer_phone or customer_phone
+    if card_bill:
+        cc_bank = card_bill.cc_bank or cc_bank
+        card_type = card_bill.card_type or card_type
+        cc_variant = card_bill.cc_variant or cc_variant
+        cc_last_4 = card_bill.cc_last_4 or cc_last_4
 
-    if latest_swipe:
+    if phone_swipe:
         if not customer_name:
-            customer_name = latest_swipe.customer_name or latest_swipe.client_name or ''
+            customer_name = phone_swipe.customer_name or phone_swipe.client_name or ''
         if not customer_phone:
             import re
-            m = re.search(r'\b\d{10}\b', f"{latest_swipe.title} {latest_swipe.payout_dest} {latest_swipe.source_id}")
+            m = re.search(r'\b\d{10}\b', f"{phone_swipe.title} {phone_swipe.payout_dest} {phone_swipe.source_id}")
             if m:
                 customer_phone = m.group(0)
+    if card_swipe:
         if not cc_bank:
-            cc_bank = latest_swipe.bank_issuer or ''
+            cc_bank = card_swipe.bank_issuer or ''
         if not card_type:
-            card_type = latest_swipe.network or ''
+            card_type = card_swipe.network or ''
         if not cc_variant:
-            cc_variant = latest_swipe.card_variant or ''
+            cc_variant = card_swipe.card_variant or ''
         if not cc_last_4:
-            cc_last_4 = latest_swipe.last_4_digits or ''
+            cc_last_4 = card_swipe.last_4_digits or ''
 
     # Also check RegisteredCustomer KYC registry (without inflating previous_bills_count)
     reg_customer = None
     if len(phone_digits) >= 10:
         reg_customer = RegisteredCustomer.objects.prefetch_related('cards').filter(phone=phone_digits[-10:]).first()
-    elif len(last_4_digits) >= 4:
+    elif not phone_digits and len(last_4_digits) >= 4:
         reg_customer = RegisteredCustomer.objects.prefetch_related('cards').filter(
             cards__last_4_digits__iexact=last_4_digits[-4:]
         ).first()
@@ -1355,7 +1356,7 @@ def customer_lookup_view(request):
                 (c for c in reg_cards if c.last_4_digits == last_4_digits[-4:]),
                 None,
             )
-        if not chosen_reg_card and reg_cards:
+        elif reg_cards:
             chosen_reg_card = reg_cards[-1]
         if chosen_reg_card:
             if not cc_bank:
@@ -1372,11 +1373,11 @@ def customer_lookup_view(request):
     # Check today's approval request status for this customer
     approval_q = models.Q()
     if len(phone_digits) >= 10:
-        approval_q |= models.Q(customer_phone__icontains=phone_digits[-10:])
+        approval_q = models.Q(customer_phone__icontains=phone_digits[-10:])
     elif phone_digits:
-        approval_q |= models.Q(customer_phone__icontains=phone_digits)
-    if len(last_4_digits) >= 4:
-        approval_q |= models.Q(cc_last_4__iexact=last_4_digits[-4:])
+        approval_q = models.Q(customer_phone__icontains=phone_digits)
+    elif len(last_4_digits) >= 4:
+        approval_q = models.Q(cc_last_4__iexact=last_4_digits[-4:])
 
     latest_approval = None
     if approval_q:

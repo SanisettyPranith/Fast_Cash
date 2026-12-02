@@ -4093,6 +4093,99 @@ test('Bill Payment Wallet computes settled swipe amounts (98k) minus bill splits
   expect(screen.getByText(/Wallet \+₹49,000\.00/i)).toBeInTheDocument();
 });
 
+test('Customer lookup does not auto-fill mismatched customer or card details when only last 4 digits match', async () => {
+  const axios = require('axios');
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url, config) => {
+    if (String(url).includes('customer-lookup')) {
+      const p = config?.params?.phone || '';
+      const l4 = config?.params?.last_4 || '';
+      if (p === '9876543212' && l4 === '1234') {
+        return Promise.resolve({
+          data: {
+            found: true,
+            previous_bills_count: 0,
+            previous_swipes_count: 1,
+            customer_name: 'PRANITH',
+            customer_phone: '9876543212',
+            cc_bank: 'AXIS',
+            card_type: 'VISA',
+            cc_variant: 'ACE',
+            cc_last_4: '1234',
+          },
+        });
+      }
+      if (p === '9876543212' && l4 === '9988') {
+        return Promise.resolve({
+          data: {
+            found: true,
+            previous_bills_count: 0,
+            previous_swipes_count: 1,
+            customer_name: 'PRANITH',
+            customer_phone: '9876543212',
+            cc_bank: '',
+            card_type: '',
+            cc_variant: '',
+            cc_last_4: '',
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          found: false,
+          previous_bills_count: 0,
+          previous_swipes_count: 0,
+          customer_name: '',
+          customer_phone: p,
+          cc_bank: '',
+          card_type: '',
+          cc_variant: '',
+          cc_last_4: '',
+        },
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+
+  try {
+    render(
+      <TransactionsTable
+        transactions={[]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="Pranith"
+        reloadData={jest.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    const phoneInput = screen.getByPlaceholderText(/10 digits/i);
+    const last4Input = screen.getByPlaceholderText(/e\.g\. 4567/i);
+    const nameInput = screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i);
+    const variantInput = screen.getByPlaceholderText(/SIMPLESAVE/i);
+
+    // 1. Different phone 1234657890 + existing last 4 (1234) -> must NOT fill PRANITH or ACE
+    fireEvent.change(phoneInput, { target: { value: '1234657890' } });
+    fireEvent.change(last4Input, { target: { value: '1234' } });
+    await waitFor(() =>
+      expect(screen.getByText(/New Customer — Instant swipe permitted/i)).toBeInTheDocument()
+    );
+    expect(nameInput.value).toBe('');
+    expect(variantInput.value).toBe('');
+
+    // 2. Matching phone 9876543212 + matching last 4 (1234) -> auto-fills PRANITH and ACE
+    fireEvent.change(phoneInput, { target: { value: '9876543212' } });
+    await waitFor(() => expect(nameInput.value).toBe('PRANITH'));
+    expect(variantInput.value).toBe('ACE');
+
+    // 3. Same phone 9876543212 + different last 4 (9988) -> clears ACE card variant so old card details don't stick
+    fireEvent.change(last4Input, { target: { value: '9988' } });
+    await waitFor(() => expect(variantInput.value).toBe(''));
+    expect(nameInput.value).toBe('PRANITH');
+  } finally {
+    getSpy.mockRestore();
+  }
+});
+
 
 
 

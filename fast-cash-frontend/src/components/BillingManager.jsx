@@ -1401,12 +1401,38 @@ function AddBillingModal({
         });
         if (isCancelled || !res.data) return;
         if (res.data) {
+          const returnedPhone = String(res.data.customer_phone || '').replace(/\D/g, '');
+          const isPhoneMatch =
+            cleanPhone.length < 10 ||
+            !returnedPhone ||
+            returnedPhone.slice(-10) === cleanPhone.slice(-10);
+
+          if (!isPhoneMatch) {
+            setPreviousBillsCount(0);
+            setPreviousSwipesCount(0);
+            setApprovalRequest(null);
+            if (autoFilledRef.current.details) {
+              setCustomer('');
+              setBank('');
+              setVariant('');
+              autoFilledRef.current.details = false;
+            }
+            return;
+          }
+
           const billsCount = res.data.previous_bills_count ?? 0;
           const swipesCount = res.data.previous_swipes_count ?? 0;
           setPreviousBillsCount(billsCount);
           setPreviousSwipesCount(swipesCount);
           const appReq = res.data.approval_request || null;
           setApprovalRequest(appReq);
+
+          if (res.data.found === false && !appReq && autoFilledRef.current.details) {
+            setCustomer('');
+            setBank('');
+            setVariant('');
+            autoFilledRef.current.details = false;
+          }
 
           if (res.data.customer_name) {
             setCustomer(res.data.customer_name);
@@ -1416,7 +1442,10 @@ function AddBillingModal({
           }
 
           const returnedLast4 = String(res.data.cc_last_4 || '').trim();
-          const isCardMatch = !cleanLast4 || !returnedLast4 || returnedLast4.toUpperCase() === cleanLast4.toUpperCase();
+          const isCardMatch =
+            cleanLast4.length === 4
+              ? Boolean(returnedLast4) && returnedLast4.toUpperCase() === cleanLast4.toUpperCase()
+              : true;
           if (isCardMatch) {
             if (res.data.cc_bank) {
               setBank(res.data.cc_bank);
@@ -1433,6 +1462,9 @@ function AddBillingModal({
             } else if (appReq?.cc_variant) {
               setVariant((prev) => prev || appReq.cc_variant);
             }
+          } else if (autoFilledRef.current.details) {
+            setBank('');
+            setVariant('');
           }
           if (appReq?.total_bill_amount && Number(appReq.total_bill_amount) > 0) {
             setTotalBill((prev) => prev || String(appReq.total_bill_amount));

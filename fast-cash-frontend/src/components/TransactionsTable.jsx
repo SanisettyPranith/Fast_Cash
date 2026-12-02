@@ -340,13 +340,22 @@ export default function TransactionsTable({
         const res = await axios.get(`${API_BASE_URL}customer-lookup/`, { params });
         if (isCancelled || !res.data) return;
         if (res.data) {
-          if (res.data.found) {
+          const returnedPhone = String(res.data.customer_phone || '').replace(/\D/g, '');
+          const isPhoneMatch =
+            cleanPhone.length < 10 ||
+            !returnedPhone ||
+            returnedPhone.slice(-10) === cleanPhone.slice(-10);
+
+          if (res.data.found && isPhoneMatch) {
             if (res.data.customer_name) {
               setCustomerName(res.data.customer_name);
               autoFilledRef.current.details = true;
             }
             const returnedLast4 = String(res.data.cc_last_4 || '').trim();
-            const isCardMatch = !cleanLast4 || !returnedLast4 || returnedLast4.toUpperCase() === cleanLast4.toUpperCase();
+            const isCardMatch =
+              cleanLast4.length === 4
+                ? Boolean(returnedLast4) && returnedLast4.toUpperCase() === cleanLast4.toUpperCase()
+                : true;
             if (isCardMatch) {
               if (res.data.cc_bank) {
                 setBankIssuer(res.data.cc_bank);
@@ -357,6 +366,8 @@ export default function TransactionsTable({
               if (res.data.cc_variant) {
                 setCardVariant(res.data.cc_variant);
               }
+            } else if (autoFilledRef.current.details) {
+              setCardVariant('');
             }
             // Auto-fill last 4 digits at most ONCE per phone number, ONLY if empty and not suppressed by user edit
             if (
@@ -382,6 +393,12 @@ export default function TransactionsTable({
               name: res.data.customer_name || '',
             });
           } else {
+            if (autoFilledRef.current.details) {
+              setCustomerName('');
+              setCardVariant('');
+              setPayoutDest('');
+              autoFilledRef.current.details = false;
+            }
             setLookupFeedback({
               found: false,
               bills: 0,
