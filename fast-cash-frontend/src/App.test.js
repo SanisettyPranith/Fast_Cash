@@ -1396,9 +1396,10 @@ test("Card Swipe Modal: Phone 1st priority & Last 4 digits side-by-side, no perm
   const newCustomerBadge = await screen.findByText(/New Customer — Instant swipe permitted. No permission or approval required/i);
   expect(newCustomerBadge).toBeInTheDocument();
 
-  // Verify submit button is NOT disabled for Staff even though customer is new with 0 bills
-  const submitBtn = screen.getByRole('button', { name: /Add to Vijayawada Ledger/i });
-  expect(submitBtn).not.toBeDisabled();
+  // Verify Step 1 Save button is NOT disabled for Staff even though customer is new with 0 bills,
+  // while Confirm Payout & Finish remains locked until Save is clicked
+  expect(screen.getByTestId('save-swipe-to-wallet-btn')).not.toBeDisabled();
+  expect(screen.getByRole('button', { name: /Confirm Payout & Finish/i })).toBeDisabled();
 
   getSpy.mockRestore();
 });
@@ -2141,7 +2142,8 @@ test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin an
   fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
   expect(screen.getByLabelText(/^Gateway/i)).toBeInTheDocument();
   expect(screen.getByLabelText(/Sub-Gateway/i)).toBeInTheDocument();
-  expect(screen.getByLabelText(/Payment Method/i)).toBeInTheDocument();
+  expect(screen.getByTestId('save-swipe-to-wallet-btn')).toHaveTextContent(/^Save$/i);
+  expect(screen.queryByLabelText(/Payment Method/i)).not.toBeInTheDocument();
   expect(screen.queryByPlaceholderText(/e\.g\. 0\.80/i)).not.toBeInTheDocument();
   expect(screen.queryByText(/Profit Made/i)).not.toBeInTheDocument();
 });
@@ -2956,7 +2958,9 @@ test('CardToCardPayment page renders, enforces 10-digit mobile, and calculates n
   expect(screen.getByDisplayValue('₹ 48750.00')).toBeInTheDocument();
 });
 
-test('Payment Method is placed below Customer Amount and supports Split Payout + Pay Pending + Wallet Deduction', () => {
+test('Payment Method is placed below Customer Amount and supports Split Payout + Pay Pending + Wallet Deduction', async () => {
+  const axios = require('axios');
+  const API = require('./api').default;
   const GatewayWalletProfitGrid = require('./components/GatewayWalletProfitGrid');
   const { computeGatewayWalletProfits } = GatewayWalletProfitGrid;
   const computed = computeGatewayWalletProfits({
@@ -3010,23 +3014,48 @@ test('Payment Method is placed below Customer Amount and supports Split Payout +
   expect(screen.getByLabelText(/Pending Amount Sending Now/i).value).toBe('20000.00');
   fireEvent.click(screen.getAllByRole('button', { name: /Cancel/i })[0]);
 
-  // Open + New Swipe Entry and verify Payment Method appears AFTER Customer Amount (Auto)
-  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
-  const custAmtEl = screen.getByPlaceholderText(/Enter Customer Charges %/i);
-  const paymentMethodEl = container.querySelector('#swipePaymentMethodInput');
-  expect(paymentMethodEl).toBeInTheDocument();
-  const orderMask = custAmtEl.compareDocumentPosition(paymentMethodEl);
-  expect(orderMask & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Open + New Swipe Entry: Step 2 Customer Payout is gated until Save is clicked
+  const getApiSpy = jest.spyOn(API, 'get').mockResolvedValue({ data: { wallets: [] } });
+  const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
+  const postAxiosSpy = jest.spyOn(axios, 'post').mockResolvedValue({
+    data: { id: 502, payment_mode: 'BANKPAY', settled_wallet_amount: '50000.00' },
+  });
 
-  // Enter ₹50,000 principal @ 0% -> Customer Amount ₹ 50000.00, switch to Pay in Parts & pay ₹30,000
-  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '50000' } });
-  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '0' } });
-  fireEvent.click(screen.getByRole('button', { name: /Pay in Parts \/ Pending/i }));
-  fireEvent.change(screen.getByLabelText(/Part Payout Website/i), { target: { value: 'BANKPAY' } });
-  fireEvent.change(screen.getByLabelText(/Part Payout Amount/i), { target: { value: '30000' } });
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add Payment/i }));
-  expect(screen.getByText(/Sent ₹30,000 from BANKPAY/i)).toBeInTheDocument();
-  expect(screen.getByText(/₹20,000\.00 will stay as "Pending to Pay"/i)).toBeInTheDocument();
+  try {
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    expect(container.querySelector('#swipePaymentMethodInput')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), { target: { value: '4567' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Ravi' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '50000' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '0' } });
+
+    // Click Save first -> adds amount to wallet and unlocks Step 2 (How Are You Paying the Customer?)
+    fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
+    await waitFor(() => expect(postAxiosSpy).toHaveBeenCalledTimes(1));
+
+    const custAmtEl = screen.getByPlaceholderText(/Enter Customer Charges %/i);
+    const paymentMethodEl = await waitFor(() => {
+      const el = container.querySelector('#swipePaymentMethodInput');
+      expect(el).toBeInTheDocument();
+      return el;
+    });
+    const orderMask = custAmtEl.compareDocumentPosition(paymentMethodEl);
+    expect(orderMask & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Switch to Pay in Parts & pay ₹30,000
+    fireEvent.click(screen.getByRole('button', { name: /Pay in Parts \/ Pending/i }));
+    fireEvent.change(screen.getByLabelText(/Part Payout Website/i), { target: { value: 'BANKPAY' } });
+    fireEvent.change(screen.getByLabelText(/Part Payout Amount/i), { target: { value: '30000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Payment/i }));
+    expect(screen.getByText(/Sent ₹30,000 from BANKPAY/i)).toBeInTheDocument();
+    expect(screen.getByText(/₹20,000\.00 will stay as "Pending to Pay"/i)).toBeInTheDocument();
+  } finally {
+    getApiSpy.mockRestore();
+    getAxiosSpy.mockRestore();
+    postAxiosSpy.mockRestore();
+  }
 });
 
 test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves Section 4 down, and Debts page merges same customer multi-date debts', () => {
@@ -3363,11 +3392,16 @@ test('TransactionsTable Save Swipe adds net amount to Website Wallet once, locks
     fireEvent.change(screen.getByLabelText(/^Gateway/i), { target: { value: 'FINKEDA' } });
     fireEvent.change(screen.getByLabelText(/^Sub-Gateway/i), { target: { value: 'GOLD' } });
 
+    // Step 1 green card must be removed, Customer Payout & Confirm must stay locked until Save is clicked
+    expect(screen.queryByText(/Step 1: Swipe Card & Add Net Amount to Website Wallet/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/How Are You Paying the Customer/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Confirm Payout & Finish/i })).toBeDisabled();
+
     const saveWalletBtn = screen.getByTestId('save-swipe-to-wallet-btn');
     expect(saveWalletBtn).toBeEnabled();
-    expect(saveWalletBtn).toHaveTextContent(/Save Swipe to FINKEDA Wallet/i);
+    expect(saveWalletBtn).toHaveTextContent(/^Save$/i);
 
-    // Click Save Swipe once -> POSTs with wallet_settled: true, payout_splits: []
+    // Click Save once -> POSTs with wallet_settled: true, payout_splits: []
     fireEvent.click(saveWalletBtn);
     await waitFor(() => expect(postAxiosSpy).toHaveBeenCalledTimes(1));
 
@@ -3377,16 +3411,18 @@ test('TransactionsTable Save Swipe adds net amount to Website Wallet once, locks
     expect(postPayload.payment_mode).toBe('FINKEDA');
     expect(postPayload.sub_gateway).toBe('GOLD');
 
-    // Save button becomes permanently disabled & cannot credit a second time
+    // Save button becomes permanently disabled & cannot credit a second time, and Step 2 unlocks
     await waitFor(() => expect(screen.getByTestId('save-swipe-to-wallet-btn')).toBeDisabled());
+    expect(screen.getByTestId('save-swipe-to-wallet-btn')).toHaveTextContent(/Saved/i);
     fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
     expect(postAxiosSpy).toHaveBeenCalledTimes(1);
 
-    // Live wallet selector below reflects 98,000 credited from FINKEDA Gold
+    // Live wallet selector below unlocks & reflects 98,000 credited from FINKEDA Gold
     await waitFor(() => {
       const walletSelect = screen.getByLabelText(/Send Money From Website Wallet/i);
       expect(walletSelect.textContent).toContain('98,000');
     });
+    expect(screen.getByRole('button', { name: /Confirm Payout & Finish/i })).toBeEnabled();
 
     // Final submit updates existing saved transaction 901 via PATCH instead of duplicating POST
     fireEvent.click(screen.getByRole('button', { name: /Confirm Payout & Finish/i }));
@@ -3437,7 +3473,27 @@ test('TransactionsTable supports Partial Swipe on the same card across multiple 
   expect(walletRows.find((w) => w.gateway === 'FINKEDA').totalBalance).toBe(29400);
   expect(walletRows.find((w) => w.gateway === 'N1 PAY').totalBalance).toBe(39200);
 
-  // 2. UI flow verify Partial Swipe (Same Card): 30k on FINKEDA then 40k on N1 PAY
+  // 2. UI flow verify "+ Add Swipe" modal adds remaining 40k part to N1 PAY on an existing partial swipe
+  const todayStr = new Date().toISOString().split('T')[0];
+  const partialTx = {
+    id: 905,
+    date: todayStr,
+    branch: 'Vijayawada',
+    client_name: 'G SANDEEP',
+    customer_name: 'Kiran',
+    last_4_digits: '4567',
+    payment_mode: 'FINKEDA',
+    sub_gateway: 'GOLD',
+    amount: '70000.00',
+    rate: '3.00',
+    wallet_settled: true,
+    settled_wallet_amount: '29400.00',
+    swipe_splits: [
+      { id: 1, gateway: 'FINKEDA', sub_gateway: 'GOLD', amount: 30000, settled_amount: 29400, date: todayStr },
+    ],
+    payout_splits: [],
+  };
+
   const getApiSpy = jest.spyOn(API, 'get').mockResolvedValue({
     data: {
       branch: 'Vijayawada',
@@ -3446,18 +3502,6 @@ test('TransactionsTable supports Partial Swipe on the same card across multiple 
         { gateway: 'FINKEDA', wallet_title: 'FINKEDA Wallet', total_balance: 29400 },
         { gateway: 'N1 PAY', wallet_title: 'N1 PAY Wallet', total_balance: 39200 },
       ],
-    },
-  });
-  const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
-  const postAxiosSpy = jest.spyOn(axios, 'post').mockResolvedValue({
-    data: {
-      id: 905,
-      wallet_settled: true,
-      settled_wallet_amount: '29400.00',
-      swipe_splits: [
-        { id: 1, gateway: 'FINKEDA', sub_gateway: 'GOLD', amount: 30000, settled_amount: 29400 },
-      ],
-      payout_splits: [],
     },
   });
   const patchAxiosSpy = jest.spyOn(axios, 'patch').mockResolvedValue({
@@ -3476,7 +3520,7 @@ test('TransactionsTable supports Partial Swipe on the same card across multiple 
   try {
     render(
       <TransactionsTable
-        transactions={[]}
+        transactions={[partialTx]}
         billingTransactions={[]}
         currentSheet="Vijayawada"
         role="staff"
@@ -3489,31 +3533,16 @@ test('TransactionsTable supports Partial Swipe on the same card across multiple 
       />
     );
 
+    // New Swipe Entry has NO "Partial Swipe (Same Card)" card, only Save button
     fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
-    fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
-    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), { target: { value: '4567' } });
-    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Kiran' } });
-    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '70000' } });
-    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '3' } });
+    expect(screen.queryByRole('button', { name: /Partial Swipe \(Same Card\)/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('save-swipe-to-wallet-btn')).toHaveTextContent(/^Save$/i);
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
 
-    // Switch to Partial Swipe (Same Card)
-    fireEvent.click(screen.getByRole('button', { name: /Partial Swipe \(Same Card\)/i }));
-
-    // Part 1: 30k on FINKEDA
-    fireEvent.change(screen.getByLabelText(/^Gateway/i), { target: { value: 'FINKEDA' } });
-    fireEvent.change(screen.getByLabelText(/Swipe Part Amount/i), { target: { value: '30000' } });
-    fireEvent.click(screen.getByTestId('add-swipe-split-btn'));
-
-    await waitFor(() => expect(postAxiosSpy).toHaveBeenCalledTimes(1));
-    expect(postAxiosSpy.mock.calls[0][1].swipe_splits).toEqual([
-      expect.objectContaining({ gateway: 'FINKEDA', amount: 30000 }),
-    ]);
-
-    // Gateway stays unlocked while ₹40,000 remains to swipe -> pick N1 PAY and click Fill Left ₹40,000
-    await waitFor(() => expect(screen.getByRole('button', { name: /Fill Left/i })).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText(/^Gateway/i), { target: { value: 'N1 PAY' } });
-    fireEvent.click(screen.getByRole('button', { name: /Fill Left/i }));
-    fireEvent.click(screen.getByTestId('add-swipe-split-btn'));
+    // Existing partial swipe row still supports "+ Add Swipe" for remaining 40k
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Swipe/i }));
+    fireEvent.change(screen.getByLabelText(/Swipe More Gateway/i), { target: { value: 'N1 PAY' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Swipe & Credit Wallet/i }));
 
     await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(1));
     const [patchUrl, patchPayload] = patchAxiosSpy.mock.calls[0];
@@ -3524,8 +3553,6 @@ test('TransactionsTable supports Partial Swipe on the same card across multiple 
     );
   } finally {
     getApiSpy.mockRestore();
-    getAxiosSpy.mockRestore();
-    postAxiosSpy.mockRestore();
     patchAxiosSpy.mockRestore();
   }
 });
