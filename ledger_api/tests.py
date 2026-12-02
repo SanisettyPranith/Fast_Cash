@@ -1805,6 +1805,101 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(bp_b['earned_balance'], 147000.0)
         self.assertEqual(bp_b['total_balance'], -3000.0)
 
+    def test_0025_sync_previous_swipe_and_c2c_wallet_profits_matches_each_tx_profit(self):
+        import importlib
+        from django.apps import apps
+
+        PlatformCharge.objects.create(
+            name='BANKPAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'QR', 'charge_percent': 2.0}],
+        )
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 2.0}],
+        )
+
+        # 1. Old Credit Swipe where 0020 had set settled=100,000 (orig=0) & empty payout_splits -> profit=1,000
+        tx1 = Transaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 11, 20),
+            client_name='Manohar',
+            customer_name='Hist Swipe 1',
+            payment_mode='BANKPAY',
+            amount='100000.00',
+            rate='3.00',
+            source_id='97000.00',
+            original_charges='0.00',
+            platform_charge='0.00',
+            profit_made='1000.00',
+            wallet_settled=True,
+            settled_wallet_amount='100000.00',
+            payout_splits=[],
+        )
+
+        # 2. Credit Swipe on 2026-12-02 skipped by 0023 (wallet_settled=True, payout_splits=[]) -> profit=1,200
+        tx2 = Transaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 12, 2),
+            client_name='Manohar',
+            customer_name='Today Earlier Swipe',
+            payment_mode='BANKPAY',
+            amount='100000.00',
+            rate='3.20',
+            source_id='96800.00',
+            original_charges='2.00',
+            platform_charge='0.00',
+            profit_made='1200.00',
+            wallet_settled=True,
+            settled_wallet_amount='98000.00',
+            payout_splits=[],
+        )
+
+        # 3. Legacy C2C where settled_wallet_amount was wrongly principal=50,000 & no payout_splits -> profit=500
+        c2c1 = CardToCardPayment.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 12, 2),
+            staff_name='Manohar',
+            customer_name='Hist C2C 1',
+            gateway='N1 PAY',
+            sub_gateway='N TRAVEL',
+            principal_amount='50000.00',
+            customer_charge_rate='3.00',
+            customer_payout_amount='48500.00',
+            our_charge_rate='0.00',
+            platform_charge='0.00',
+            profit_made='500.00',
+            wallet_settled=True,
+            settled_wallet_amount='50000.00',
+            payout_splits=[],
+        )
+
+        mig25 = importlib.import_module('ledger_api.migrations.0025_sync_previous_swipe_and_c2c_wallet_profits')
+        mig25.sync_previous_swipe_and_c2c_wallet_profits(apps, None)
+
+        tx1.refresh_from_db()
+        tx2.refresh_from_db()
+        c2c1.refresh_from_db()
+
+        self.assertEqual(float(tx1.settled_wallet_amount), 98000.0)
+        self.assertEqual(float(tx1.total_customer_paid), 97000.0)
+        self.assertEqual(float(tx2.settled_wallet_amount), 98000.0)
+        self.assertEqual(float(tx2.total_customer_paid), 96800.0)
+        self.assertEqual(float(c2c1.settled_wallet_amount), 49000.0)
+        self.assertEqual(float(c2c1.total_customer_paid), 48500.0)
+
+        w_res = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **self.admin_headers)
+        self.assertEqual(w_res.status_code, status.HTTP_200_OK)
+        bp = next(w for w in w_res.data['wallets'] if w['gateway'] == 'BANKPAY')
+        n1 = next(w for w in w_res.data['wallets'] if w['gateway'] == 'N1 PAY')
+        # BANKPAY = tx1 profit (1,000) + tx2 profit (1,200) = 2,200
+        self.assertEqual(bp['total_balance'], 2200.0)
+        # N1 PAY = c2c1 profit (500) = 500
+        self.assertEqual(n1['total_balance'], 500.0)
+
 
 
 

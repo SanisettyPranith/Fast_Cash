@@ -720,10 +720,6 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 verified_str = str(norm.get('card_verified') or '').upper()
                 is_verified_val = verified_str in ['TRUE', 'VERIFIED', '1', 'YES', 'CHECKED']
 
-                settled_amt_val = max(
-                    Decimal('0.00'),
-                    (amount_val - (amount_val * (orig_charges_val / Decimal('100'))) - plat_charge_val).quantize(Decimal('0.01')),
-                )
                 cust_amt_val = parse_decimal_safe(source_id_val)
                 if cust_amt_val <= Decimal('0.00') and amount_val > Decimal('0.00'):
                     cust_amt_val = max(
@@ -731,6 +727,16 @@ class TransactionViewSet(viewsets.ModelViewSet):
                         (amount_val - (amount_val * (rate_val / Decimal('100')))).quantize(Decimal('0.01')),
                     )
                     source_id_val = str(cust_amt_val)
+                if orig_charges_val == Decimal('0.00') and plat_charge_val == Decimal('0.00') and cust_amt_val > Decimal('0.00') and profit_val != Decimal('0.00'):
+                    settled_amt_val = max(
+                        Decimal('0.00'),
+                        (cust_amt_val + profit_val).quantize(Decimal('0.01')),
+                    )
+                else:
+                    settled_amt_val = max(
+                        Decimal('0.00'),
+                        (amount_val - (amount_val * (orig_charges_val / Decimal('100'))) - plat_charge_val).quantize(Decimal('0.01')),
+                    )
                 csv_payout_splits = (
                     [{
                         'gateway': payment_mode_val.strip().upper() or 'OTHER',
