@@ -94,6 +94,14 @@ class BillingTransaction(models.Model):
     total_customer_charges = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
     charges_payment_mode = models.CharField(max_length=30, blank=True, default='')
 
+    # Customer Payout from Website Wallet (Section 4)
+    customer_payout_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    payout_gateway = models.CharField(max_length=100, blank=True, default='')
+    payout_dest = models.CharField(max_length=150, blank=True, default='')
+    payout_splits = models.JSONField(default=list, blank=True)
+    total_customer_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+
     remarks = models.CharField(max_length=255, blank=True, default='NOT ANSWER')
     is_verified = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)

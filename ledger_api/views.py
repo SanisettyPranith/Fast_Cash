@@ -1005,6 +1005,32 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 'Access Restricted: Credit Bill Payment is restricted to Team Leads and Administrators unless granted by Admin.'
             )
 
+    def _compute_customer_payout_summary(self, cust_amt, raw_splits, fallback_date='', default_user=''):
+        cust_amt_dec = max(Decimal('0.00'), Decimal(str(cust_amt or 0)).quantize(Decimal('0.01')))
+        clean_splits = []
+        total_paid = Decimal('0.00')
+        if isinstance(raw_splits, list):
+            for s in raw_splits:
+                if not isinstance(s, dict):
+                    continue
+                amt = parse_decimal_safe(s.get('amount'))
+                if amt <= Decimal('0.00'):
+                    continue
+                amt_q = amt.quantize(Decimal('0.01'))
+                clean_splits.append({
+                    'gateway': str(s.get('gateway') or '').strip().upper() or 'OTHER',
+                    'payment_method': str(s.get('payment_method') or 'IMPS').strip().upper(),
+                    'amount': float(amt_q),
+                    'date': str(s.get('date') or fallback_date or datetime.date.today().isoformat()).strip(),
+                    'added_by': str(s.get('added_by') or default_user or '').strip(),
+                })
+                total_paid += amt_q
+        total_paid = total_paid.quantize(Decimal('0.01'))
+        if cust_amt_dec <= Decimal('0.00') and total_paid > Decimal('0.00'):
+            cust_amt_dec = total_paid
+        pending = max(Decimal('0.00'), (cust_amt_dec - total_paid).quantize(Decimal('0.01')))
+        return cust_amt_dec, clean_splits, total_paid, pending
+
     def perform_create(self, serializer):
         self._ensure_billing_access(self.request)
         role, user_branch, username = get_requester_info(self.request)
@@ -1045,20 +1071,122 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
         swipes = serializer.validated_data.get('swipe_splits')
         if swipes is not None:
             extra_kwargs['swipe_splits'] = self._enrich_swipe_splits(swipes, role)
+        if 'payout_splits' in self.request.data or 'customer_payout_amount' in self.request.data:
+            raw_p_splits = serializer.validated_data.get('payout_splits') or []
+            raw_cust_amt = serializer.validated_data.get('customer_payout_amount') or 0
+            bill_dt = serializer.validated_data.get('date') or datetime.date.today()
+            dt_str = bill_dt.isoformat() if hasattr(bill_dt, 'isoformat') else str(bill_dt)
+            cust_amt_dec, clean_p, tot_paid, pend = self._compute_customer_payout_summary(
+                raw_cust_amt, raw_p_splits, fallback_date=dt_str, default_user=username
+            )
+            extra_kwargs['customer_payout_amount'] = cust_amt_dec
+            extra_kwargs['payout_splits'] = clean_p
+            extra_kwargs['total_customer_paid'] = tot_paid
+            extra_kwargs['pending_customer_payout'] = pend
+            if clean_p and not serializer.validated_data.get('payout_dest'):
+                extra_kwargs['payout_dest'] = ', '.join(dict.fromkeys(s['payment_method'] for s in clean_p if s.get('payment_method')))
+            if clean_p and not serializer.validated_data.get('payout_gateway'):
+                extra_kwargs['payout_gateway'] = clean_p[0]['gateway']
         obj = serializer.save(**extra_kwargs)
         explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
         self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
 
     def perform_update(self, serializer):
         self._ensure_billing_access(self.request)
-        role, _, _ = get_requester_info(self.request)
+        role, _, username = get_requester_info(self.request)
+        instance = serializer.instance
+        extra_kwargs = {}
         swipes = serializer.validated_data.get('swipe_splits')
         if swipes is not None:
-            obj = serializer.save(swipe_splits=self._enrich_swipe_splits(swipes, role))
-        else:
-            obj = serializer.save()
+            extra_kwargs['swipe_splits'] = self._enrich_swipe_splits(swipes, role)
+        if 'payout_splits' in self.request.data or 'customer_payout_amount' in self.request.data:
+            raw_p_splits = (
+                serializer.validated_data.get('payout_splits')
+                if 'payout_splits' in self.request.data
+                else (instance.payout_splits or [])
+            )
+            raw_cust_amt = (
+                serializer.validated_data.get('customer_payout_amount')
+                if 'customer_payout_amount' in self.request.data
+                else instance.customer_payout_amount
+            )
+            bill_dt = serializer.validated_data.get('date', instance.date) or datetime.date.today()
+            dt_str = bill_dt.isoformat() if hasattr(bill_dt, 'isoformat') else str(bill_dt)
+            cust_amt_dec, clean_p, tot_paid, pend = self._compute_customer_payout_summary(
+                raw_cust_amt, raw_p_splits, fallback_date=dt_str, default_user=username
+            )
+            extra_kwargs['customer_payout_amount'] = cust_amt_dec
+            extra_kwargs['payout_splits'] = clean_p
+            extra_kwargs['total_customer_paid'] = tot_paid
+            extra_kwargs['pending_customer_payout'] = pend
+            if clean_p and 'payout_dest' not in self.request.data:
+                extra_kwargs['payout_dest'] = ', '.join(dict.fromkeys(s['payment_method'] for s in clean_p if s.get('payment_method')))
+            if clean_p and 'payout_gateway' not in self.request.data:
+                extra_kwargs['payout_gateway'] = clean_p[0]['gateway']
+        obj = serializer.save(**extra_kwargs)
         explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
         self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
+
+    @action(detail=True, methods=['post'], url_path='add-payout')
+    def add_payout(self, request, pk=None):
+        """Record a customer payout installment sent from a Billing Website Wallet against pending payout."""
+        self._ensure_billing_access(request)
+        bill = self.get_object()
+        _, _, username = get_requester_info(request)
+
+        gateway = str(request.data.get('gateway') or '').strip().upper()
+        payment_method = str(request.data.get('payment_method') or '').strip().upper() or 'IMPS'
+        amt = parse_decimal_safe(request.data.get('amount')).quantize(Decimal('0.01'))
+        date_str = str(request.data.get('date') or datetime.date.today().isoformat()).strip()
+        added_by = str(request.data.get('added_by') or username or bill.employee_name or '').strip()
+
+        if not gateway:
+            return Response({'detail': 'Please select which Website Wallet you are paying from.'}, status=status.HTTP_400_BAD_REQUEST)
+        if amt <= Decimal('0.00'):
+            return Response({'detail': 'Payout amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        cust_amt = Decimal(str(bill.customer_payout_amount or 0)).quantize(Decimal('0.01'))
+        existing_splits = list(bill.payout_splits) if isinstance(bill.payout_splits, list) else []
+        current_paid = sum((parse_decimal_safe(s.get('amount')) for s in existing_splits if isinstance(s, dict)), Decimal('0.00')).quantize(Decimal('0.01'))
+        current_pending = max(Decimal('0.00'), (cust_amt - current_paid).quantize(Decimal('0.01')))
+        if current_pending <= Decimal('0.00') and Decimal(str(bill.pending_customer_payout or 0)) > Decimal('0.00'):
+            current_pending = Decimal(str(bill.pending_customer_payout)).quantize(Decimal('0.01'))
+
+        if cust_amt > Decimal('0.00') and amt > current_pending + Decimal('0.01'):
+            return Response({
+                'detail': f'Cannot pay ₹{amt} — pending amount to customer is only ₹{current_pending}.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        existing_splits.append({
+            'gateway': gateway,
+            'payment_method': payment_method,
+            'amount': float(amt),
+            'date': date_str,
+            'added_by': added_by,
+        })
+        new_total_paid = (current_paid + amt).quantize(Decimal('0.01'))
+        if cust_amt <= Decimal('0.00'):
+            cust_amt = new_total_paid
+        new_pending = max(Decimal('0.00'), (cust_amt - new_total_paid).quantize(Decimal('0.01')))
+
+        bill.customer_payout_amount = cust_amt
+        bill.payout_splits = existing_splits
+        bill.total_customer_paid = new_total_paid
+        bill.pending_customer_payout = new_pending
+        if payment_method and not bill.payout_dest:
+            bill.payout_dest = payment_method
+        if not bill.payout_gateway:
+            bill.payout_gateway = gateway
+        bill.save(update_fields=[
+            'customer_payout_amount',
+            'payout_splits',
+            'total_customer_paid',
+            'pending_customer_payout',
+            'payout_dest',
+            'payout_gateway',
+        ])
+        serializer = self.get_serializer(bill)
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
     def perform_destroy(self, instance):
         self._ensure_billing_access(self.request)
@@ -2431,6 +2559,17 @@ def gateway_wallets_view(request):
                 if amt <= 0:
                     continue
                 bkt = _ensure(sp.get('gateway') or bill.mode_of_pay or 'OTHER')
+                bkt['paid_out'] = round(bkt['paid_out'] + amt, 2)
+                bkt['total_balance'] = round(bkt['total_balance'] - amt, 2)
+
+            p_splits = bill.payout_splits if isinstance(bill.payout_splits, list) else []
+            for sp in p_splits:
+                if not isinstance(sp, dict):
+                    continue
+                amt = float(sp.get('amount') or 0)
+                if amt <= 0:
+                    continue
+                bkt = _ensure(sp.get('gateway') or bill.payout_gateway or bill.mode_of_pay or 'OTHER')
                 bkt['paid_out'] = round(bkt['paid_out'] + amt, 2)
                 bkt['total_balance'] = round(bkt['total_balance'] - amt, 2)
 

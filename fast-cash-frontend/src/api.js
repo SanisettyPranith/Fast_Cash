@@ -79,6 +79,7 @@ export const deletePlatformCharge = (id) => API.delete(`platform-charges/${id}/`
 export const getBillingTransactions = (params) => API.get('billing/', { params });
 export const createBillingTransaction = (data) => API.post('billing/', data);
 export const updateBillingTransaction = (id, data) => API.patch(`billing/${id}/`, data);
+export const addBillingPayout = (id, data) => API.post(`billing/${id}/add-payout/`, data);
 export const deleteBillingTransaction = (id) => API.delete(`billing/${id}/`);
 
 export const getBillingApprovals = (params) => API.get('billing-approvals/', { params });

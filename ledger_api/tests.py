@@ -1995,6 +1995,64 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertIn('Wallet Audit Summary', out.getvalue())
         self.assertIn('DIGISEVA', out.getvalue())
 
+    def test_billing_customer_payout_deducts_from_billing_wallet_and_supports_add_payout(self):
+        PlatformCharge.objects.create(
+            name='BANKPAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'QR', 'charge_percent': 2.0}],
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'team_lead',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'kiranlead',
+        }
+        # 1. Create Bill + Pay 50k from BANKPAY + Swipe 100k on BANKPAY (+98k) => +48k remaining
+        b_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'employee_name': 'Kiran Lead',
+            'customer_name': 'Roll Payout Cust',
+            'customer_phone': '9876543210',
+            'total_bill_amount': '100000.00',
+            'bill_splits': [{'id': 1, 'gateway': 'BANKPAY', 'amount': 50000}],
+            'swipe_splits': [{'id': 1, 'gateway': 'BANKPAY', 'sub_gateway': 'QR', 'amount': 100000, 'cust_rate': 3.0}],
+        }, format='json', **staff_headers)
+        self.assertEqual(b_res.status_code, status.HTTP_201_CREATED)
+        bill_id = b_res.data['id']
+
+        w1 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **staff_headers)
+        bp1 = next(w for w in w1.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bp1['total_balance'], 48000.0)
+
+        # 2. Section 4: Pay 30k now out of 47k customer payout (leaving 17k pending)
+        p1 = self.client.patch(f'/api/billing/{bill_id}/', {
+            'customer_payout_amount': '47000.00',
+            'payout_gateway': 'BANKPAY',
+            'payout_dest': 'IMPS',
+            'payout_splits': [{'gateway': 'BANKPAY', 'payment_method': 'IMPS', 'amount': 30000}],
+        }, format='json', **staff_headers)
+        self.assertEqual(p1.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(p1.data['total_customer_paid']), 30000.0)
+        self.assertEqual(float(p1.data['pending_customer_payout']), 17000.0)
+
+        w2 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **staff_headers)
+        bp2 = next(w for w in w2.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bp2['total_balance'], 18000.0)
+
+        # 3. Pay remaining 17k via add-payout -> BANKPAY wallet ends at 1,000.00
+        p2 = self.client.post(f'/api/billing/{bill_id}/add-payout/', {
+            'gateway': 'BANKPAY',
+            'payment_method': 'UPI',
+            'amount': '17000.00',
+        }, format='json', **staff_headers)
+        self.assertEqual(p2.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(p2.data['total_customer_paid']), 47000.0)
+        self.assertEqual(float(p2.data['pending_customer_payout']), 0.0)
+
+        w3 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **staff_headers)
+        bp3 = next(w for w in w3.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bp3['total_balance'], 1000.0)
+
 
 
 

@@ -3120,8 +3120,10 @@ test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves
   expect(screen.getByRole('button', { name: /📱 Central QR/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /📝 Debts/i })).toBeInTheDocument();
   const sec3Heading = screen.getByText(/3\. Customer Charges to Collect & Payment Status/i);
-  const sec4Heading = screen.getByText(/4\. Customer & Card Reference Information/i);
+  const sec4Heading = screen.getByText(/4\. How Are You Paying the Customer\?/i);
+  const sec5Heading = screen.getByText(/5\. Customer & Card Reference Information/i);
   expect(sec3Heading.compareDocumentPosition(sec4Heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(sec4Heading.compareDocumentPosition(sec5Heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   unmountBill();
 
   // 3. DebtsManager combines two different-date DEBTS bills (5k + 2k = 7k) for same customer & locks Staff Name to login user
@@ -4183,6 +4185,90 @@ test('Customer lookup does not auto-fill mismatched customer or card details whe
     expect(nameInput.value).toBe('PRANITH');
   } finally {
     getSpy.mockRestore();
+  }
+});
+
+test('BillingManager Section 4 deducts Customer Payout from selected Website Wallet and moves Customer Info to Section 5', async () => {
+  const axios = require('axios');
+  const API = require('./api').default;
+  const { computeGatewayWalletProfits } = require('./components/GatewayWalletProfitGrid');
+
+  // 1. Unit verify computeGatewayWalletProfits (BILLING scope) deducts payout_splits from website wallet
+  const billWallets = computeGatewayWalletProfits({
+    billingTransactions: [
+      {
+        id: 201,
+        date: new Date().toISOString().split('T')[0],
+        bill_splits: [{ id: 1, gateway: 'BANKPAY', amount: 50000 }],
+        swipe_splits: [{ id: 1, gateway: 'BANKPAY', amount: 100000, settled_amount: 98000 }],
+        payout_splits: [{ gateway: 'BANKPAY', payment_method: 'IMPS', amount: 47000 }],
+      },
+    ],
+    walletScope: 'BILLING',
+  });
+  const bpWallet = billWallets.find((w) => w.gateway === 'BANKPAY');
+  expect(bpWallet.earnedBalance).toBe(98000);
+  expect(bpWallet.paidOut).toBe(97000);
+  expect(bpWallet.totalBalance).toBe(1000);
+
+  // 2. UI verify Section 4 (How Are You Paying the Customer?) & Section 5 (Customer & Card Reference Information)
+  const getApiSpy = jest.spyOn(API, 'get').mockResolvedValue({
+    data: {
+      branch: 'Vijayawada',
+      wallets: [{ gateway: 'BANKPAY', wallet_title: 'BANKPAY Wallet', total_balance: 48000 }],
+    },
+  });
+  const patchAxiosSpy = jest.spyOn(axios, 'patch').mockResolvedValue({
+    data: {
+      id: 201,
+      payout_splits: [{ gateway: 'BANKPAY', payment_method: 'IMPS', amount: 47000 }],
+    },
+  });
+
+  try {
+    render(
+      <BillingManager
+        billingTransactions={[
+          {
+            id: 201,
+            branch: 'Vijayawada',
+            date: new Date().toISOString().split('T')[0],
+            employee_name: 'Kiran Lead',
+            customer_name: 'Ravi',
+            total_bill_amount: '100000.00',
+            total_paid_amount: '50000.00',
+            pending_amount: '50000.00',
+            total_swipe_amount: '100000.00',
+            bill_splits: [{ id: 1, gateway: 'BANKPAY', amount: 50000 }],
+            swipe_splits: [{ id: 1, gateway: 'BANKPAY', amount: 100000, settled_amount: 98000 }],
+          },
+        ]}
+        activeBranch="Vijayawada"
+        role="team_lead"
+        currentUser="Kiran Lead"
+        platformCharges={[{ name: 'BANKPAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'QR', charge_percent: 2.0 }] }]}
+        reloadData={jest.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+
+    const sec4 = screen.getByText(/4\. How Are You Paying the Customer\?/i);
+    const sec5 = screen.getByText(/5\. Customer & Card Reference Information/i);
+    expect(sec4.compareDocumentPosition(sec5) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/Send Money From Website Wallet/i), { target: { value: 'BANKPAY' } });
+    fireEvent.change(screen.getByLabelText(/Customer Payout Payment Method/i), { target: { value: 'IMPS' } });
+    fireEvent.change(screen.getByLabelText(/Customer Payout Amount/i), { target: { value: '47000' } });
+    fireEvent.click(screen.getByTestId('billing-save-payout-btn'));
+
+    await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(1));
+    expect(patchAxiosSpy.mock.calls[0][1].payout_splits).toEqual([
+      expect.objectContaining({ gateway: 'BANKPAY', payment_method: 'IMPS', amount: 47000 }),
+    ]);
+  } finally {
+    getApiSpy.mockRestore();
+    patchAxiosSpy.mockRestore();
   }
 });
 

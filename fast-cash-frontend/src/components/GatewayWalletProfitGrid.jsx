@@ -101,6 +101,16 @@ export function computeGatewayWalletProfits({
         bkt.totalBalance -= amt;
       });
 
+      const pSplits = Array.isArray(bill.payout_splits) ? bill.payout_splits : [];
+      pSplits.forEach((sp) => {
+        if (!sp || typeof sp !== 'object') return;
+        const amt = Number(sp.amount || 0);
+        if (amt <= 0) return;
+        const bkt = ensureBucket(sp.gateway || bill.payout_gateway || bill.mode_of_pay || 'OTHER');
+        bkt.paidOut += amt;
+        bkt.totalBalance -= amt;
+      });
+
       const splits = Array.isArray(bill.swipe_splits) ? bill.swipe_splits : [];
       if (splits.length > 0) {
         splits.forEach((sw) => {
@@ -306,8 +316,19 @@ export default function GatewayWalletProfitGrid({
           Number(c.total_customer_paid || 0) +
           (Array.isArray(c.payout_splits) ? c.payout_splits.length : 0),
         0
+      ) +
+      (billingTransactions || []).reduce(
+        (acc, b) =>
+          acc +
+          Number(b.total_paid_amount || 0) +
+          Number(b.total_swipe_amount || 0) +
+          Number(b.total_customer_paid || 0) +
+          (Array.isArray(b.bill_splits) ? b.bill_splits.length : 0) +
+          (Array.isArray(b.swipe_splits) ? b.swipe_splits.length : 0) +
+          (Array.isArray(b.payout_splits) ? b.payout_splits.length : 0),
+        0
       ),
-    [transactions, cardToCardPayments]
+    [transactions, cardToCardPayments, billingTransactions]
   );
 
   useEffect(() => {
