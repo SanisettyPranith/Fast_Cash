@@ -4390,15 +4390,29 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
       { id: 3, gateway: 'BANKPAY', amount: 50000 },
     ],
   };
+  const pendingPayoutTx = {
+    id: 703,
+    date: todayStr,
+    branch: 'Vijayawada',
+    client_name: 'Pranith',
+    customer_name: 'Syed Muzeeb',
+    last_4_digits: '5678',
+    payment_mode: 'BANKPAY',
+    amount: '100000.00',
+    source_id: '97400.00',
+    pending_customer_payout: '97400.00',
+    swipe_splits: [],
+  };
+  const pendingResumeSpy = jest.fn();
   const { unmount: unmountPending } = render(
     <PendingTransactions
       drafts={[]}
-      transactions={[partialMultiTx]}
+      transactions={[partialMultiTx, pendingPayoutTx]}
       billingTransactions={[]}
       activeBranch="Vijayawada"
       role="staff"
       currentUser="Pranith"
-      onResume={jest.fn()}
+      onResume={pendingResumeSpy}
       onReload={jest.fn()}
     />
   );
@@ -4406,6 +4420,15 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
   expect(screen.getByText(/Karthik \[5544\]/i)).toBeInTheDocument();
   expect(screen.getByText(/₹1,50,000\.00 \(3 splits\)/i)).toBeInTheDocument();
   expect(screen.queryByText(/power[- ]?cut/i)).not.toBeInTheDocument();
+
+  const pendingEditBtns = screen.getAllByRole('button', { name: /Edit/i });
+  expect(pendingEditBtns.length).toBe(2);
+  fireEvent.click(pendingEditBtns[1]);
+  expect(pendingResumeSpy).toHaveBeenCalledWith({
+    targetTab: 'transactions',
+    tx: pendingPayoutTx,
+    action: 'edit',
+  });
   unmountPending();
 
   // 3. TransactionsTable: Multiple Swipes limit guard + completing splits unlocks Payout with Bank Account Details & Cash

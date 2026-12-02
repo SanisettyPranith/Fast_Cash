@@ -191,7 +191,16 @@ export default function PendingTransactions({
                     <td className="p-3 text-right font-extrabold text-purple-700">
                       {formatINR(remainingSwipe)}
                     </td>
-                    <td className="p-3 text-right whitespace-nowrap">
+                    <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onResume && onResume({ targetTab: 'transactions', tx, action: 'edit' })
+                        }
+                        className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 cursor-pointer"
+                      >
+                        ✏️ Edit
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
@@ -256,7 +265,16 @@ export default function PendingTransactions({
                     <td className="p-3 text-right font-extrabold text-amber-700">
                       {formatINR(pendingPayout)}
                     </td>
-                    <td className="p-3 text-right whitespace-nowrap">
+                    <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onResume && onResume({ targetTab: 'transactions', tx, action: 'edit' })
+                        }
+                        className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 cursor-pointer"
+                      >
+                        ✏️ Edit
+                      </button>
                       <button
                         type="button"
                         onClick={() =>
