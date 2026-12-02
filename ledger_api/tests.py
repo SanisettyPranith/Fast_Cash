@@ -1930,6 +1930,71 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         # N1 PAY = c2c1 profit (500) = 500
         self.assertEqual(n1['total_balance'], 500.0)
 
+    def test_0026_fix_negative_wallet_discrepancies_and_audit_command(self):
+        import importlib
+        import io
+        from django.apps import apps
+        from django.core.management import call_command
+
+        # 1. Transaction where rate=0 while source_id=97,000 -> profit_made had become -1,600 and 0025 lowered settled to 95,400
+        tx_neg = Transaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 11, 25),
+            client_name='Manohar',
+            customer_name='Digiseva Fix',
+            payment_mode='DIGISEVA',
+            amount='100000.00',
+            rate='0.00',
+            source_id='97000.00',
+            original_charges='1.60',
+            platform_charge='20.00',
+            profit_made='-1620.00',
+            wallet_settled=True,
+            settled_wallet_amount='95380.00',
+            payout_splits=[{'gateway': 'DIGISEVA', 'payment_method': 'IMPS', 'amount': 97000, 'added_by': 'Backfill'}],
+            total_customer_paid='97000.00',
+        )
+
+        # 2. Partial swipe (50k out of 100k) where 0025 backfilled full 97k payout
+        tx_partial = Transaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 12, 2),
+            client_name='Manohar',
+            customer_name='Partial Fix',
+            payment_mode='N1 PAY',
+            amount='100000.00',
+            rate='3.00',
+            source_id='97000.00',
+            wallet_settled=True,
+            settled_wallet_amount='49000.00',
+            swipe_splits=[{'id': 1, 'gateway': 'N1 PAY', 'amount': 50000, 'settled_amount': 49000}],
+            payout_splits=[{'gateway': 'N1 PAY', 'payment_method': 'IMPS', 'amount': 97000, 'added_by': 'Backfill'}],
+            total_customer_paid='97000.00',
+        )
+
+        mig26 = importlib.import_module('ledger_api.migrations.0026_fix_negative_wallet_discrepancies')
+        mig26.fix_negative_wallet_discrepancies(apps, None)
+
+        tx_neg.refresh_from_db()
+        tx_partial.refresh_from_db()
+
+        self.assertEqual(float(tx_neg.rate), 3.0)
+        self.assertEqual(float(tx_neg.settled_wallet_amount), 98380.0)
+        self.assertEqual(float(tx_neg.profit_made), 1380.0)
+        self.assertEqual(float(tx_partial.total_customer_paid), 48500.0)
+        self.assertEqual(float(tx_partial.pending_customer_payout), 48500.0)
+
+        w_res = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **self.admin_headers)
+        dg = next(w for w in w_res.data['wallets'] if w['gateway'] == 'DIGISEVA')
+        n1 = next(w for w in w_res.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(dg['total_balance'], 1380.0)
+        self.assertEqual(n1['total_balance'], 500.0)
+
+        out = io.StringIO()
+        call_command('audit_wallets', branch='Vijayawada', stdout=out)
+        self.assertIn('Wallet Audit Summary', out.getvalue())
+        self.assertIn('DIGISEVA', out.getvalue())
+
 
 
 
