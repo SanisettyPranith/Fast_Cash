@@ -1798,7 +1798,6 @@ function AddBillingModal({
                 <label className="block text-xs font-bold uppercase text-slate-700">
                   Customer Mobile Number *
                 </label>
-                <span className="text-[10px] text-indigo-600 font-bold">1st Priority</span>
               </div>
               <input
                 type="tel"
@@ -1829,7 +1828,6 @@ function AddBillingModal({
                       + New Card
                     </button>
                   )}
-                  <span className="text-[10px] text-indigo-600 font-bold">Mandatory</span>
                 </div>
               </div>
               <input

@@ -38,16 +38,35 @@ export default function PendingTransactions({
   const [discardingKey, setDiscardingKey] = useState('');
   const showBillingItems = role !== 'staff' || Boolean(canAccessBilling);
 
-  const incompleteSwipes = useMemo(() => {
+  const pendingMultipleSwipes = useMemo(() => {
+    return (transactions || [])
+      .map((tx) => {
+        const splits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+        if (splits.length === 0) return null;
+        const swipedTotal = splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+        const remainingSwipe = Math.max(0, Number(tx.amount || 0) - swipedTotal);
+        if (remainingSwipe <= 0.01) return null;
+        return {
+          tx,
+          splitsCount: splits.length,
+          swipedTotal,
+          remainingSwipe,
+        };
+      })
+      .filter(Boolean);
+  }, [transactions]);
+
+  const pendingCustomerPayouts = useMemo(() => {
     return (transactions || [])
       .map((tx) => {
         const pendingPayout = Number(tx.pending_customer_payout || 0);
+        if (pendingPayout <= 0.01) return null;
         const splits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
         const swipedTotal = splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
         const remainingSwipe =
           splits.length > 0 ? Math.max(0, Number(tx.amount || 0) - swipedTotal) : 0;
-        if (pendingPayout <= 0.01 && remainingSwipe <= 0.01) return null;
-        return { tx, pendingPayout, remainingSwipe };
+        if (remainingSwipe > 0.01) return null; // Shown under Pending Multiple Swipes until fully swiped
+        return { tx, pendingPayout };
       })
       .filter(Boolean);
   }, [transactions]);
@@ -69,7 +88,7 @@ export default function PendingTransactions({
 
   const handleDiscardDraft = async (draft) => {
     if (!draft?.draft_key) return;
-    if (!window.confirm('Discard this auto-saved pending draft?')) return;
+    if (!window.confirm('Discard this saved draft entry?')) return;
     setDiscardingKey(draft.draft_key);
     try {
       removeLocalPendingDraft(draft.draft_key);
@@ -93,7 +112,11 @@ export default function PendingTransactions({
     onResume({ targetTab, draft });
   };
 
-  const totalPendingCount = drafts.length + incompleteSwipes.length + incompleteBills.length;
+  const totalPendingCount =
+    pendingMultipleSwipes.length +
+    pendingCustomerPayouts.length +
+    incompleteBills.length +
+    drafts.length;
 
   return (
     <div className="space-y-5">
@@ -102,14 +125,14 @@ export default function PendingTransactions({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg sm:text-xl font-bold text-slate-900">
-              ⏳ Pending Transactions &amp; Power-Cut Recovery ({activeBranch})
+              ⏳ Pending Transactions ({activeBranch})
             </h3>
             <span className="text-[10px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 rounded-full">
               {totalPendingCount} Pending
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Any swipe or transfer entry interrupted by a power cut or browser close is auto-saved here so you can resume right where you left off.
+            Review and complete pending multiple swipes, pending customer payouts, credit bill payment cases, and saved drafts under each section.
           </p>
         </div>
 
@@ -124,18 +147,216 @@ export default function PendingTransactions({
         </button>
       </div>
 
-      {/* Section 1: Auto-Saved Interrupted Entry Drafts */}
+      {/* Section 1: Pending Multiple Swipes */}
+      <div className="bg-white rounded-xl shadow-sm border border-purple-200 p-4 sm:p-6 space-y-4">
+        <div className="border-b border-slate-100 pb-3">
+          <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <span>💳 Pending in Multiple Swipes</span>
+            <span className="text-xs font-bold bg-purple-50 text-purple-800 border border-purple-200 px-2 py-0.5 rounded-full">
+              {pendingMultipleSwipes.length}
+            </span>
+          </h4>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Multiple-swipe transactions where the total swiped amount has not yet reached the Principal Amount limit.
+          </p>
+        </div>
+
+        {pendingMultipleSwipes.length > 0 ? (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-900 text-white uppercase text-[11px]">
+                <tr>
+                  <th className="p-3">Date</th>
+                  <th className="p-3">Staff</th>
+                  <th className="p-3">Customer</th>
+                  <th className="p-3 text-right">Principal Limit (₹)</th>
+                  <th className="p-3 text-right">Swiped Done</th>
+                  <th className="p-3 text-right">Remaining to Swipe</th>
+                  <th className="p-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pendingMultipleSwipes.map(({ tx, splitsCount, swipedTotal, remainingSwipe }) => (
+                  <tr key={tx.id} className="hover:bg-slate-50">
+                    <td className="p-3 font-mono">{tx.date}</td>
+                    <td className="p-3 font-bold uppercase">{tx.client_name || '—'}</td>
+                    <td className="p-3 font-semibold">
+                      {tx.customer_name || '—'}
+                      {tx.last_4_digits ? ` [${tx.last_4_digits}]` : ''}
+                    </td>
+                    <td className="p-3 text-right font-bold">{formatINR(tx.amount)}</td>
+                    <td className="p-3 text-right font-bold text-emerald-700">
+                      {formatINR(swipedTotal)} ({splitsCount} {splitsCount === 1 ? 'split' : 'splits'})
+                    </td>
+                    <td className="p-3 text-right font-extrabold text-purple-700">
+                      {formatINR(remainingSwipe)}
+                    </td>
+                    <td className="p-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onResume && onResume({ targetTab: 'transactions', tx, action: 'swipe_more' })
+                        }
+                        className="px-3 py-1 rounded-md text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white cursor-pointer"
+                      >
+                        💳 + Add Swipe
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
+            No pending multiple-swipe transactions.
+          </div>
+        )}
+      </div>
+
+      {/* Section 2: Pending Customer Payouts */}
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
+        <div className="border-b border-slate-100 pb-3">
+          <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <span>💸 Pending Customer Payouts</span>
+            <span className="text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full">
+              {pendingCustomerPayouts.length}
+            </span>
+          </h4>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Completed swipe entries with remaining customer payout balance to send.
+          </p>
+        </div>
+
+        {pendingCustomerPayouts.length > 0 ? (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-900 text-white uppercase text-[11px]">
+                <tr>
+                  <th className="p-3">Date</th>
+                  <th className="p-3">Staff</th>
+                  <th className="p-3">Customer</th>
+                  <th className="p-3">Gateway</th>
+                  <th className="p-3 text-right">Principal (₹)</th>
+                  <th className="p-3 text-right">Pending Payout</th>
+                  <th className="p-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pendingCustomerPayouts.map(({ tx, pendingPayout }) => (
+                  <tr key={tx.id} className="hover:bg-slate-50">
+                    <td className="p-3 font-mono">{tx.date}</td>
+                    <td className="p-3 font-bold uppercase">{tx.client_name || '—'}</td>
+                    <td className="p-3 font-semibold">
+                      {tx.customer_name || '—'}
+                      {tx.last_4_digits ? ` [${tx.last_4_digits}]` : ''}
+                    </td>
+                    <td className="p-3 font-bold">{tx.payment_mode || '—'}</td>
+                    <td className="p-3 text-right font-bold">{formatINR(tx.amount)}</td>
+                    <td className="p-3 text-right font-extrabold text-amber-700">
+                      {formatINR(pendingPayout)}
+                    </td>
+                    <td className="p-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onResume && onResume({ targetTab: 'transactions', tx, action: 'pay_pending' })
+                        }
+                        className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                      >
+                        💸 Pay Pending
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
+            No pending customer payouts in Credit Swipe.
+          </div>
+        )}
+      </div>
+
+      {/* Section 3: Pending Credit Bill Payments (if authorized) */}
+      {showBillingItems && (
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
+          <div className="border-b border-slate-100 pb-3">
+            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <span>🧾 Pending Credit Bill Payments</span>
+              <span className="text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
+                {incompleteBills.length}
+              </span>
+            </h4>
+          </div>
+
+          {incompleteBills.length > 0 ? (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left text-xs text-slate-700">
+                <thead className="bg-slate-900 text-white uppercase text-[11px]">
+                  <tr>
+                    <th className="p-3">Date</th>
+                    <th className="p-3">Staff</th>
+                    <th className="p-3">Customer</th>
+                    <th className="p-3 text-right">Bill Due (₹)</th>
+                    <th className="p-3 text-right">Pending Due</th>
+                    <th className="p-3 text-right">Left to Swipe</th>
+                    <th className="p-3 text-right">Resume</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {incompleteBills.map(({ bill, pendingDue, remainingSwipe }) => (
+                    <tr key={bill.id} className="hover:bg-slate-50">
+                      <td className="p-3 font-mono">{bill.date}</td>
+                      <td className="p-3 font-bold uppercase">{bill.employee_name || '—'}</td>
+                      <td className="p-3 font-semibold">
+                        {bill.customer_name || '—'}
+                        {bill.cc_last_4 ? ` [${bill.cc_last_4}]` : ''}
+                      </td>
+                      <td className="p-3 text-right font-bold">{formatINR(bill.total_bill_amount)}</td>
+                      <td className="p-3 text-right font-extrabold text-amber-700">
+                        {pendingDue > 0.01 ? formatINR(pendingDue) : '—'}
+                      </td>
+                      <td className="p-3 text-right font-extrabold text-purple-700">
+                        {remainingSwipe > 0.01 ? formatINR(remainingSwipe) : '—'}
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onResume && onResume({ targetTab: 'billing', billingItem: bill })
+                          }
+                          className="px-3 py-1 rounded-md text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                        >
+                          ▶ Resume Bill
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
+              No pending Credit Bill Payment cases.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Section 4: Saved Draft Entries */}
       <div className="bg-white rounded-xl shadow-sm border border-amber-200 p-4 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
             <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <span>⚡ Auto-Saved Interrupted Entries (Power-Cut Drafts)</span>
+              <span>📝 Saved Draft Entries</span>
               <span className="text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
                 {drafts.length}
               </span>
             </h4>
             <p className="text-xs text-slate-500 mt-0.5">
-              Forms are continuously auto-saved while typing. Click &quot;Resume Entry&quot; to reopen and finish.
+              Unfinished form drafts saved automatically. Click &quot;Resume Entry&quot; to reopen and finish.
             </p>
           </div>
         </div>
@@ -209,12 +430,6 @@ export default function PendingTransactions({
                         </span>
                       )}
                     </div>
-
-                    {f.savedSwipeTxId && (
-                      <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-                        ✓ Step 1 Swipe already credited to wallet — resume to finish Customer Payout!
-                      </p>
-                    )}
                   </div>
 
                   <div className="flex items-center justify-end gap-2 pt-2 border-t border-amber-200/70">
@@ -239,159 +454,11 @@ export default function PendingTransactions({
             })}
           </div>
         ) : (
-          <div className="text-center py-8 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
-            No interrupted auto-saved drafts right now. All entered forms were completed or cancelled cleanly.
-          </div>
-        )}
-      </div>
-
-      {/* Section 2: Incomplete Swipes & Pending Payouts */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
-        <div className="border-b border-slate-100 pb-3">
-          <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-            <span>💳 Incomplete Swipes &amp; Pending Customer Payouts</span>
-            <span className="text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full">
-              {incompleteSwipes.length}
-            </span>
-          </h4>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Saved swipe transactions that still have remaining card swipe or pending customer payout.
-          </p>
-        </div>
-
-        {incompleteSwipes.length > 0 ? (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-left text-xs text-slate-700">
-              <thead className="bg-slate-900 text-white uppercase text-[11px]">
-                <tr>
-                  <th className="p-3">Date</th>
-                  <th className="p-3">Staff</th>
-                  <th className="p-3">Customer</th>
-                  <th className="p-3">Gateway</th>
-                  <th className="p-3 text-right">Principal (₹)</th>
-                  <th className="p-3 text-right">Left to Swipe</th>
-                  <th className="p-3 text-right">Pending Payout</th>
-                  <th className="p-3 text-right">Resume</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {incompleteSwipes.map(({ tx, pendingPayout, remainingSwipe }) => (
-                  <tr key={tx.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-mono">{tx.date}</td>
-                    <td className="p-3 font-bold uppercase">{tx.client_name || '—'}</td>
-                    <td className="p-3 font-semibold">
-                      {tx.customer_name || '—'}
-                      {tx.last_4_digits ? ` [${tx.last_4_digits}]` : ''}
-                    </td>
-                    <td className="p-3 font-bold">{tx.payment_mode || '—'}</td>
-                    <td className="p-3 text-right font-bold">{formatINR(tx.amount)}</td>
-                    <td className="p-3 text-right font-extrabold text-purple-700">
-                      {remainingSwipe > 0.01 ? formatINR(remainingSwipe) : '—'}
-                    </td>
-                    <td className="p-3 text-right font-extrabold text-amber-700">
-                      {pendingPayout > 0.01 ? formatINR(pendingPayout) : '—'}
-                    </td>
-                    <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
-                      {remainingSwipe > 0.01 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onResume && onResume({ targetTab: 'transactions', tx, action: 'swipe_more' })
-                          }
-                          className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white cursor-pointer"
-                        >
-                          💳 + Add Swipe
-                        </button>
-                      )}
-                      {pendingPayout > 0.01 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onResume && onResume({ targetTab: 'transactions', tx, action: 'pay_pending' })
-                          }
-                          className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-                        >
-                          💸 Pay Pending
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
           <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
-            No incomplete Credit Swipe transactions.
+            No saved draft entries right now.
           </div>
         )}
       </div>
-
-      {/* Section 3: Pending Credit Bill Payments (if authorized) */}
-      {showBillingItems && (
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
-          <div className="border-b border-slate-100 pb-3">
-            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <span>🧾 Pending Credit Bill Payments</span>
-              <span className="text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
-                {incompleteBills.length}
-              </span>
-            </h4>
-          </div>
-
-          {incompleteBills.length > 0 ? (
-            <div className="overflow-x-auto border border-slate-200 rounded-xl">
-              <table className="w-full text-left text-xs text-slate-700">
-                <thead className="bg-slate-900 text-white uppercase text-[11px]">
-                  <tr>
-                    <th className="p-3">Date</th>
-                    <th className="p-3">Staff</th>
-                    <th className="p-3">Customer</th>
-                    <th className="p-3 text-right">Bill Due (₹)</th>
-                    <th className="p-3 text-right">Pending Due</th>
-                    <th className="p-3 text-right">Left to Swipe</th>
-                    <th className="p-3 text-right">Resume</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {incompleteBills.map(({ bill, pendingDue, remainingSwipe }) => (
-                    <tr key={bill.id} className="hover:bg-slate-50">
-                      <td className="p-3 font-mono">{bill.date}</td>
-                      <td className="p-3 font-bold uppercase">{bill.employee_name || '—'}</td>
-                      <td className="p-3 font-semibold">
-                        {bill.customer_name || '—'}
-                        {bill.cc_last_4 ? ` [${bill.cc_last_4}]` : ''}
-                      </td>
-                      <td className="p-3 text-right font-bold">{formatINR(bill.total_bill_amount)}</td>
-                      <td className="p-3 text-right font-extrabold text-amber-700">
-                        {pendingDue > 0.01 ? formatINR(pendingDue) : '—'}
-                      </td>
-                      <td className="p-3 text-right font-extrabold text-purple-700">
-                        {remainingSwipe > 0.01 ? formatINR(remainingSwipe) : '—'}
-                      </td>
-                      <td className="p-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onResume && onResume({ targetTab: 'billing', billingItem: bill })
-                          }
-                          className="px-3 py-1 rounded-md text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-                        >
-                          ▶ Resume Bill
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
-              No pending Credit Bill Payment cases.
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

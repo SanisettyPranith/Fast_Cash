@@ -213,7 +213,10 @@ export function computeGatewayWalletProfits({
         if (!matchesDateFilter(sp.date || tx.date)) return;
         const amt = Number(sp.amount || 0);
         if (amt <= 0) return;
-        const gwName = sp.gateway || tx.payment_mode || 'OTHER';
+        const spGw = String(sp.gateway || '').trim().toUpperCase();
+        const spPm = String(sp.payment_method || '').trim().toUpperCase();
+        if (spGw === 'CASH' || spPm === 'CASH') return;
+        const gwName = spGw || tx.payment_mode || 'OTHER';
         const bkt = ensureBucket(gwName);
         bkt.paidOut += amt;
         bkt.totalBalance -= amt;

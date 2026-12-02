@@ -2074,6 +2074,68 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(res.data['cc_bank'], 'HDFC')
         self.assertIn({'last_4': '0982', 'bank': 'HDFC', 'network': 'RUPAY', 'variant': ''}, res.data['cards'])
 
+    def test_cash_wallet_scope_and_bank_account_details_persistence(self):
+        # 1. Add ₹1,00,000 Cash Inflow via topup endpoint
+        topup_res = self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'wallet_scope': 'CASH',
+            'gateway': 'CASH',
+            'entry_type': 'ADD',
+            'amount': '100000.00',
+            'note': 'Opening cash box',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(topup_res.status_code, status.HTTP_201_CREATED)
+
+        # 2. Swipe paid out in CASH should debit Cash wallet and NOT deduct BANKPAY Website Wallet
+        tx_cash = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Pranith',
+            'customer_name': 'Cash Cust',
+            'payment_mode': 'BANKPAY',
+            'amount': '50000.00',
+            'rate': '3.00',
+            'original_charges': '2.00',
+            'wallet_settled': True,
+            'payout_splits': [{'gateway': 'CASH', 'payment_method': 'CASH', 'amount': 48500}],
+        }, format='json', **self.admin_headers)
+        self.assertEqual(tx_cash.status_code, status.HTTP_201_CREATED)
+
+        # 3. Swipe paid via Bank Transfer preserves account_no, ifsc, bank_name, account_holder_name
+        tx_bank = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Pranith',
+            'customer_name': 'Bank Cust',
+            'payment_mode': 'N1 PAY',
+            'amount': '20000.00',
+            'rate': '3.00',
+            'original_charges': '2.00',
+            'wallet_settled': True,
+            'payout_splits': [{
+                'gateway': 'N1 PAY',
+                'payment_method': 'IMPS',
+                'amount': 19400,
+                'account_no': '1234567890',
+                'ifsc': 'HDFC0001234',
+                'bank_name': 'HDFC',
+                'account_holder_name': 'BANK CUST',
+            }],
+        }, format='json', **self.admin_headers)
+        self.assertEqual(tx_bank.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(tx_bank.data['payout_splits'][0]['account_no'], '1234567890')
+        self.assertEqual(tx_bank.data['payout_splits'][0]['ifsc'], 'HDFC0001234')
+
+        # 4. Verify BANKPAY Website Wallet keeps full ₹49,000 (not deducted by CASH payout)
+        swipe_wallets = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **self.admin_headers)
+        bp = next(w for w in swipe_wallets.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bp['total_balance'], 49000.0)
+
+        # 5. Verify Cash Wallet Balance = 1,00,000 - 48,500 = 51,500
+        cash_wallet = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=CASH', **self.admin_headers)
+        self.assertEqual(cash_wallet.status_code, status.HTTP_200_OK)
+        self.assertEqual(cash_wallet.data['added_inflow'], 100000.0)
+        self.assertEqual(cash_wallet.data['swipe_cash_debit'], 48500.0)
+        self.assertEqual(cash_wallet.data['total_balance'], 51500.0)
+
 
 
 

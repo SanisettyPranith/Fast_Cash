@@ -23,13 +23,16 @@ export default function Sidebar({
     ] : []),
     { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
     { id: 'pending', label: 'Pending Transactions', icon: '⏳' },
+    { id: 'cash', label: 'Cash', icon: '💵' },
     ...(showBillingTab ? [
       { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
     ] : []),
     { id: 'card-to-card', label: 'Card to Card Payment', icon: '🔄' },
     { id: 'registration', label: 'Registration', icon: '🆔' },
     { id: 'attendance', label: 'Attendance', icon: '🗓️' },
-    { id: 'expenses', label: 'Expenses', icon: '💸' },
+    ...(isAdminOrLead ? [
+      { id: 'expenses', label: 'Expenses', icon: '💸' },
+    ] : []),
     { id: 'debts', label: 'Debts', icon: '📒' },
     ...(isAdmin ? [
       { id: 'clients', label: 'Employee Management', icon: '👥' },
@@ -139,7 +142,7 @@ export default function Sidebar({
                 )}
                 {item.id === 'pending' && pendingTransactionsCount > 0 && (
                   <span
-                    title={`${pendingTransactionsCount} pending / interrupted transaction(s)`}
+                    title={`${pendingTransactionsCount} pending transaction(s)`}
                     className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950"
                   >
                     {pendingTransactionsCount}

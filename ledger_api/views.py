@@ -524,13 +524,17 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 pm = str(s.get('payment_method') or '').strip().upper()
                 dt = str(s.get('date') or fallback_date or datetime.date.today().isoformat()).strip()
                 by = str(s.get('added_by') or default_user or '').strip()
-                clean_splits.append({
+                sp_entry = {
                     'gateway': gw,
                     'payment_method': pm,
                     'amount': float(amt.quantize(Decimal('0.01'))),
                     'date': dt,
                     'added_by': by,
-                })
+                }
+                for opt_k in ('account_no', 'ifsc', 'bank_name', 'account_holder_name'):
+                    if s.get(opt_k):
+                        sp_entry[opt_k] = str(s.get(opt_k)).strip()
+                clean_splits.append(sp_entry)
                 total_paid += amt.quantize(Decimal('0.01'))
 
         total_paid = total_paid.quantize(Decimal('0.01'))
@@ -822,13 +826,17 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 'detail': f'Cannot pay ₹{amt} — pending amount to customer is only ₹{current_pending}.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        existing_splits.append({
+        new_split_item = {
             'gateway': gateway,
             'payment_method': payment_method,
             'amount': float(amt),
             'date': date_str,
             'added_by': added_by,
-        })
+        }
+        for opt_k in ('account_no', 'ifsc', 'bank_name', 'account_holder_name'):
+            if request.data.get(opt_k):
+                new_split_item[opt_k] = str(request.data.get(opt_k)).strip()
+        existing_splits.append(new_split_item)
         new_total_paid = (current_paid + amt).quantize(Decimal('0.01'))
         new_pending = max(Decimal('0.00'), (cust_amt - new_total_paid).quantize(Decimal('0.01')))
 
@@ -1157,13 +1165,17 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 'detail': f'Cannot pay ₹{amt} — pending amount to customer is only ₹{current_pending}.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        existing_splits.append({
+        new_split_item = {
             'gateway': gateway,
             'payment_method': payment_method,
             'amount': float(amt),
             'date': date_str,
             'added_by': added_by,
-        })
+        }
+        for opt_k in ('account_no', 'ifsc', 'bank_name', 'account_holder_name'):
+            if request.data.get(opt_k):
+                new_split_item[opt_k] = str(request.data.get(opt_k)).strip()
+        existing_splits.append(new_split_item)
         new_total_paid = (current_paid + amt).quantize(Decimal('0.01'))
         if cust_amt <= Decimal('0.00'):
             cust_amt = new_total_paid
@@ -2377,7 +2389,7 @@ def gateway_wallets_view(request):
         branch_val = branch_param or user_branch
 
     wallet_scope = (request.query_params.get('wallet_scope') or 'SWIPE').strip().upper()
-    if wallet_scope not in ('SWIPE', 'BILLING'):
+    if wallet_scope not in ('SWIPE', 'BILLING', 'CASH'):
         wallet_scope = 'SWIPE'
 
     date_param = (request.query_params.get('date') or '').strip()
@@ -2405,6 +2417,77 @@ def gateway_wallets_view(request):
         c2c_qs = c2c_qs.filter(date__year=int(year_param))
         bill_qs = bill_qs.filter(date__year=int(year_param))
         wallet_qs = wallet_qs.filter(date__year=int(year_param))
+
+    if wallet_scope == 'CASH':
+        added_inflow = 0.0
+        for w_entry in wallet_qs:
+            amt = float(w_entry.amount or 0)
+            if w_entry.entry_type == 'DEDUCT':
+                added_inflow -= amt
+            else:
+                added_inflow += amt
+
+        swipe_cash_debit = 0.0
+        for tx in branch_tx_for_splits:
+            p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+            fallback_dt = str(tx.date or '')
+            if p_splits:
+                for sp in p_splits:
+                    if not isinstance(sp, dict):
+                        continue
+                    sp_date = str(sp.get('date') or fallback_dt).strip()
+                    if date_param and sp_date != date_param:
+                        continue
+                    if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+                        if not sp_date.startswith(year_param):
+                            continue
+                    sp_gw = str(sp.get('gateway') or '').strip().upper()
+                    sp_pm = str(sp.get('payment_method') or '').strip().upper()
+                    if sp_gw == 'CASH' or sp_pm == 'CASH':
+                        swipe_cash_debit += float(sp.get('amount') or 0)
+            elif str(tx.payout_dest or '').strip().upper() == 'CASH':
+                if date_param and fallback_dt != date_param:
+                    continue
+                if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+                    if not fallback_dt.startswith(year_param):
+                        continue
+                cust_f = float(parse_decimal_safe(tx.source_id)) or max(
+                    0.0, round(float(tx.amount or 0) * (1.0 - float(tx.rate or 0) / 100.0), 2)
+                )
+                if float(tx.pending_customer_payout or 0) == 0.0:
+                    swipe_cash_debit += cust_f
+
+        bill_cash_inflow = 0.0
+        bill_cash_debit = 0.0
+        for bill in bill_qs:
+            if str(bill.charges_payment_mode or '').strip().upper() == 'CASH':
+                bill_cash_inflow += float(bill.total_customer_charges or 0)
+            b_splits = bill.bill_splits if isinstance(bill.bill_splits, list) else []
+            for sp in b_splits:
+                if isinstance(sp, dict) and str(sp.get('gateway') or '').strip().upper() == 'CASH':
+                    bill_cash_debit += float(sp.get('amount') or 0)
+
+        total_cash_balance = round(added_inflow + bill_cash_inflow - swipe_cash_debit - bill_cash_debit, 2)
+        recent_topups = WalletLedgerEntrySerializer(wallet_qs[:30], many=True).data
+        return Response({
+            'branch': branch_val or 'All Branches',
+            'wallet_scope': 'CASH',
+            'total_balance': total_cash_balance,
+            'added_inflow': round(added_inflow, 2),
+            'bill_cash_inflow': round(bill_cash_inflow, 2),
+            'swipe_cash_debit': round(swipe_cash_debit, 2),
+            'bill_cash_debit': round(bill_cash_debit, 2),
+            'wallets': [{
+                'gateway': 'CASH',
+                'wallet_title': 'Cash Wallet',
+                'wallet_scope': 'CASH',
+                'added_balance': round(added_inflow, 2),
+                'earned_balance': round(bill_cash_inflow, 2),
+                'paid_out': round(swipe_cash_debit + bill_cash_debit, 2),
+                'total_balance': total_cash_balance,
+            }],
+            'recent_topups': recent_topups,
+        }, status=status.HTTP_200_OK)
 
     canonical_by_compact = {}
     ordered_names = []
@@ -2532,7 +2615,11 @@ def gateway_wallets_view(request):
                 amt = float(sp.get('amount') or 0)
                 if amt <= 0:
                     continue
-                bkt = _ensure(sp.get('gateway') or tx.payment_mode or 'OTHER')
+                sp_gw = str(sp.get('gateway') or '').strip().upper()
+                sp_pm = str(sp.get('payment_method') or '').strip().upper()
+                if sp_gw == 'CASH' or sp_pm == 'CASH':
+                    continue
+                bkt = _ensure(sp_gw or tx.payment_mode or 'OTHER')
                 bkt['paid_out'] = round(bkt['paid_out'] + amt, 2)
                 bkt['total_balance'] = round(bkt['total_balance'] - amt, 2)
 
@@ -2662,7 +2749,7 @@ def gateway_wallet_topup_view(request):
     role, user_branch, username = get_requester_info(request)
     branch_val = (user_branch if role == 'staff' and user_branch else (request.data.get('branch') or user_branch or 'Vijayawada')).strip()
     wallet_scope = str(request.data.get('wallet_scope') or 'SWIPE').strip().upper()
-    if wallet_scope not in ('SWIPE', 'BILLING'):
+    if wallet_scope not in ('SWIPE', 'BILLING', 'CASH'):
         wallet_scope = 'SWIPE'
     gateway = str(request.data.get('gateway') or '').strip().upper()
     entry_type = str(request.data.get('entry_type') or 'ADD').strip().upper()
@@ -2702,7 +2789,7 @@ class WalletLedgerEntryViewSet(viewsets.ModelViewSet):
             qs = qs.filter(branch__iexact=user_branch)
         elif branch_param:
             qs = qs.filter(branch__iexact=branch_param)
-        if scope_param in ('SWIPE', 'BILLING'):
+        if scope_param in ('SWIPE', 'BILLING', 'CASH'):
             qs = qs.filter(wallet_scope=scope_param)
         return qs
 
@@ -2932,13 +3019,17 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
                 'detail': f'Cannot pay ₹{amt} — pending amount is only ₹{current_pending}.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        existing_splits.append({
+        new_split_item = {
             'gateway': gateway,
             'payment_method': payment_method,
             'amount': float(amt),
             'date': date_str,
             'added_by': added_by,
-        })
+        }
+        for opt_k in ('account_no', 'ifsc', 'bank_name', 'account_holder_name'):
+            if request.data.get(opt_k):
+                new_split_item[opt_k] = str(request.data.get(opt_k)).strip()
+        existing_splits.append(new_split_item)
         new_total_paid = (current_paid + amt).quantize(Decimal('0.01'))
         new_pending = max(Decimal('0.00'), (cust_amt - new_total_paid).quantize(Decimal('0.01')))
 

@@ -1125,11 +1125,11 @@ test('BillingManager Step 1: Phone number 1st priority, mandatory Card Last 4 di
   // Open modal
   fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
 
-  // 1. Phone number is 1st priority and Last 4 digits is mandatory side-by-side at top
+  // 1. Phone number and Last 4 digits have only * symbol (1st Priority & Mandatory badges removed)
   expect(screen.getByText(/Customer Mobile Number \*/i)).toBeInTheDocument();
-  expect(screen.getByText(/1st Priority/i)).toBeInTheDocument();
+  expect(screen.queryByText(/1st Priority/i)).not.toBeInTheDocument();
   expect(screen.getByText(/Card Last 4 Digits \*/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/Mandatory/i).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/^Mandatory$/i)).not.toBeInTheDocument();
 
   // 2. Card Bank is a manual text input, NOT a select dropdown
   const bankInput = screen.getByPlaceholderText(/e\.g\. AXIS, HDFC, SBI, ICICI, etc\./i);
@@ -1386,9 +1386,11 @@ test("Card Swipe Modal: Phone 1st priority & Last 4 digits side-by-side, no perm
 
   fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
 
-  // Check Phone number and Last 4 digits are side-by-side priority fields
-  expect(screen.getByText(/1st Priority/i)).toBeInTheDocument();
-  expect(screen.getByText(/Mandatory/i)).toBeInTheDocument();
+  // Check Phone number and Last 4 digits use * mark without 1st Priority / ★ Mandatory badges
+  expect(screen.getByText(/Customer Mobile Number \*/i)).toBeInTheDocument();
+  expect(screen.getByText(/Card Last 4 Digits \*/i)).toBeInTheDocument();
+  expect(screen.queryByText(/1st Priority/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/★ Mandatory/i)).not.toBeInTheDocument();
   const phoneInput = screen.getByPlaceholderText(/10 digits/i);
   const last4Input = screen.getByPlaceholderText(/4567/i);
   expect(phoneInput).toBeInTheDocument();
@@ -4343,6 +4345,196 @@ test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing
   } finally {
     getSpy.mockRestore();
     postSpy.mockRestore();
+    alertSpy.mockRestore();
+  }
+});
+
+test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pending in Multiple Swipes without power-cut text, and supports Cash vs Bank Transfer payout & Cash page & Sidebar role rules', async () => {
+  const axios = require('axios');
+  const API = require('./api').default;
+  const Sidebar = require('./components/Sidebar').default;
+  const PendingTransactions = require('./components/PendingTransactions').default;
+  const CashManager = require('./components/CashManager').default;
+  const todayStr = getLocalTodayStr();
+
+  // 1. Sidebar: Cash visible to Staff/Lead/Admin; Expenses hidden for Staff & visible for Team Lead/Admin
+  const { unmount: unmountStaffNav } = render(
+    <Sidebar role="staff" user="Pranith" currentTab="transactions" setCurrentTab={jest.fn()} currentSheet="Vijayawada" onLogout={jest.fn()} />
+  );
+  expect(screen.getByText('Cash')).toBeInTheDocument();
+  expect(screen.queryByText('Expenses')).not.toBeInTheDocument();
+  unmountStaffNav();
+
+  const { unmount: unmountLeadNav } = render(
+    <Sidebar role="team_lead" user="Kiran" currentTab="expenses" setCurrentTab={jest.fn()} currentSheet="Vijayawada" onLogout={jest.fn()} />
+  );
+  expect(screen.getByText('Cash')).toBeInTheDocument();
+  expect(screen.getByText('Expenses')).toBeInTheDocument();
+  unmountLeadNav();
+
+  // 2. PendingTransactions: shows unfinished Multiple Swipes under Pending in Multiple Swipes with NO power-cut words
+  const partialMultiTx = {
+    id: 701,
+    date: todayStr,
+    branch: 'Vijayawada',
+    client_name: 'Pranith',
+    customer_name: 'Karthik',
+    last_4_digits: '5544',
+    payment_mode: 'BANKPAY',
+    amount: '200000.00',
+    source_id: '194000.00',
+    pending_customer_payout: '194000.00',
+    swipe_splits: [
+      { id: 1, gateway: 'BANKPAY', amount: 50000 },
+      { id: 2, gateway: 'BANKPAY', amount: 50000 },
+      { id: 3, gateway: 'BANKPAY', amount: 50000 },
+    ],
+  };
+  const { unmount: unmountPending } = render(
+    <PendingTransactions
+      drafts={[]}
+      transactions={[partialMultiTx]}
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="Pranith"
+      onResume={jest.fn()}
+      onReload={jest.fn()}
+    />
+  );
+  expect(screen.getByText(/Pending in Multiple Swipes/i)).toBeInTheDocument();
+  expect(screen.getByText(/Karthik \[5544\]/i)).toBeInTheDocument();
+  expect(screen.getByText(/₹1,50,000\.00 \(3 splits\)/i)).toBeInTheDocument();
+  expect(screen.queryByText(/power[- ]?cut/i)).not.toBeInTheDocument();
+  unmountPending();
+
+  // 3. TransactionsTable: Multiple Swipes limit guard + completing splits unlocks Payout with Bank Account Details & Cash
+  const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
+  const getApiSpy = jest.spyOn(API, 'get').mockImplementation((url, cfg) => {
+    if (String(url).includes('gateway-wallets') && cfg?.params?.wallet_scope === 'CASH') {
+      return Promise.resolve({
+        data: {
+          total_balance: 50000,
+          added_inflow: 50000,
+          bill_cash_inflow: 0,
+          swipe_cash_debit: 0,
+          recent_topups: [],
+        },
+      });
+    }
+    return Promise.resolve({ data: { wallets: [{ gateway: 'BANKPAY', total_balance: 196000 }] } });
+  });
+  const postAxiosSpy = jest.spyOn(axios, 'post').mockResolvedValue({
+    data: { id: 702, settled_wallet_amount: 147000 },
+  });
+  const patchAxiosSpy = jest.spyOn(axios, 'patch').mockResolvedValue({
+    data: { id: 702, settled_wallet_amount: 196000 },
+  });
+  const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
+
+  try {
+    const { unmount: unmountTx } = render(
+      <TransactionsTable
+        transactions={[]}
+        billingTransactions={[]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="Pranith"
+        platformCharges={[{ name: 'BANKPAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'QR', charge_percent: 2.0 }] }]}
+        reloadData={jest.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), { target: { value: '5544' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Karthik' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '200000' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '3' } });
+
+    // Switch to Multiple Swipes, verify limit guard > 2,00,000, add 1,50,000 & Save -> Payout remains locked
+    fireEvent.click(screen.getByRole('button', { name: /Multiple Swipes/i }));
+    const splitAmtInput = screen.getByLabelText(/Multiple Swipe Split Amount/i);
+    fireEvent.change(splitAmtInput, { target: { value: '250000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Split/i }));
+    expect(screen.getByText(/cannot exceed Principal Amount/i)).toBeInTheDocument();
+
+    fireEvent.change(splitAmtInput, { target: { value: '150000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Split/i }));
+    fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
+
+    await waitFor(() => expect(postAxiosSpy).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(/Pending in Multiple Swipes/i)).toBeInTheDocument();
+    expect(screen.queryByText(/How Are You Paying the Customer\?/i)).not.toBeInTheDocument();
+
+    // Complete remaining 50,000 split & Update Splits -> Payout section unlocks with Customer Amount & Account Details
+    fireEvent.change(screen.getByLabelText(/Multiple Swipe Split Amount/i), { target: { value: '50000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Split/i }));
+    fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
+
+    await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/How Are You Paying the Customer\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/Customer Amount \(Auto\): ₹194000\.00/i)).toBeInTheDocument();
+
+    // Bank Transfer Account Details
+    fireEvent.change(screen.getByLabelText(/Account No\./i), { target: { value: '123456789012' } });
+    fireEvent.change(screen.getByLabelText(/IFSC/i), { target: { value: 'HDFC0001234' } });
+    fireEvent.change(screen.getByLabelText(/^Bank Name$/i), { target: { value: 'HDFC BANK' } });
+    fireEvent.change(screen.getByLabelText(/Account Holder Name/i), { target: { value: 'KARTHIK R' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payout & Finish/i }));
+
+    await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(2));
+    expect(patchAxiosSpy.mock.calls[1][1].payout_splits[0]).toEqual(
+      expect.objectContaining({
+        gateway: 'BANKPAY',
+        account_no: '123456789012',
+        ifsc: 'HDFC0001234',
+        bank_name: 'HDFC BANK',
+        account_holder_name: 'KARTHIK R',
+      })
+    );
+    unmountTx();
+
+    // 4. CashManager shows Cash Inflow, Swipe Cash Payout debit, and Bill Payment Cash charges
+    render(
+      <CashManager
+        transactions={[
+          {
+            id: 801,
+            date: todayStr,
+            client_name: 'Pranith',
+            customer_name: 'Cash Swipe Cust',
+            last_4_digits: '8888',
+            amount: '50000.00',
+            payout_splits: [{ gateway: 'CASH', payment_method: 'CASH', amount: 48500, date: todayStr }],
+          },
+        ]}
+        billingTransactions={[
+          {
+            id: 802,
+            date: todayStr,
+            employee_name: 'Pranith',
+            customer_name: 'Cash Bill Cust',
+            cc_last_4: '7777',
+            total_bill_amount: '40000.00',
+            total_customer_charges: '1000.00',
+            charges_payment_mode: 'CASH',
+          },
+        ]}
+        activeBranch="Vijayawada"
+        role="admin"
+        currentUser="Administrator"
+        reloadData={jest.fn()}
+      />
+    );
+    expect(screen.getByText(/CASH SWIPE CUST \[8888\]/i)).toBeInTheDocument();
+    expect(screen.getByText(/CASH BILL CUST \[7777\]/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\+ Add Cash Inflow/i })).toBeInTheDocument();
+  } finally {
+    getAxiosSpy.mockRestore();
+    getApiSpy.mockRestore();
+    postAxiosSpy.mockRestore();
+    patchAxiosSpy.mockRestore();
     alertSpy.mockRestore();
   }
 });

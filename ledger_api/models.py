@@ -315,6 +315,7 @@ class WalletLedgerEntry(models.Model):
     WALLET_SCOPE_CHOICES = [
         ('SWIPE', 'Swipe & Card-to-Card'),
         ('BILLING', 'Credit Bill Payment'),
+        ('CASH', 'Cash Wallet'),
     ]
     branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
     wallet_scope = models.CharField(max_length=20, choices=WALLET_SCOPE_CHOICES, default='SWIPE')

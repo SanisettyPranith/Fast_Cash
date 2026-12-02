@@ -15,6 +15,7 @@ import CardToCardPayment from './components/CardToCardPayment';
 import DebtsManager from './components/DebtsManager';
 import RegistrationManager from './components/RegistrationManager';
 import PendingTransactions from './components/PendingTransactions';
+import CashManager from './components/CashManager';
 import { 
   getTransactions, 
   getDirectory, 
@@ -36,9 +37,9 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'pending', 'billing', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
+    return ['transactions', 'pending', 'cash', 'billing', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
   }
-  const staffTabs = ['transactions', 'pending', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts'];
+  const staffTabs = ['transactions', 'pending', 'cash', 'card-to-card', 'registration', 'attendance', 'debts'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -597,6 +598,16 @@ export default function App() {
               onDraftsChanged={refreshLocalDrafts}
             />
           )}
+          {currentTab === 'cash' && (
+            <CashManager
+              transactions={branchTransactions}
+              billingTransactions={branchBillingTransactions}
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              reloadData={loadData}
+            />
+          )}
           {currentTab === 'billing' && (
             <BillingManager
               billingTransactions={branchBillingTransactions}
@@ -646,7 +657,7 @@ export default function App() {
               reloadData={loadData}
             />
           )}
-          {currentTab === 'expenses' && (
+          {currentTab === 'expenses' && (userRole === 'admin' || userRole === 'team_lead') && (
             <ExpensesManager
               expenses={branchExpenses}
               activeBranch={currentSheet}
