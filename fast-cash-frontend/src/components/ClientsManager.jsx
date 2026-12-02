@@ -50,6 +50,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [adminLoading, setAdminLoading] = useState(false);
   const [togglingId, setTogglingId] = useState(null);
+  const [togglingBillingId, setTogglingBillingId] = useState(null);
   const [visiblePasswords, setVisiblePasswords] = useState({});
 
   const isAdmin = (role || '').toLowerCase() === 'admin';
@@ -312,6 +313,23 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
       alert('Failed to update login status. Please ensure backend is reachable.');
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  // Admin: Toggle Credit Bill Payment Access for Staff
+  const handleToggleBillingAccess = async (staff) => {
+    const nextAllowed = !Boolean(staff.can_access_billing);
+    setTogglingBillingId(staff.id);
+    try {
+      await axios.patch(`${API_BASE_URL}directory/${staff.id}/`, {
+        can_access_billing: nextAllowed,
+      });
+      if (reloadData) await reloadData();
+    } catch (err) {
+      console.error('Error toggling bill payment access:', err);
+      alert('Failed to update bill payment access. Ensure backend is reachable.');
+    } finally {
+      setTogglingBillingId(null);
     }
   };
 
@@ -620,34 +638,68 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                   </div>
                 </div>
 
-                {/* Footer with Active Login Interactive Toggle */}
-                <div className="pt-3 border-t border-slate-200/60 flex items-center justify-between text-xs">
-                  <span className="text-[11px] text-slate-500">
-                    {isTeamLead ? '⭐ Team Lead' : 'Authorized Operator'}
-                  </span>
+                {/* Footer with Active Login & Credit Bill Payment Access Toggle */}
+                <div className="pt-3 border-t border-slate-200/60 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-slate-500">
+                      {isTeamLead ? '⭐ Team Lead' : 'Authorized Operator'}
+                    </span>
 
-                  {/* Interactive Active Login Toggle Switch */}
-                  <button
-                    type="button"
-                    onClick={() => handleToggleActiveLogin(staff)}
-                    disabled={isToggling}
-                    className={`flex items-center space-x-2 px-2.5 py-1 rounded-full text-[11px] font-bold border transition duration-150 cursor-pointer ${
-                      isActive
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                        : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                    } ${isToggling ? 'opacity-50 cursor-wait' : ''}`}
-                    title={isActive ? 'Click to deactivate login for this employee' : 'Click to enable login for this employee'}
-                  >
-                    {/* Visual Toggle Pill Indicator */}
-                    <div
-                      className={`w-7 h-3.5 flex items-center rounded-full p-0.5 transition duration-200 ${
-                        isActive ? 'bg-emerald-500 justify-end' : 'bg-rose-400 justify-start'
-                      }`}
+                    {/* Interactive Active Login Toggle Switch */}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleActiveLogin(staff)}
+                      disabled={isToggling}
+                      className={`flex items-center space-x-2 px-2.5 py-1 rounded-full text-[11px] font-bold border transition duration-150 cursor-pointer ${
+                        isActive
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                      } ${isToggling ? 'opacity-50 cursor-wait' : ''}`}
+                      title={isActive ? 'Click to deactivate login for this employee' : 'Click to enable login for this employee'}
                     >
-                      <div className="bg-white w-2.5 h-2.5 rounded-full shadow-md transform transition" />
+                      <div
+                        className={`w-7 h-3.5 flex items-center rounded-full p-0.5 transition duration-200 ${
+                          isActive ? 'bg-emerald-500 justify-end' : 'bg-rose-400 justify-start'
+                        }`}
+                      >
+                        <div className="bg-white w-2.5 h-2.5 rounded-full shadow-md transform transition" />
+                      </div>
+                      <span>{isActive ? '• Active Login' : '• Login Blocked'}</span>
+                    </button>
+                  </div>
+
+                  {isAdmin && !isTeamLead && (
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Credit Bill Payment:
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`billing-access-toggle-${staff.id}`}
+                        onClick={() => handleToggleBillingAccess(staff)}
+                        disabled={togglingBillingId === staff.id}
+                        className={`flex items-center space-x-2 px-2.5 py-1 rounded-full text-[11px] font-bold border transition duration-150 cursor-pointer ${
+                          staff.can_access_billing
+                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                            : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+                        } ${togglingBillingId === staff.id ? 'opacity-50 cursor-wait' : ''}`}
+                        title={
+                          staff.can_access_billing
+                            ? 'Click to revoke Credit Bill Payment access for this employee'
+                            : 'Click to grant Credit Bill Payment access to this employee'
+                        }
+                      >
+                        <div
+                          className={`w-7 h-3.5 flex items-center rounded-full p-0.5 transition duration-200 ${
+                            staff.can_access_billing ? 'bg-indigo-600 justify-end' : 'bg-slate-400 justify-start'
+                          }`}
+                        >
+                          <div className="bg-white w-2.5 h-2.5 rounded-full shadow-md transform transition" />
+                        </div>
+                        <span>{staff.can_access_billing ? '🧾 Bill Access: ON' : '🔒 Bill Access: OFF'}</span>
+                      </button>
                     </div>
-                    <span>{isActive ? '• Active Login' : '• Login Blocked'}</span>
-                  </button>
+                  )}
                 </div>
               </div>
             );

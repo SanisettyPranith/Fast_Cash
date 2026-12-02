@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
-import { API_BASE_URL, addTransactionPayout, getGatewayWallets } from '../api';
+import {
+  API_BASE_URL,
+  addTransactionPayout,
+  getGatewayWallets,
+  autosavePendingDraft,
+  discardPendingDraft,
+  saveLocalPendingDraft,
+  removeLocalPendingDraft,
+} from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
 const EMPTY_LIST = [];
@@ -8,15 +16,23 @@ const EMPTY_LIST = [];
 export default function TransactionsTable({ 
   transactions, 
   billingTransactions = EMPTY_LIST,
+  cardToCardPayments = EMPTY_LIST,
   currentSheet = 'Vijayawada', 
   role, 
   currentUser = '',
+  loginUsername = '',
   reloadData, 
   directory = EMPTY_LIST,
-  platformCharges = EMPTY_LIST 
+  platformCharges = EMPTY_LIST,
+  resumeRequest = null,
+  onClearResumeRequest,
+  onDraftsChanged,
 }) {
   const isAdmin = role === 'admin';
   const [showModal, setShowModal] = useState(false);
+  const [editingTx, setEditingTx] = useState(null);
+  const [activeDraftKey, setActiveDraftKey] = useState('');
+  const skipNextOrigSyncRef = useRef(false);
   const fileInputRef = useRef(null);
   const [uploading, setUploading] = useState(false);
 
@@ -62,10 +78,24 @@ export default function TransactionsTable({
     return Array.from(years).sort().reverse();
   }, [transactions]);
 
-  // Filtered transactions based on role (Staff & Team Lead: Today only; Admin: calendar date or selected year)
+  // Filtered transactions based on role (Staff & Team Lead: Today only & own entries; Admin: calendar date or selected year)
   const filteredTransactions = useMemo(() => {
+    const activeUserClean = String(currentUser || '').trim().toLowerCase();
+    const activeUserCompact = activeUserClean.replace(/\s+/g, '');
+    const loginUserClean = String(loginUsername || '').trim().toLowerCase();
+    const loginUserCompact = loginUserClean.replace(/\s+/g, '');
     if (role === 'staff' || role === 'team_lead') {
-      return (transactions || []).filter((tx) => tx.date === todayStr);
+      return (transactions || []).filter((tx) => {
+        if (tx.date !== todayStr) return false;
+        if (activeUserClean || loginUserClean) {
+          const txOwner = String(tx.client_name || '').trim().toLowerCase();
+          const txOwnerCompact = txOwner.replace(/\s+/g, '');
+          const matchesActive = activeUserClean && (txOwner === activeUserClean || txOwnerCompact === activeUserCompact);
+          const matchesLogin = loginUserClean && (txOwner === loginUserClean || txOwnerCompact === loginUserCompact);
+          if (!matchesActive && !matchesLogin) return false;
+        }
+        return true;
+      });
     }
     return (transactions || []).filter((tx) => {
       // Calendar date filter takes precedence if selected
@@ -77,7 +107,7 @@ export default function TransactionsTable({
       if (selectedYear !== 'ALL' && y !== selectedYear) return false;
       return true;
     });
-  }, [transactions, selectedDate, selectedYear, role, todayStr]);
+  }, [transactions, selectedDate, selectedYear, role, todayStr, currentUser, loginUsername]);
 
   // Stats for the currently selected month / view
   const monthStats = useMemo(() => {
@@ -428,11 +458,16 @@ export default function TransactionsTable({
       if (!matched) {
         setSubGateway(chosen.name);
       }
-      if (chosen.charge_percent !== undefined && chosen.charge_percent !== null) {
+      if (skipNextOrigSyncRef.current) {
+        skipNextOrigSyncRef.current = false;
+      } else if (chosen.charge_percent !== undefined && chosen.charge_percent !== null) {
         setOriginalChargesRate(String(chosen.charge_percent));
       }
-    } else if (subGateway !== '') {
-      setSubGateway('');
+    } else {
+      skipNextOrigSyncRef.current = false;
+      if (subGateway !== '') {
+        setSubGateway('');
+      }
     }
   }, [subGatewayOptions, subGateway]);
 
@@ -515,6 +550,7 @@ export default function TransactionsTable({
 
   // Reset all form inputs to clean defaults
   const resetForm = () => {
+    setEditingTx(null);
     setCustomerPhone('');
     setLast4Digits('');
     setCustomerName('');
@@ -564,6 +600,247 @@ export default function TransactionsTable({
     };
   };
 
+  const clearDraftByKey = async (draftKey) => {
+    if (!draftKey) return;
+    removeLocalPendingDraft(draftKey);
+    if (typeof onDraftsChanged === 'function') onDraftsChanged();
+    try {
+      await discardPendingDraft(draftKey);
+    } catch {
+      // ignore offline
+    }
+  };
+
+  const openEditModal = (tx) => {
+    resetForm();
+    skipNextOrigSyncRef.current = true;
+    setEditingTx(tx);
+    setActiveDraftKey('');
+
+    const phoneMatch = String(tx.title || '').match(/\b(\d{10})\b/);
+    const extractedPhone = phoneMatch ? phoneMatch[1] : '';
+    const existingSwipes = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+    const existingPayouts = Array.isArray(tx.payout_splits) ? tx.payout_splits : [];
+
+    autoFilledRef.current = {
+      phone: false,
+      last4: false,
+      details: false,
+      suppressPhoneAutoFill: true,
+      suppressLast4AutoFill: true,
+      autoFilledPhoneKey: extractedPhone,
+    };
+
+    setEntryDate(String(tx.date || todayStr).slice(0, 10));
+    setClientName(tx.client_name || (currentUser || '').trim() || branchStaffOptions[0] || '');
+    setCustomerPhone(extractedPhone);
+    setCustomerName(tx.customer_name || '');
+    setLast4Digits(tx.last_4_digits || '');
+    setPrincipalAmount(tx.amount !== undefined && tx.amount !== null ? String(tx.amount) : '');
+    setCustomerChargesRate(tx.rate !== undefined && tx.rate !== null ? String(tx.rate) : '');
+    if (tx.original_charges !== undefined && tx.original_charges !== null) {
+      setOriginalChargesRate(String(tx.original_charges));
+    }
+    setPaymentMode(tx.payment_mode || platformOptions[0] || 'N1 PAY');
+    setSubGateway(tx.sub_gateway || '');
+    setBankIssuer(tx.bank_issuer || 'HDFC');
+    setNetwork(tx.network || 'RUPAY');
+    setCardVariant(tx.card_variant || '');
+    setPayoutDest(tx.payout_dest || '');
+    setIsVerified(tx.is_verified !== false);
+
+    if (existingSwipes.length > 0) {
+      setSwipeMode('partial');
+      setSwipeSplits(existingSwipes);
+    } else {
+      setSwipeMode('full');
+      setSwipeSplits([]);
+    }
+
+    const hasPendingPay = Number(tx.pending_customer_payout || 0) > 0.01;
+    if (existingPayouts.length > 1 || hasPendingPay) {
+      setPayoutMode('partial');
+      setPayoutSplits(existingPayouts);
+      setFullPayoutGateway(existingPayouts[0]?.gateway || tx.payment_mode || 'BANKPAY');
+    } else {
+      setPayoutMode('full');
+      setPayoutSplits([]);
+      setFullPayoutGateway(existingPayouts[0]?.gateway || tx.payment_mode || '');
+    }
+
+    setShowModal(true);
+  };
+
+  useEffect(() => {
+    if (!resumeRequest) return;
+    if (resumeRequest.draft) {
+      const d = resumeRequest.draft;
+      const f = d.form_data || {};
+      resetForm();
+      skipNextOrigSyncRef.current = Boolean(f.originalChargesRate);
+      setActiveDraftKey(d.draft_key || '');
+      autoFilledRef.current = {
+        phone: false,
+        last4: false,
+        details: false,
+        suppressPhoneAutoFill: true,
+        suppressLast4AutoFill: true,
+        autoFilledPhoneKey: String(f.customerPhone || d.customer_phone || ''),
+      };
+      setEntryDate(f.entryDate || todayStr);
+      setClientName(f.clientName || d.staff_name || (currentUser || '').trim() || branchStaffOptions[0] || '');
+      setCustomerPhone(f.customerPhone || d.customer_phone || '');
+      setLast4Digits(f.last4Digits || '');
+      setCustomerName(f.customerName || d.customer_name || '');
+      setPrincipalAmount(f.principalAmount || (d.amount ? String(d.amount) : ''));
+      setCustomerChargesRate(f.customerChargesRate || '');
+      if (f.originalChargesRate !== undefined && f.originalChargesRate !== '') {
+        setOriginalChargesRate(String(f.originalChargesRate));
+      }
+      setPaymentMode(f.paymentMode || d.gateway || platformOptions[0] || 'N1 PAY');
+      setSubGateway(f.subGateway || '');
+      setBankIssuer(f.bankIssuer || 'HDFC');
+      setNetwork(f.network || 'RUPAY');
+      setCardVariant(f.cardVariant || '');
+      setPayoutDest(f.payoutDest || '');
+      setIsVerified(f.isVerified !== false);
+      setSwipeMode(f.swipeMode || 'full');
+      setSwipeSplits(Array.isArray(f.swipeSplits) ? f.swipeSplits : []);
+      setSwipeDraftAmount(f.swipeDraftAmount || '');
+      setPayoutMode(f.payoutMode || 'full');
+      setFullPayoutGateway(f.fullPayoutGateway || '');
+      setPayoutSplits(Array.isArray(f.payoutSplits) ? f.payoutSplits : []);
+      setSplitDraftGateway(f.splitDraftGateway || f.paymentMode || 'BANKPAY');
+      setSplitDraftMethod(f.splitDraftMethod || 'IMPS');
+      setSplitDraftAmount(f.splitDraftAmount || '');
+      setSavedSwipeTxId(f.savedSwipeTxId || null);
+      setWalletCreditSummary(f.walletCreditSummary || null);
+      setShowModal(true);
+    } else if (resumeRequest.tx) {
+      if (resumeRequest.action === 'pay_pending') {
+        openPendingPayModal(resumeRequest.tx);
+      } else if (resumeRequest.action === 'swipe_more') {
+        openSwipeMoreModal(resumeRequest.tx);
+      } else {
+        openEditModal(resumeRequest.tx);
+      }
+    }
+    if (typeof onClearResumeRequest === 'function') {
+      onClearResumeRequest();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeRequest]);
+
+  // Auto-save Swipe draft continuously while modal is open for a new entry (power-cut recovery)
+  const autosaveTimerRef = useRef(null);
+  useEffect(() => {
+    if (!showModal || editingTx || !activeDraftKey) return;
+    const hasMeaningfulData = Boolean(
+      customerPhone ||
+        last4Digits ||
+        customerName ||
+        principalAmount ||
+        customerChargesRate ||
+        cardVariant ||
+        payoutDest ||
+        swipeSplits.length > 0 ||
+        payoutSplits.length > 0 ||
+        savedSwipeTxId
+    );
+    if (!hasMeaningfulData) return;
+
+    const draftObj = {
+      draft_key: activeDraftKey,
+      branch: currentSheet,
+      entry_type: 'SWIPE',
+      staff_name: clientName,
+      username: loginUsername || currentUser || role,
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      amount: parseFloat(principalAmount) || 0,
+      gateway: paymentMode,
+      date: todayStr,
+      form_data: {
+        entryDate,
+        clientName,
+        customerPhone,
+        last4Digits,
+        customerName,
+        principalAmount,
+        customerChargesRate,
+        originalChargesRate,
+        paymentMode,
+        subGateway,
+        bankIssuer,
+        network,
+        cardVariant,
+        payoutDest,
+        isVerified,
+        swipeMode,
+        swipeSplits,
+        swipeDraftAmount,
+        payoutMode,
+        fullPayoutGateway,
+        payoutSplits,
+        splitDraftGateway,
+        splitDraftMethod,
+        splitDraftAmount,
+        savedSwipeTxId,
+        walletCreditSummary,
+      },
+    };
+
+    saveLocalPendingDraft(draftObj);
+    if (typeof onDraftsChanged === 'function') onDraftsChanged();
+
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = setTimeout(() => {
+      autosavePendingDraft(draftObj).catch(() => {
+        // silent offline fallback
+      });
+    }, 450);
+
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    };
+  }, [
+    showModal,
+    editingTx,
+    activeDraftKey,
+    currentSheet,
+    role,
+    currentUser,
+    loginUsername,
+    todayStr,
+    entryDate,
+    clientName,
+    customerPhone,
+    last4Digits,
+    customerName,
+    principalAmount,
+    customerChargesRate,
+    originalChargesRate,
+    paymentMode,
+    subGateway,
+    bankIssuer,
+    network,
+    cardVariant,
+    payoutDest,
+    isVerified,
+    swipeMode,
+    swipeSplits,
+    swipeDraftAmount,
+    payoutMode,
+    fullPayoutGateway,
+    payoutSplits,
+    splitDraftGateway,
+    splitDraftMethod,
+    splitDraftAmount,
+    savedSwipeTxId,
+    walletCreditSummary,
+    onDraftsChanged,
+  ]);
+
   const openPendingPayModal = (tx) => {
     const rem = Number(tx.pending_customer_payout || 0);
     const defaultGw = walletGatewayOptions.find(
@@ -604,12 +881,22 @@ export default function TransactionsTable({
 
   const handleOpenModal = () => {
     resetForm();
+    const userSlug = String(loginUsername || currentUser || role || 'user')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    setActiveDraftKey(`swipe_${currentSheet}_${userSlug}_${Date.now()}`);
     setShowModal(true);
   };
 
   const handleCloseModal = () => {
+    const keyToDiscard = activeDraftKey;
     resetForm();
+    setActiveDraftKey('');
     setShowModal(false);
+    if (keyToDiscard) {
+      clearDraftByKey(keyToDiscard);
+    }
   };
 
   const buildBaseTransactionPayload = () => {
@@ -634,7 +921,7 @@ export default function TransactionsTable({
       last_4_digits: last4Digits,
       payout_dest: payoutDest || '',
       wallet_settled: true,
-      date: todayStr || new Date().toISOString().split('T')[0],
+      date: editingTx && isAdmin ? (entryDate || todayStr) : (editingTx ? (editingTx.date || todayStr) : (todayStr || new Date().toISOString().split('T')[0])),
       is_verified: Boolean(isVerified),
     };
     if (isAdmin) {
@@ -957,7 +1244,16 @@ export default function TransactionsTable({
 
     setLoadingState(true);
     try {
-      if (savedSwipeTxId && typeof savedSwipeTxId === 'number') {
+      if (editingTx && editingTx.id) {
+        if (swipeMode === 'partial') {
+          payload.swipe_splits = swipeSplits;
+        } else {
+          payload.swipe_splits = [];
+        }
+        payload.payout_dest = derivedPayoutDest || '';
+        payload.payout_splits = finalPayoutSplits;
+        await axios.patch(`${API_BASE_URL}transactions/${editingTx.id}/`, payload);
+      } else if (savedSwipeTxId && typeof savedSwipeTxId === 'number') {
         await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, {
           payout_dest: derivedPayoutDest || '',
           payout_splits: finalPayoutSplits,
@@ -983,6 +1279,10 @@ export default function TransactionsTable({
         await axios.post(`${API_BASE_URL}transactions/`, payload);
       }
 
+      if (activeDraftKey) {
+        await clearDraftByKey(activeDraftKey);
+        setActiveDraftKey('');
+      }
       resetForm();
       setShowModal(false);
       if (reloadData) await reloadData();
@@ -1213,15 +1513,17 @@ export default function TransactionsTable({
         </div>
       </div>
 
-      {/* Website Gateway Wallet Balances Grid (All Roles, Unified Swipes + Bills) */}
+      {/* Website Gateway Wallet Balances Grid (Shared Swipe + Card-to-Card Pool) */}
       <GatewayWalletProfitGrid
         transactions={transactions}
         billingTransactions={billingTransactions}
+        cardToCardPayments={cardToCardPayments}
         platformCharges={platformCharges}
         activeBranch={currentSheet}
         selectedDate={selectedDate}
         selectedYear={selectedYear}
         role={role}
+        walletScope="SWIPE"
         onWalletsLoaded={setWalletBalances}
       />
 
@@ -1521,10 +1823,19 @@ export default function TransactionsTable({
                       <span>{tx.is_verified ? 'Verified' : 'Unchecked'}</span>
                     </button>
                   </td>
-                  <td className="p-3 text-right">
+                  <td className="p-3 text-right whitespace-nowrap space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(tx)}
+                      className="inline-flex items-center space-x-1 text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 font-semibold px-2.5 py-1 rounded transition text-xs border border-transparent hover:border-indigo-200 cursor-pointer"
+                      title="Edit Credit Swipe Entry"
+                    >
+                      <span>✏️</span>
+                      <span>Edit</span>
+                    </button>
                     <button
                       onClick={() => handleDeleteTransaction(tx.id)}
-                      className="inline-flex items-center space-x-1 text-red-600 hover:text-red-800 hover:bg-red-50 font-semibold px-2.5 py-1 rounded transition text-xs border border-transparent hover:border-red-200"
+                      className="inline-flex items-center space-x-1 text-red-600 hover:text-red-800 hover:bg-red-50 font-semibold px-2.5 py-1 rounded transition text-xs border border-transparent hover:border-red-200 cursor-pointer"
                       title="Delete Entry"
                     >
                       <span>🗑️</span>
@@ -1570,7 +1881,9 @@ export default function TransactionsTable({
             {/* Modal Header: Permanently pinned at top */}
             <div className="bg-indigo-900 text-white px-6 py-3.5 flex justify-between items-center shrink-0 border-b border-indigo-950">
               <h4 className="text-lg font-bold flex items-center space-x-2">
-                <span>💳 New Swipe Entry ({currentSheet})</span>
+                <span>
+                  {editingTx ? `✏️ Edit Swipe Entry #${editingTx.id} (${currentSheet})` : `💳 New Swipe Entry (${currentSheet})`}
+                </span>
               </h4>
               <button
                 type="button"
@@ -1620,17 +1933,25 @@ export default function TransactionsTable({
                   )}
                 </div>
 
-                {/* Fixed Today's Transaction Date */}
+                {/* Fixed Today's Transaction Date (Editable by Admin when editing) */}
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                    Transaction Date * <span className="text-[10px] text-indigo-600 font-bold">(Fixed: Today)</span>
+                    Transaction Date *{' '}
+                    <span className="text-[10px] text-indigo-600 font-bold">
+                      {editingTx && isAdmin ? '(Editable)' : '(Fixed: Today)'}
+                    </span>
                   </label>
                   <input
                     type="date"
                     value={entryDate}
-                    disabled
-                    readOnly
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-slate-100 text-slate-600 font-bold cursor-not-allowed"
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    disabled={!editingTx || !isAdmin}
+                    readOnly={!editingTx || !isAdmin}
+                    className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold ${
+                      editingTx && isAdmin
+                        ? 'bg-white text-slate-800'
+                        : 'bg-slate-100 text-slate-600 cursor-not-allowed'
+                    }`}
                     required
                   />
                 </div>
@@ -2465,9 +2786,11 @@ export default function TransactionsTable({
                 >
                   {loading
                     ? 'Saving...'
-                    : savedSwipeTxId
-                      ? '✅ Confirm Payout & Finish'
-                      : `Add to ${currentSheet} Ledger`}
+                    : editingTx
+                      ? 'Save Changes'
+                      : savedSwipeTxId
+                        ? '✅ Confirm Payout & Finish'
+                        : `Add to ${currentSheet} Ledger`}
                 </button>
               </div>
             </form>

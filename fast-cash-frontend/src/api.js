@@ -57,6 +57,7 @@ export const setAuthHeaders = ({ role, branch, username } = {}) => {
 };
 
 export const loginUser = (data) => API.post('login/', data);
+export const getMyPermissions = () => API.get('my-permissions/');
 
 export const getTransactions = (params) => API.get('transactions/', { params });
 export const createTransaction = (data) => API.post('transactions/', data);
@@ -101,7 +102,46 @@ export const topUpGatewayWallet = (data) => API.post('gateway-wallets/topup/', d
 
 export const getCardToCardPayments = (params) => API.get('card-to-card/', { params });
 export const createCardToCardPayment = (data) => API.post('card-to-card/', data);
+export const updateCardToCardPayment = (id, data) => API.patch(`card-to-card/${id}/`, data);
 export const deleteCardToCardPayment = (id) => API.delete(`card-to-card/${id}/`);
+
+export const getPendingDrafts = (params) => API.get('pending-drafts/', { params });
+export const autosavePendingDraft = (data) => API.post('pending-drafts/autosave/', data);
+export const discardPendingDraft = (draftKey) => API.post('pending-drafts/discard/', { draft_key: draftKey });
+
+const LOCAL_PENDING_DRAFTS_KEY = 'fastcash_pending_drafts_v1';
+
+export const readLocalPendingDrafts = () => {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PENDING_DRAFTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+export const saveLocalPendingDraft = (draft) => {
+  if (!draft || !draft.draft_key) return;
+  try {
+    const existing = readLocalPendingDrafts().filter((d) => d && d.draft_key !== draft.draft_key);
+    const next = [{ ...draft, updated_at: new Date().toISOString() }, ...existing].slice(0, 30);
+    window.localStorage.setItem(LOCAL_PENDING_DRAFTS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+export const removeLocalPendingDraft = (draftKey) => {
+  if (!draftKey) return;
+  try {
+    const next = readLocalPendingDrafts().filter((d) => d && d.draft_key !== draftKey);
+    window.localStorage.setItem(LOCAL_PENDING_DRAFTS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+};
 
 export const getDebtsSummary = (params) => API.get('debts/summary/', { params });
 export const recordDebtPayment = (data) => API.post('debts/record-payment/', data);

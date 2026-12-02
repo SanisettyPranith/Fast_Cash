@@ -14,7 +14,9 @@ from .views import (
     CustomerDebtChargeViewSet,
     CustomerDebtPaymentViewSet,
     RegisteredCustomerViewSet,
+    PendingTransactionDraftViewSet,
     login_view,
+    my_permissions_view,
     customer_lookup_view,
     admin_password_view,
     gateway_wallets_view,
@@ -38,10 +40,12 @@ router.register(r'wallet-ledger', WalletLedgerEntryViewSet, basename='wallet-led
 router.register(r'debt-charges', CustomerDebtChargeViewSet, basename='debt-charge')
 router.register(r'debt-payments', CustomerDebtPaymentViewSet, basename='debt-payment')
 router.register(r'registrations', RegisteredCustomerViewSet, basename='registration')
+router.register(r'pending-drafts', PendingTransactionDraftViewSet, basename='pending-draft')
 
 urlpatterns = [
     path('', include(router.urls)),
     path('login/', login_view, name='login'),
+    path('my-permissions/', my_permissions_view, name='my-permissions'),
     path('customer-lookup/', customer_lookup_view, name='customer-lookup'),
     path('admin-password/', admin_password_view, name='admin-password'),
     path('gateway-wallets/', gateway_wallets_view, name='gateway-wallets'),

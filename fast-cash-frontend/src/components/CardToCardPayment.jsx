@@ -1,22 +1,41 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { createCardToCardPayment, deleteCardToCardPayment } from '../api';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import {
+  createCardToCardPayment,
+  updateCardToCardPayment,
+  deleteCardToCardPayment,
+  autosavePendingDraft,
+  discardPendingDraft,
+  saveLocalPendingDraft,
+  removeLocalPendingDraft,
+} from '../api';
+import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
+
+const EMPTY_LIST = [];
 
 const formatINR = (val) =>
   `₹${(Number(val) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function CardToCardPayment({
-  cardToCardPayments = [],
+  cardToCardPayments = EMPTY_LIST,
+  transactions = EMPTY_LIST,
   activeBranch = 'Vijayawada',
   role = 'admin',
   currentUser = '',
-  directory = [],
-  platformCharges = [],
+  loginUsername = '',
+  directory = EMPTY_LIST,
+  platformCharges = EMPTY_LIST,
   reloadData,
+  resumeRequest = null,
+  onClearResumeRequest,
+  onDraftsChanged,
 }) {
   const isAdmin = (role || '').toLowerCase() === 'admin';
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
 
   const [showModal, setShowModal] = useState(false);
+  const [editingRecord, setEditingRecord] = useState(null);
+  const [walletBalances, setWalletBalances] = useState([]);
+  const [activeDraftKey, setActiveDraftKey] = useState('');
   const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -41,6 +60,7 @@ export default function CardToCardPayment({
   }, [platformCharges]);
 
   // Modal Form state
+  const [entryDate, setEntryDate] = useState(todayStr);
   const [staffName, setStaffName] = useState(() => (currentUser || '').trim() || staffOptions[0] || '');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerName, setCustomerName] = useState('');
@@ -49,6 +69,7 @@ export default function CardToCardPayment({
   const [sourceCardLast4, setSourceCardLast4] = useState('');
   const [gateway, setGateway] = useState(gatewayOptions[0] || 'N1 PAY');
   const [subGateway, setSubGateway] = useState('');
+  const [payoutGateway, setPayoutGateway] = useState('');
   const [targetCardBank, setTargetCardBank] = useState('');
   const [targetCardNetwork, setTargetCardNetwork] = useState('VISA');
   const [targetCardLast4, setTargetCardLast4] = useState('');
@@ -59,6 +80,26 @@ export default function CardToCardPayment({
   const [remarks, setRemarks] = useState('');
   const [isVerified, setIsVerified] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  const walletGatewayOptions = useMemo(() => {
+    const names = new Set(['BANKPAY', 'N1 PAY', 'DIGISEVA', 'FINKEDA', 'PAYBIJILI 9']);
+    (gatewayOptions || []).forEach((g) => {
+      if (g) names.add(String(g).trim().toUpperCase());
+    });
+    (walletBalances || []).forEach((w) => {
+      if (w?.gateway) names.add(String(w.gateway).trim().toUpperCase());
+    });
+    return Array.from(names);
+  }, [gatewayOptions, walletBalances]);
+
+  const formatWalletLabel = (gwName) => {
+    const key = String(gwName || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const match = (walletBalances || []).find(
+      (w) => String(w.gateway || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === key
+    );
+    if (!match) return `${gwName} Wallet`;
+    return `${gwName} Wallet (Bal: ₹${Number(match.totalBalance || 0).toLocaleString('en-IN')})`;
+  };
 
   const selectedGatewayObj = useMemo(() => {
     const gwLower = String(gateway || '').trim().toLowerCase();
@@ -116,6 +157,8 @@ export default function CardToCardPayment({
   }, [principalAmount, customerChargeRate, ourChargeRate, selectedGatewayObj, paymentMethod]);
 
   const resetForm = () => {
+    setEditingRecord(null);
+    setEntryDate(todayStr);
     setStaffName((currentUser || '').trim() || staffOptions[0] || '');
     setCustomerPhone('');
     setCustomerName('');
@@ -123,6 +166,7 @@ export default function CardToCardPayment({
     setSourceCardNetwork('RUPAY');
     setSourceCardLast4('');
     setGateway(gatewayOptions[0] || 'N1 PAY');
+    setPayoutGateway('');
     setTargetCardBank('');
     setTargetCardNetwork('VISA');
     setTargetCardLast4('');
@@ -131,6 +175,187 @@ export default function CardToCardPayment({
     setPaymentMethod('IMPS');
     setRemarks('');
     setIsVerified(true);
+  };
+
+  const clearDraftByKey = async (draftKey) => {
+    if (!draftKey) return;
+    removeLocalPendingDraft(draftKey);
+    if (typeof onDraftsChanged === 'function') onDraftsChanged();
+    try {
+      await discardPendingDraft(draftKey);
+    } catch {
+      // ignore offline
+    }
+  };
+
+  const openNewModal = () => {
+    resetForm();
+    const userSlug = String(loginUsername || currentUser || role || 'user')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    setActiveDraftKey(`c2c_${activeBranch}_${userSlug}_${Date.now()}`);
+    setShowModal(true);
+  };
+
+  const openEditModal = (rec) => {
+    setEditingRecord(rec);
+    setActiveDraftKey('');
+    setEntryDate(String(rec.date || todayStr).slice(0, 10));
+    setStaffName(rec.staff_name || (currentUser || '').trim() || staffOptions[0] || '');
+    setCustomerPhone(rec.customer_phone || '');
+    setCustomerName(rec.customer_name || '');
+    setSourceCardBank(rec.source_card_bank || '');
+    setSourceCardNetwork(rec.source_card_network || 'RUPAY');
+    setSourceCardLast4(rec.source_card_last4 || '');
+    setGateway(rec.gateway || gatewayOptions[0] || 'N1 PAY');
+    setSubGateway(rec.sub_gateway || '');
+    setPayoutGateway(rec.payout_gateway || rec.gateway || '');
+    setTargetCardBank(rec.target_card_bank || '');
+    setTargetCardNetwork(rec.target_card_network || 'VISA');
+    setTargetCardLast4(rec.target_card_last4 || '');
+    setPrincipalAmount(rec.principal_amount !== undefined && rec.principal_amount !== null ? String(rec.principal_amount) : '');
+    setCustomerChargeRate(rec.customer_charge_rate !== undefined && rec.customer_charge_rate !== null ? String(rec.customer_charge_rate) : '');
+    setOurChargeRate(rec.our_charge_rate !== undefined && rec.our_charge_rate !== null ? String(rec.our_charge_rate) : '');
+    setPaymentMethod(rec.payment_method || 'IMPS');
+    setRemarks(rec.remarks || '');
+    setIsVerified(rec.is_verified !== false);
+    setShowModal(true);
+  };
+
+  useEffect(() => {
+    if (!resumeRequest?.draft) return;
+    const d = resumeRequest.draft;
+    const f = d.form_data || {};
+    setEditingRecord(null);
+    setActiveDraftKey(d.draft_key || '');
+    setEntryDate(f.entryDate || todayStr);
+    setStaffName(f.staffName || d.staff_name || (currentUser || '').trim() || staffOptions[0] || '');
+    setCustomerPhone(f.customerPhone || d.customer_phone || '');
+    setCustomerName(f.customerName || d.customer_name || '');
+    setSourceCardBank(f.sourceCardBank || '');
+    setSourceCardNetwork(f.sourceCardNetwork || 'RUPAY');
+    setSourceCardLast4(f.sourceCardLast4 || '');
+    setGateway(f.gateway || d.gateway || gatewayOptions[0] || 'N1 PAY');
+    setSubGateway(f.subGateway || '');
+    setPayoutGateway(f.payoutGateway || '');
+    setTargetCardBank(f.targetCardBank || '');
+    setTargetCardNetwork(f.targetCardNetwork || 'VISA');
+    setTargetCardLast4(f.targetCardLast4 || '');
+    setPrincipalAmount(f.principalAmount || (d.amount ? String(d.amount) : ''));
+    setCustomerChargeRate(f.customerChargeRate || '');
+    setOurChargeRate(f.ourChargeRate || '');
+    setPaymentMethod(f.paymentMethod || 'IMPS');
+    setRemarks(f.remarks || '');
+    setIsVerified(f.isVerified !== false);
+    setShowModal(true);
+    if (typeof onClearResumeRequest === 'function') {
+      onClearResumeRequest();
+    }
+  }, [resumeRequest, onClearResumeRequest, todayStr, currentUser, staffOptions, gatewayOptions]);
+
+  // Auto-save C2C draft while typing in Create mode (power-cut recovery)
+  const autosaveTimerRef = useRef(null);
+  useEffect(() => {
+    if (!showModal || editingRecord || !activeDraftKey) return;
+    const hasMeaningfulData = Boolean(
+      customerPhone ||
+        customerName ||
+        sourceCardBank ||
+        sourceCardLast4 ||
+        targetCardBank ||
+        targetCardLast4 ||
+        principalAmount ||
+        customerChargeRate
+    );
+    if (!hasMeaningfulData) return;
+
+    const draftObj = {
+      draft_key: activeDraftKey,
+      branch: activeBranch,
+      entry_type: 'CARD_TO_CARD',
+      staff_name: staffName,
+      username: loginUsername || currentUser || role,
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      amount: parseFloat(principalAmount) || 0,
+      gateway,
+      date: todayStr,
+      form_data: {
+        entryDate,
+        staffName,
+        customerPhone,
+        customerName,
+        sourceCardBank,
+        sourceCardNetwork,
+        sourceCardLast4,
+        gateway,
+        subGateway,
+        payoutGateway,
+        targetCardBank,
+        targetCardNetwork,
+        targetCardLast4,
+        principalAmount,
+        customerChargeRate,
+        ourChargeRate,
+        paymentMethod,
+        remarks,
+        isVerified,
+      },
+    };
+
+    saveLocalPendingDraft(draftObj);
+    if (typeof onDraftsChanged === 'function') onDraftsChanged();
+
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = setTimeout(() => {
+      autosavePendingDraft(draftObj).catch(() => {
+        // silent offline fallback
+      });
+    }, 450);
+
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    };
+  }, [
+    showModal,
+    editingRecord,
+    activeDraftKey,
+    activeBranch,
+    role,
+    currentUser,
+    loginUsername,
+    todayStr,
+    entryDate,
+    staffName,
+    customerPhone,
+    customerName,
+    sourceCardBank,
+    sourceCardNetwork,
+    sourceCardLast4,
+    gateway,
+    subGateway,
+    payoutGateway,
+    targetCardBank,
+    targetCardNetwork,
+    targetCardLast4,
+    principalAmount,
+    customerChargeRate,
+    ourChargeRate,
+    paymentMethod,
+    remarks,
+    isVerified,
+    onDraftsChanged,
+  ]);
+
+  const handleCloseModal = () => {
+    const keyToDiscard = activeDraftKey;
+    resetForm();
+    setActiveDraftKey('');
+    setShowModal(false);
+    if (keyToDiscard) {
+      clearDraftByKey(keyToDiscard);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -151,9 +376,10 @@ export default function CardToCardPayment({
 
     setSaving(true);
     try {
+      const effectivePayoutGw = String(payoutGateway || gateway || '').trim().toUpperCase();
       const payload = {
         branch: activeBranch,
-        date: todayStr,
+        date: editingRecord ? (isAdmin ? entryDate : editingRecord.date || todayStr) : todayStr,
         staff_name: staffName,
         customer_name: customerName.trim(),
         customer_phone: phoneDigits,
@@ -162,6 +388,7 @@ export default function CardToCardPayment({
         source_card_last4: sourceCardLast4,
         gateway,
         sub_gateway: subGateway,
+        payout_gateway: effectivePayoutGw,
         target_card_bank: targetCardBank.trim(),
         target_card_network: targetCardNetwork,
         target_card_last4: targetCardLast4,
@@ -176,7 +403,15 @@ export default function CardToCardPayment({
         payload.our_charge_rate = parseFloat(ourChargeRate) || 0;
         payload.profit_made = parseFloat(computedProfit) || 0;
       }
-      await createCardToCardPayment(payload);
+      if (editingRecord && editingRecord.id) {
+        await updateCardToCardPayment(editingRecord.id, payload);
+      } else {
+        await createCardToCardPayment(payload);
+        if (activeDraftKey) {
+          await clearDraftByKey(activeDraftKey);
+          setActiveDraftKey('');
+        }
+      }
       resetForm();
       setShowModal(false);
       if (reloadData) await reloadData();
@@ -206,9 +441,19 @@ export default function CardToCardPayment({
   }, [cardToCardPayments]);
 
   const filteredRecords = useMemo(() => {
+    const activeUserClean = String(currentUser || '').trim().toLowerCase();
+    const activeUserCompact = activeUserClean.replace(/\s+/g, '');
     return (cardToCardPayments || []).filter((item) => {
       const d = String(item.date || '').slice(0, 10);
-      if (!isAdmin && d !== todayStr) return false;
+      if (!isAdmin) {
+        if (d !== todayStr) return false;
+        if (activeUserClean) {
+          const staffClean = String(item.staff_name || '').trim().toLowerCase();
+          if (staffClean !== activeUserClean && staffClean.replace(/\s+/g, '') !== activeUserCompact) {
+            return false;
+          }
+        }
+      }
       if (isAdmin) {
         if (selectedDate && d !== selectedDate) return false;
         if (!selectedDate && selectedYear !== 'ALL' && d.split('-')[0] !== selectedYear) return false;
@@ -220,7 +465,7 @@ export default function CardToCardPayment({
       }
       return true;
     });
-  }, [cardToCardPayments, isAdmin, todayStr, selectedDate, selectedYear, searchQuery]);
+  }, [cardToCardPayments, isAdmin, todayStr, selectedDate, selectedYear, searchQuery, currentUser]);
 
   const stats = useMemo(() => {
     const principal = filteredRecords.reduce((a, r) => a + (Number(r.principal_amount) || 0), 0);
@@ -248,15 +493,25 @@ export default function CardToCardPayment({
 
         <button
           type="button"
-          onClick={() => {
-            resetForm();
-            setShowModal(true);
-          }}
+          onClick={openNewModal}
           className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow transition cursor-pointer"
         >
           + New Card to Card Payment
         </button>
       </div>
+
+      {/* Shared Swipe + Card-to-Card Website Gateway Wallet Balances */}
+      <GatewayWalletProfitGrid
+        transactions={transactions}
+        cardToCardPayments={cardToCardPayments}
+        platformCharges={platformCharges}
+        activeBranch={activeBranch}
+        selectedDate={selectedDate}
+        selectedYear={selectedYear}
+        role={role}
+        walletScope="SWIPE"
+        onWalletsLoaded={setWalletBalances}
+      />
 
       {/* Summary KPI Strip */}
       <div className={`grid grid-cols-2 ${isAdmin ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-2.5`}>
@@ -390,11 +645,20 @@ export default function CardToCardPayment({
                       {formatINR(rec.profit_made)}
                     </td>
                   )}
-                  <td className="p-3 text-center">
+                  <td className="p-3 text-center whitespace-nowrap space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(rec)}
+                      className="text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 px-2 py-1 rounded text-xs font-semibold cursor-pointer"
+                      title="Edit Card to Card Payment"
+                    >
+                      ✏️ Edit
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleDelete(rec.id)}
-                      className="text-red-500 hover:text-red-700 px-2 py-1 rounded text-xs cursor-pointer"
+                      className="text-red-500 hover:text-red-700 hover:bg-red-50 px-2 py-1 rounded text-xs cursor-pointer"
+                      title="Delete Card to Card Payment"
                     >
                       🗑️
                     </button>
@@ -412,15 +676,17 @@ export default function CardToCardPayment({
         </table>
       </div>
 
-      {/* Add Card to Card Payment Modal */}
+      {/* Add / Edit Card to Card Payment Modal */}
       {showModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden my-auto border border-slate-200">
             <div className="bg-indigo-900 text-white px-6 py-3.5 flex justify-between items-center shrink-0">
-              <h4 className="text-lg font-bold">🔄 New Card to Card Payment ({activeBranch})</h4>
+              <h4 className="text-lg font-bold">
+                {editingRecord ? `✏️ Edit Card to Card Payment #${editingRecord.id} (${activeBranch})` : `🔄 New Card to Card Payment (${activeBranch})`}
+              </h4>
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={handleCloseModal}
                 className="text-indigo-200 hover:text-white font-bold text-2xl leading-none cursor-pointer"
               >
                 &times;
@@ -444,13 +710,18 @@ export default function CardToCardPayment({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Date (Fixed Today)</label>
+                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                    Date {editingRecord && isAdmin ? '' : '(Fixed Today)'}
+                  </label>
                   <input
                     type="date"
-                    value={todayStr}
-                    disabled
-                    readOnly
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-slate-100 text-slate-600 font-bold"
+                    value={editingRecord ? entryDate : todayStr}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    disabled={!editingRecord || !isAdmin}
+                    readOnly={!editingRecord || !isAdmin}
+                    className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold ${
+                      editingRecord && isAdmin ? 'bg-white text-slate-800' : 'bg-slate-100 text-slate-600'
+                    }`}
                   />
                 </div>
 
@@ -626,6 +897,22 @@ export default function CardToCardPayment({
                 </div>
 
                 <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                    Pay Target Card From Website Wallet
+                  </label>
+                  <select
+                    aria-label="Pay Target Card From Wallet"
+                    value={payoutGateway || gateway}
+                    onChange={(e) => setPayoutGateway(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white"
+                  >
+                    {walletGatewayOptions.map((gw) => (
+                      <option key={gw} value={gw}>{formatWalletLabel(gw)}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Remarks</label>
                   <input
                     type="text"
@@ -640,7 +927,7 @@ export default function CardToCardPayment({
               <div className="flex justify-end gap-2 pt-3 border-t">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={handleCloseModal}
                   className="px-4 py-2 border border-slate-300 rounded-lg text-sm font-semibold text-slate-600 cursor-pointer"
                 >
                   Cancel
@@ -650,7 +937,7 @@ export default function CardToCardPayment({
                   disabled={saving}
                   className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-bold shadow cursor-pointer"
                 >
-                  {saving ? 'Saving...' : 'Save Card to Card Payment'}
+                  {saving ? 'Saving...' : editingRecord ? 'Save Changes' : 'Save Card to Card Payment'}
                 </button>
               </div>
             </form>

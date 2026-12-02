@@ -11,9 +11,13 @@ export default function BillingManager({
   platformCharges = [],
   role = 'admin',
   currentUser = '',
+  canAccessBilling = false,
   reloadData,
+  resumeRequest = null,
+  onClearResumeRequest,
 }) {
   const isAdmin = role === 'admin';
+  const hasBillingAccess = role !== 'staff' || Boolean(canAccessBilling);
   const canApprove = role === 'admin' || role === 'team_lead';
   // Filters state
   const [selectedYear, setSelectedYear] = useState('ALL');
@@ -56,10 +60,24 @@ export default function BillingManager({
   }, [activeBranch, role, currentUser, authHeaders]);
 
   useEffect(() => {
+    if (!hasBillingAccess) return;
     fetchApprovalRequests();
     const timer = setInterval(fetchApprovalRequests, 6000);
     return () => clearInterval(timer);
-  }, [fetchApprovalRequests]);
+  }, [fetchApprovalRequests, hasBillingAccess]);
+
+  useEffect(() => {
+    if (!resumeRequest) return;
+    if (resumeRequest.billingItem) {
+      setEditingItem(JSON.parse(JSON.stringify(resumeRequest.billingItem)));
+    } else if (resumeRequest.draft?.form_data) {
+      setResumeDraft(resumeRequest.draft.form_data);
+      setShowAddModal(true);
+    }
+    if (typeof onClearResumeRequest === 'function') {
+      onClearResumeRequest();
+    }
+  }, [resumeRequest, onClearResumeRequest]);
 
   const pendingApprovals = useMemo(
     () => (approvalRequests || []).filter((r) => r.status === 'PENDING'),
@@ -153,10 +171,18 @@ export default function BillingManager({
 
   // Filtered Billing Records
   const filteredRecords = useMemo(() => {
+    const activeUserClean = String(currentUser || '').trim().toLowerCase();
+    const activeUserCompact = activeUserClean.replace(/\s+/g, '');
     return (billingTransactions || []).filter((item) => {
-      // Role scoping: Staff & Team Lead strictly restricted to TODAY only
+      // Role scoping: Staff & Team Lead strictly restricted to TODAY only & own entries when logged in
       if (role === 'staff' || role === 'team_lead') {
         if (item.date !== todayStr) return false;
+        if (activeUserClean) {
+          const empClean = String(item.employee_name || '').trim().toLowerCase();
+          if (empClean !== activeUserClean && empClean.replace(/\s+/g, '') !== activeUserCompact) {
+            return false;
+          }
+        }
       } else {
         // Admin: Date / Calendar filter takes precedence if a calendar date is selected
         if (selectedDate) {
@@ -357,6 +383,20 @@ export default function BillingManager({
       }
     }
   };
+
+  if (!hasBillingAccess) {
+    return (
+      <div className="bg-white rounded-2xl shadow-sm border border-rose-200 p-8 text-center max-w-lg mx-auto my-12 space-y-3">
+        <div className="w-14 h-14 bg-rose-50 text-rose-600 rounded-full flex items-center justify-center mx-auto text-2xl">
+          🔒
+        </div>
+        <h3 className="text-xl font-bold text-slate-900">Credit Bill Payment Access Restricted</h3>
+        <p className="text-sm text-slate-500">
+          Only Team Leads and Administrators can perform Credit Bill Payments unless Administrator enables access for your account in Employee Management.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-6 space-y-4 sm:space-y-6">
@@ -627,7 +667,7 @@ export default function BillingManager({
         )}
       </div>
 
-      {/* Website Gateway Wallet Balances Grid (All Roles, Synchronized with Swipe Page) */}
+      {/* Separate Credit Bill Payment Wallet Balances Grid */}
       <GatewayWalletProfitGrid
         transactions={transactions}
         billingTransactions={billingTransactions}
@@ -636,6 +676,7 @@ export default function BillingManager({
         selectedDate={selectedDate}
         selectedYear={selectedYear}
         role={role}
+        walletScope="BILLING"
       />
 
       {/* Month, Year, Calendar & Status Filter Bar */}

@@ -14,6 +14,7 @@ export default function EmployeeDetails({
   directory = [],
   transactions = [],
   billingTransactions = [],
+  cardToCardPayments = [],
   activeBranch = 'Vijayawada',
   role = 'admin',
   currentUser = '',
@@ -24,12 +25,13 @@ export default function EmployeeDetails({
   const [allDirectory, setAllDirectory] = useState(directory);
   const [allSwipes, setAllSwipes] = useState(transactions);
   const [allBills, setAllBills] = useState(billingTransactions);
+  const [allC2C, setAllC2C] = useState(cardToCardPayments);
   const [loadingCareer, setLoadingCareer] = useState(false);
 
   const [employeeSearch, setEmployeeSearch] = useState('');
   const [selectedEmployeeKey, setSelectedEmployeeKey] = useState('');
   const [branchFilter, setBranchFilter] = useState('ALL'); // 'ALL' | 'Vijayawada' | 'Bhavanipuram'
-  const [recordTypeFilter, setRecordTypeFilter] = useState('all'); // 'all' | 'swipes' | 'bills'
+  const [recordTypeFilter, setRecordTypeFilter] = useState('all'); // 'all' | 'swipes' | 'bills' | 'c2c'
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [recordSearch, setRecordSearch] = useState('');
@@ -46,15 +48,20 @@ export default function EmployeeDetails({
     setAllBills((prev) => (Array.isArray(billingTransactions) && billingTransactions.length > 0 && prev.length === 0 ? billingTransactions : prev));
   }, [billingTransactions]);
 
+  useEffect(() => {
+    setAllC2C((prev) => (Array.isArray(cardToCardPayments) && cardToCardPayments.length > 0 && prev.length === 0 ? cardToCardPayments : prev));
+  }, [cardToCardPayments]);
+
   const loadCareerData = React.useCallback(async () => {
     if (!isAdmin) return;
     setLoadingCareer(true);
     try {
       const headers = { 'X-User-Role': role, 'X-User-Branch': activeBranch };
-      const [dirRes, txnRes, billRes] = await Promise.all([
+      const [dirRes, txnRes, billRes, c2cRes] = await Promise.all([
         axios.get(`${API_BASE_URL}directory/`, { headers }).catch(() => null),
         axios.get(`${API_BASE_URL}transactions/`, { headers }).catch(() => null),
         axios.get(`${API_BASE_URL}billing/`, { headers }).catch(() => null),
+        axios.get(`${API_BASE_URL}card-to-card/`, { headers }).catch(() => null),
       ]);
       if (dirRes && Array.isArray(dirRes.data)) {
         setAllDirectory(dirRes.data);
@@ -64,6 +71,9 @@ export default function EmployeeDetails({
       }
       if (billRes && Array.isArray(billRes.data)) {
         setAllBills(billRes.data);
+      }
+      if (c2cRes && Array.isArray(c2cRes.data)) {
+        setAllC2C(c2cRes.data);
       }
     } finally {
       setLoadingCareer(false);
@@ -132,6 +142,7 @@ export default function EmployeeDetails({
 
     (allSwipes || []).forEach((tx) => addHistoricalIfMissing(tx.client_name, tx.branch));
     (allBills || []).forEach((b) => addHistoricalIfMissing(b.employee_name, b.branch));
+    (allC2C || []).forEach((c2c) => addHistoricalIfMissing(c2c.staff_name, c2c.branch));
 
     // Pre-calculate quick career totals per profile
     return profiles
@@ -142,6 +153,9 @@ export default function EmployeeDetails({
         );
         const empBills = (allBills || []).filter((b) =>
           aliasSet.has(String(b.employee_name || '').trim().toLowerCase())
+        );
+        const empC2C = (allC2C || []).filter((c) =>
+          aliasSet.has(String(c.staff_name || '').trim().toLowerCase())
         );
 
         const swipeVolume = empSwipes.reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
@@ -155,18 +169,21 @@ export default function EmployeeDetails({
           0
         );
         const billProfit = empBills.reduce((s, b) => s + (Number(b.total_profit) || 0), 0);
+        const c2cVolume = empC2C.reduce((s, c) => s + (Number(c.principal_amount) || 0), 0);
+        const c2cProfit = empC2C.reduce((s, c) => s + (Number(c.profit_made) || 0), 0);
 
         return {
           ...prof,
           totalSwipes: empSwipes.length,
           totalBills: empBills.length,
-          totalTransactions: empSwipes.length + empBills.length,
-          totalVolume: swipeVolume + billVolume,
-          totalProfit: swipeProfit + billProfit,
+          totalC2C: empC2C.length,
+          totalTransactions: empSwipes.length + empBills.length + empC2C.length,
+          totalVolume: swipeVolume + billVolume + c2cVolume,
+          totalProfit: swipeProfit + billProfit + c2cProfit,
         };
       })
       .sort((a, b) => b.totalTransactions - a.totalTransactions || a.name.localeCompare(b.name));
-  }, [allDirectory, allSwipes, allBills]);
+  }, [allDirectory, allSwipes, allBills, allC2C]);
 
   // Filter employees by search query
   const matchingEmployees = useMemo(() => {
@@ -270,6 +287,37 @@ export default function EmployeeDetails({
       });
     });
 
+    (allC2C || []).forEach((c) => {
+      if (!aliasSet.has(String(c.staff_name || '').trim().toLowerCase())) return;
+      const srcDesc = `${c.source_card_bank || 'SRC'} [${c.source_card_last4 || ''}]`;
+      const dstDesc = `${c.target_card_bank || 'DST'} [${c.target_card_last4 || ''}]`;
+      list.push({
+        uid: `c2c-${c.id}`,
+        id: c.id,
+        type: 'c2c',
+        typeLabel: 'Card to Card',
+        date: String(c.date || '').slice(0, 10),
+        branch: c.branch || 'Vijayawada',
+        customerName: c.customer_name || '—',
+        customerPhone: c.customer_phone || '',
+        cardInfo: `${srcDesc} → ${dstDesc}`,
+        gateway: [c.gateway, c.sub_gateway].filter(Boolean).join(' / '),
+        principalOrDue: Number(c.principal_amount || 0),
+        volume: Number(c.principal_amount || 0),
+        custRate:
+          c.customer_charge_rate !== undefined && c.customer_charge_rate !== null
+            ? `${c.customer_charge_rate}%`
+            : '—',
+        ourRate:
+          c.our_charge_rate !== undefined && c.our_charge_rate !== null
+            ? `${c.our_charge_rate}%`
+            : '—',
+        feeCharged: Number(c.platform_charge || 0),
+        profit: Number(c.profit_made || 0),
+        status: c.is_verified ? 'Verified' : 'Unchecked',
+      });
+    });
+
     return list
       .filter((item) => {
         if (branchFilter !== 'ALL' && item.branch.toLowerCase() !== branchFilter.toLowerCase()) {
@@ -277,17 +325,18 @@ export default function EmployeeDetails({
         }
         if (recordTypeFilter === 'swipes' && item.type !== 'swipe') return false;
         if (recordTypeFilter === 'bills' && item.type !== 'bill') return false;
+        if (recordTypeFilter === 'c2c' && item.type !== 'c2c') return false;
         if (fromDate && (!item.date || item.date < fromDate)) return false;
         if (toDate && (!item.date || item.date > toDate)) return false;
         if (recordSearch.trim()) {
           const q = recordSearch.trim().toLowerCase();
-          const hay = `${item.customerName} ${item.customerPhone} ${item.cardInfo} ${item.gateway} ${item.branch} ${item.status}`.toLowerCase();
+          const hay = `${item.customerName} ${item.customerPhone} ${item.cardInfo} ${item.gateway} ${item.branch} ${item.status} ${item.typeLabel}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       })
       .sort((a, b) => (b.date || '').localeCompare(a.date || '') || Number(b.id || 0) - Number(a.id || 0));
-  }, [selectedEmployee, allSwipes, allBills, branchFilter, recordTypeFilter, fromDate, toDate, recordSearch]);
+  }, [selectedEmployee, allSwipes, allBills, allC2C, branchFilter, recordTypeFilter, fromDate, toDate, recordSearch]);
 
   const careerStats = useMemo(() => {
     let swipeCount = 0;
@@ -296,6 +345,9 @@ export default function EmployeeDetails({
     let billCount = 0;
     let billVolume = 0;
     let billProfit = 0;
+    let c2cCount = 0;
+    let c2cVolume = 0;
+    let c2cProfit = 0;
     const activeDays = new Set();
     let firstDate = '';
     let lastDate = '';
@@ -310,23 +362,30 @@ export default function EmployeeDetails({
         swipeCount += 1;
         swipeVolume += r.volume;
         swipeProfit += r.profit;
-      } else {
+      } else if (r.type === 'bill') {
         billCount += 1;
         billVolume += r.volume;
         billProfit += r.profit;
+      } else if (r.type === 'c2c') {
+        c2cCount += 1;
+        c2cVolume += r.volume;
+        c2cProfit += r.profit;
       }
     });
 
     return {
-      totalCount: swipeCount + billCount,
+      totalCount: swipeCount + billCount + c2cCount,
       swipeCount,
       swipeVolume,
       swipeProfit,
       billCount,
       billVolume,
       billProfit,
-      totalVolume: swipeVolume + billVolume,
-      totalProfit: swipeProfit + billProfit,
+      c2cCount,
+      c2cVolume,
+      c2cProfit,
+      totalVolume: swipeVolume + billVolume + c2cVolume,
+      totalProfit: swipeProfit + billProfit + c2cProfit,
       activeDays: activeDays.size,
       firstDate,
       lastDate,
@@ -573,7 +632,7 @@ export default function EmployeeDetails({
                   {careerStats.totalCount} Entries
                 </p>
                 <span className="text-[11px] text-slate-500 mt-1 block">
-                  {careerStats.swipeCount} Card Swipes • {careerStats.billCount} Bills
+                  {careerStats.swipeCount} Card Swipes • {careerStats.billCount} Bills • {careerStats.c2cCount} C2C
                 </span>
               </div>
 
@@ -586,7 +645,8 @@ export default function EmployeeDetails({
                 </p>
                 <span className="text-[11px] text-blue-700 mt-1 block">
                   Swipes: ₹{careerStats.swipeVolume.toLocaleString('en-IN')} • Bills: ₹
-                  {careerStats.billVolume.toLocaleString('en-IN')}
+                  {careerStats.billVolume.toLocaleString('en-IN')} • C2C: ₹
+                  {careerStats.c2cVolume.toLocaleString('en-IN')}
                 </span>
               </div>
 
@@ -599,7 +659,8 @@ export default function EmployeeDetails({
                 </p>
                 <span className="text-[11px] text-emerald-700 mt-1 block">
                   Swipes: ₹{careerStats.swipeProfit.toLocaleString('en-IN')} • Bills: ₹
-                  {careerStats.billProfit.toLocaleString('en-IN')}
+                  {careerStats.billProfit.toLocaleString('en-IN')} • C2C: ₹
+                  {careerStats.c2cProfit.toLocaleString('en-IN')}
                 </span>
               </div>
 
@@ -667,6 +728,7 @@ export default function EmployeeDetails({
                 <option value="all">All Types</option>
                 <option value="swipes">Card Swipes Only</option>
                 <option value="bills">Bills Management Only</option>
+                <option value="c2c">Card to Card Only</option>
               </select>
 
               <input
@@ -738,7 +800,9 @@ export default function EmployeeDetails({
                           className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                             r.type === 'swipe'
                               ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                              : 'bg-purple-50 text-purple-700 border-purple-200'
+                              : r.type === 'c2c'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-purple-50 text-purple-700 border-purple-200'
                           }`}
                         >
                           {r.typeLabel}

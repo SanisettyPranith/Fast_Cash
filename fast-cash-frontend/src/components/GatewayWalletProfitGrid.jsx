@@ -26,9 +26,11 @@ const formatINR = (val) =>
 export function computeGatewayWalletProfits({
   transactions = [],
   billingTransactions = [],
+  cardToCardPayments = [],
   platformCharges = [],
   selectedDate = '',
   selectedYear = 'ALL',
+  walletScope = 'SWIPE',
 }) {
   // Build canonical gateway map from configured platformCharges + default websites
   const canonicalByCompact = {};
@@ -60,6 +62,7 @@ export function computeGatewayWalletProfits({
         walletTitle: `${label} Wallet`,
         addedBalance: 0,
         swipeBalance: 0,
+        c2cBalance: 0,
         billBalance: 0,
         earnedBalance: 0,
         paidOut: 0,
@@ -84,78 +87,122 @@ export function computeGatewayWalletProfits({
     return true;
   };
 
-  // 1. Aggregate wallet amounts & customer payout deductions from Card Swipe entries
-  (transactions || []).forEach((tx) => {
-    const swipeSplits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
-    if (swipeSplits.length > 0) {
-      swipeSplits.forEach((sw) => {
-        if (!sw || typeof sw !== 'object') return;
-        if (!matchesDateFilter(sw.date || tx.date)) return;
-        const gwName = sw.gateway || tx.payment_mode || tx.transaction_type || 'OTHER';
-        const bkt = ensureBucket(gwName);
-        const amt = tx.wallet_settled ? Number(sw.settled_amount || 0) : Number(sw.profit || 0);
-        bkt.swipeBalance += amt;
-        bkt.earnedBalance += amt;
-        bkt.totalBalance += amt;
-        bkt.txCount += 1;
+  if (walletScope === 'BILLING') {
+    // Credit Bill Payment separate wallets
+    (billingTransactions || []).forEach((bill) => {
+      if (!matchesDateFilter(bill.date)) return;
+      const bSplits = Array.isArray(bill.bill_splits) ? bill.bill_splits : [];
+      bSplits.forEach((sp) => {
+        if (!sp || typeof sp !== 'object') return;
+        const amt = Number(sp.amount || 0);
+        if (amt <= 0) return;
+        const bkt = ensureBucket(sp.gateway || bill.mode_of_pay || 'OTHER');
+        bkt.paidOut += amt;
+        bkt.totalBalance -= amt;
       });
-    } else if (matchesDateFilter(tx.date)) {
-      const gwName = tx.payment_mode || tx.transaction_type || 'OTHER';
-      const bkt = ensureBucket(gwName);
-      const amt = tx.wallet_settled ? Number(tx.settled_wallet_amount || 0) : Number(tx.profit_made || 0);
-      bkt.swipeBalance += amt;
-      bkt.earnedBalance += amt;
-      bkt.totalBalance += amt;
-      bkt.txCount += 1;
-    }
 
-    const pSplits = Array.isArray(tx.payout_splits) ? tx.payout_splits : [];
-    pSplits.forEach((sp) => {
-      if (!sp || typeof sp !== 'object') return;
-      if (!matchesDateFilter(sp.date || tx.date)) return;
-      const amt = Number(sp.amount || 0);
-      if (amt <= 0) return;
-      const gwName = sp.gateway || tx.payment_mode || 'OTHER';
-      const bkt = ensureBucket(gwName);
-      bkt.paidOut += amt;
-      bkt.totalBalance -= amt;
-    });
-  });
-
-  // 2. Aggregate wallet amounts from Bills Management swipe splits
-  (billingTransactions || []).forEach((bill) => {
-    if (!matchesDateFilter(bill.date)) return;
-    const splits = Array.isArray(bill.swipe_splits) ? bill.swipe_splits : [];
-    if (splits.length > 0) {
-      let splitAmountUsed = false;
-      splits.forEach((sw) => {
-        if (sw && sw.profit !== undefined && sw.profit !== null) {
-          splitAmountUsed = true;
-        }
-        const gwName = (sw && sw.gateway) || bill.mode_of_pay || 'OTHER';
-        const bkt = ensureBucket(gwName);
-        const amt = Number((sw && sw.profit) || 0);
-        bkt.billBalance += amt;
-        bkt.earnedBalance += amt;
-        bkt.totalBalance += amt;
-        bkt.txCount += 1;
-      });
-      if (!splitAmountUsed && Number(bill.total_profit || 0) !== 0) {
-        const bkt = ensureBucket(splits[0]?.gateway || bill.mode_of_pay || 'OTHER');
+      const splits = Array.isArray(bill.swipe_splits) ? bill.swipe_splits : [];
+      if (splits.length > 0) {
+        splits.forEach((sw) => {
+          if (!sw || typeof sw !== 'object') return;
+          const gwName = sw.gateway || bill.mode_of_pay || 'OTHER';
+          const bkt = ensureBucket(gwName);
+          const swAmt = Number(sw.amount || 0);
+          let amt = 0;
+          if (swAmt > 0 && (sw.pg_charges !== undefined && sw.pg_charges !== null || sw.orig_rate !== undefined && sw.orig_rate !== null)) {
+            const pgC = sw.pg_charges !== undefined && sw.pg_charges !== null
+              ? Number(sw.pg_charges)
+              : (swAmt * (Number(sw.orig_rate || 0) / 100));
+            amt = Math.max(0, swAmt - pgC);
+          } else {
+            amt = Number(sw.profit || 0);
+          }
+          bkt.billBalance += amt;
+          bkt.earnedBalance += amt;
+          bkt.totalBalance += amt;
+          bkt.txCount += 1;
+        });
+      } else if (Number(bill.total_profit || 0) !== 0) {
+        const bkt = ensureBucket(bill.mode_of_pay || 'OTHER');
         const amt = Number(bill.total_profit || 0);
         bkt.billBalance += amt;
         bkt.earnedBalance += amt;
         bkt.totalBalance += amt;
+        bkt.txCount += 1;
       }
-    } else if (Number(bill.total_profit || 0) !== 0) {
-      const bkt = ensureBucket(bill.mode_of_pay || 'OTHER');
-      const amt = Number(bill.total_profit || 0);
-      bkt.billBalance += amt;
-      bkt.earnedBalance += amt;
-      bkt.totalBalance += amt;
-      bkt.txCount += 1;
-    }
-  });
+    });
+  } else {
+    // 1. Aggregate wallet amounts & customer payout deductions from Card Swipe entries
+    (transactions || []).forEach((tx) => {
+      const swipeSplits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+      if (swipeSplits.length > 0) {
+        swipeSplits.forEach((sw) => {
+          if (!sw || typeof sw !== 'object') return;
+          if (!matchesDateFilter(sw.date || tx.date)) return;
+          const gwName = sw.gateway || tx.payment_mode || tx.transaction_type || 'OTHER';
+          const bkt = ensureBucket(gwName);
+          const amt = tx.wallet_settled ? Number(sw.settled_amount || 0) : Number(sw.profit || 0);
+          bkt.swipeBalance += amt;
+          bkt.earnedBalance += amt;
+          bkt.totalBalance += amt;
+          bkt.txCount += 1;
+        });
+      } else if (matchesDateFilter(tx.date)) {
+        const gwName = tx.payment_mode || tx.transaction_type || 'OTHER';
+        const bkt = ensureBucket(gwName);
+        const amt = tx.wallet_settled ? Number(tx.settled_wallet_amount || 0) : Number(tx.profit_made || 0);
+        bkt.swipeBalance += amt;
+        bkt.earnedBalance += amt;
+        bkt.totalBalance += amt;
+        bkt.txCount += 1;
+      }
+
+      const pSplits = Array.isArray(tx.payout_splits) ? tx.payout_splits : [];
+      pSplits.forEach((sp) => {
+        if (!sp || typeof sp !== 'object') return;
+        if (!matchesDateFilter(sp.date || tx.date)) return;
+        const amt = Number(sp.amount || 0);
+        if (amt <= 0) return;
+        const gwName = sp.gateway || tx.payment_mode || 'OTHER';
+        const bkt = ensureBucket(gwName);
+        bkt.paidOut += amt;
+        bkt.totalBalance -= amt;
+      });
+    });
+
+    // 2. Card to Card Payments share the exact same Swipe wallet pool
+    (cardToCardPayments || []).forEach((c2c) => {
+      if (!matchesDateFilter(c2c.date)) return;
+      const gwName = c2c.gateway || 'OTHER';
+      const bkt = ensureBucket(gwName);
+      if (c2c.wallet_settled !== false) {
+        const p = Number(c2c.principal_amount || 0);
+        let settled = Number(c2c.settled_wallet_amount || 0);
+        if (settled === 0 && p > 0) {
+          const ourR = Number(c2c.our_charge_rate || 0);
+          const fee = Number(c2c.platform_charge || 0);
+          settled = Math.max(0, p - p * (ourR / 100) - fee);
+        }
+        bkt.c2cBalance += settled;
+        bkt.earnedBalance += settled;
+        bkt.totalBalance += settled;
+        bkt.txCount += 1;
+
+        const payAmt = Number(c2c.customer_payout_amount || 0);
+        if (payAmt > 0) {
+          const payBkt = ensureBucket(c2c.payout_gateway || c2c.gateway || 'OTHER');
+          payBkt.paidOut += payAmt;
+          payBkt.totalBalance -= payAmt;
+        }
+      } else {
+        const amt = Number(c2c.profit_made || 0);
+        bkt.c2cBalance += amt;
+        bkt.earnedBalance += amt;
+        bkt.totalBalance += amt;
+        bkt.txCount += 1;
+      }
+    });
+  }
 
   return orderedNames
     .concat(Object.keys(buckets).filter((k) => !orderedNames.includes(k)))
@@ -166,11 +213,13 @@ export function computeGatewayWalletProfits({
 export default function GatewayWalletProfitGrid({
   transactions = EMPTY_LIST,
   billingTransactions = EMPTY_LIST,
+  cardToCardPayments = EMPTY_LIST,
   platformCharges = EMPTY_LIST,
   activeBranch = '',
   selectedDate = '',
   selectedYear = 'ALL',
   role = 'admin',
+  walletScope = 'SWIPE',
   onWalletsLoaded,
 }) {
   const [serverWallets, setServerWallets] = useState(null);
@@ -203,7 +252,7 @@ export default function GatewayWalletProfitGrid({
 
   useEffect(() => {
     let cancelled = false;
-    const params = {};
+    const params = { wallet_scope: walletScope };
     if (activeBranch) params.branch = activeBranch;
     if (selectedDate) params.date = selectedDate;
     else if (selectedYear && selectedYear !== 'ALL') params.year = selectedYear;
@@ -217,8 +266,9 @@ export default function GatewayWalletProfitGrid({
               walletTitle: w.wallet_title || `${w.gateway} Wallet`,
               addedBalance: Number(w.added_balance || 0),
               swipeBalance: Number(w.swipe_balance || 0),
+              c2cBalance: Number(w.c2c_balance || 0),
               billBalance: Number(w.bill_balance || 0),
-              earnedBalance: Number(w.earned_balance || (Number(w.swipe_balance || 0) + Number(w.bill_balance || 0))),
+              earnedBalance: Number(w.earned_balance || (Number(w.swipe_balance || 0) + Number(w.c2c_balance || 0) + Number(w.bill_balance || 0))),
               paidOut: Number(w.paid_out || 0),
               totalBalance: Number(w.total_balance || 0),
               txCount: Number(w.tx_count || 0),
@@ -233,18 +283,20 @@ export default function GatewayWalletProfitGrid({
     return () => {
       cancelled = true;
     };
-  }, [activeBranch, selectedDate, selectedYear, role, transactions.length, txSignature, billingTransactions.length, platformCharges.length, refreshTick]);
+  }, [activeBranch, selectedDate, selectedYear, role, walletScope, transactions.length, txSignature, billingTransactions.length, cardToCardPayments.length, platformCharges.length, refreshTick]);
 
   const localWallets = useMemo(
     () =>
       computeGatewayWalletProfits({
         transactions,
         billingTransactions,
+        cardToCardPayments,
         platformCharges,
         selectedDate,
         selectedYear,
+        walletScope,
       }),
-    [transactions, billingTransactions, platformCharges, selectedDate, selectedYear]
+    [transactions, billingTransactions, cardToCardPayments, platformCharges, selectedDate, selectedYear, walletScope]
   );
 
   const wallets = useMemo(
@@ -288,6 +340,7 @@ export default function GatewayWalletProfitGrid({
     try {
       await topUpGatewayWallet({
         branch: activeBranch || 'Vijayawada',
+        wallet_scope: walletScope,
         gateway: topUpGateway,
         entry_type: topUpType,
         amount: numAmt,
@@ -311,7 +364,9 @@ export default function GatewayWalletProfitGrid({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center space-x-2">
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
-            👛 Website Gateway Wallet Balances (Swipes + Bills)
+            {walletScope === 'BILLING'
+              ? '👛 Credit Bill Payment Wallet Balances'
+              : '👛 Website Gateway Wallet Balances (Swipe + Card to Card)'}
           </span>
           <span className="text-[10px] font-semibold bg-white text-slate-500 border border-slate-200 px-2 py-0.5 rounded-full">
             {selectedDate ? selectedDate : selectedYear === 'ALL' ? 'All Dates' : selectedYear}

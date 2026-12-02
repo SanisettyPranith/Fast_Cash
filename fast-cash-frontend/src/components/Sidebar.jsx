@@ -8,18 +8,24 @@ export default function Sidebar({
   currentSheet,
   setCurrentSheet,
   pendingApprovalsCount = 0,
+  pendingTransactionsCount = 0,
+  canAccessBilling = false,
   onLogout,
   isOpen = false,
   onClose,
 }) {
   const isAdmin = role === 'admin';
   const isAdminOrLead = role === 'admin' || role === 'team_lead';
+  const showBillingTab = isAdminOrLead || Boolean(canAccessBilling);
   const menuItems = [
     ...(isAdmin ? [
       { id: 'dashboard', label: 'Dashboard', icon: '📊' },
     ] : []),
     { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
-    { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
+    { id: 'pending', label: 'Pending Transactions', icon: '⏳' },
+    ...(showBillingTab ? [
+      { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
+    ] : []),
     { id: 'card-to-card', label: 'Card to Card Payment', icon: '🔄' },
     { id: 'registration', label: 'Registration', icon: '🆔' },
     { id: 'attendance', label: 'Attendance', icon: '🗓️' },
@@ -129,6 +135,14 @@ export default function Sidebar({
                     className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950 animate-pulse"
                   >
                     {pendingApprovalsCount}
+                  </span>
+                )}
+                {item.id === 'pending' && pendingTransactionsCount > 0 && (
+                  <span
+                    title={`${pendingTransactionsCount} pending / interrupted transaction(s)`}
+                    className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950"
+                  >
+                    {pendingTransactionsCount}
                   </span>
                 )}
               </button>

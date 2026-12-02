@@ -14,6 +14,7 @@ from .models import (
     CustomerDebtPayment,
     RegisteredCustomer,
     RegisteredCustomerCard,
+    PendingTransactionDraft,
 )
 
 
@@ -326,6 +327,13 @@ class RegisteredCustomerSerializer(serializers.ModelSerializer):
         if len(digits) != 10:
             raise serializers.ValidationError("Customer mobile number must be strictly 10 digits.")
         return digits
+
+
+class PendingTransactionDraftSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PendingTransactionDraft
+        fields = '__all__'
+
 
 
 

@@ -489,9 +489,23 @@ class TransactionAPITests(TestCase):
         self.assertEqual(tx_admin['platform_charge'], '20.00')
         self.assertEqual(tx_admin['profit_made'], '80.00')
 
-        # 3. Staff adds a billing swipe split without orig_rate/profit -> Admin sees calculated profit
+        # 3. Staff (granted billing access by Admin) adds a billing swipe split without orig_rate/profit -> Admin sees calculated profit
+        Directory.objects.create(
+            name='Nithin',
+            username='nithin',
+            password='pw',
+            branch='Vijayawada',
+            category='Staff',
+            can_access_billing=True,
+        )
+        staff_bill_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'nithin',
+        }
         bill = BillingTransaction.objects.create(
             branch='Vijayawada',
+            employee_name='Nithin',
             customer_name='Suresh',
             total_bill_amount='50000.00',
             date=datetime.date.today(),
@@ -507,7 +521,7 @@ class TransactionAPITests(TestCase):
                     'cust_rate': 2.56,
                 }
             ]
-        }, format='json', **staff_headers)
+        }, format='json', **staff_bill_headers)
         self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
         self.assertNotIn('total_profit', patch_res.data)
         self.assertNotIn('total_pg_charges', patch_res.data)
@@ -521,6 +535,14 @@ class TransactionAPITests(TestCase):
         self.assertEqual(admin_bill.data['swipe_splits'][0]['orig_rate'], 1.56)
 
     def test_zero_bill_approval_workflow(self):
+        Directory.objects.create(
+            name='Nithin',
+            username='nithin',
+            password='pw',
+            branch='Vijayawada',
+            category='Staff',
+            can_access_billing=True,
+        )
         staff_headers = {
             'HTTP_X_USER_ROLE': 'staff',
             'HTTP_X_USER_BRANCH': 'Vijayawada',
@@ -802,13 +824,20 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             'HTTP_X_USER_BRANCH': 'Vijayawada',
             'HTTP_X_USER_NAME': 'manohar',
         }
-        res = self.client.get('/api/gateway-wallets/?branch=Vijayawada', **staff_headers)
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.assertEqual(res.data['total_balance'], 100.0)
-        bankpay = next(w for w in res.data['wallets'] if w['gateway'] == 'BANKPAY')
-        self.assertEqual(bankpay['wallet_title'], 'BANKPAY Wallet')
-        self.assertEqual(bankpay['total_balance'], 100.0)
-        self.assertNotIn('profit', str(res.data).lower())
+        res_swipe = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **staff_headers)
+        self.assertEqual(res_swipe.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_swipe.data['total_balance'], 30.0)
+        bankpay_swipe = next(w for w in res_swipe.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bankpay_swipe['wallet_title'], 'BANKPAY Wallet')
+        self.assertEqual(bankpay_swipe['total_balance'], 30.0)
+        self.assertNotIn('profit', str(res_swipe.data).lower())
+
+        res_billing = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **staff_headers)
+        self.assertEqual(res_billing.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_billing.data['total_balance'], 70.0)
+        bankpay_bill = next(w for w in res_billing.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bankpay_bill['total_balance'], 70.0)
+        self.assertNotIn('profit', str(res_billing.data).lower())
 
     def test_card_to_card_payment_validates_10_digit_phone_and_hides_profit_from_staff(self):
         staff_headers = {
@@ -924,6 +953,14 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         import datetime
         today = datetime.date.today()
         yesterday = today - datetime.timedelta(days=1)
+        Directory.objects.create(
+            name='G SANDEEP',
+            username='gsandeep',
+            password='pw',
+            branch='Vijayawada',
+            category='Staff',
+            can_access_billing=True,
+        )
         admin_headers = {
             'HTTP_X_USER_ROLE': 'admin',
             'HTTP_X_USER_BRANCH': 'Vijayawada',
@@ -1004,7 +1041,7 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             'payment_mode': 'CASH',
         }, format='json', **staff_headers)
         self.assertEqual(pay_res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(pay_res.data['staff_name'], 'gsandeep')
+        self.assertEqual(pay_res.data['staff_name'], 'G SANDEEP')
 
         sum2 = self.client.get('/api/debts/summary/?branch=Vijayawada', **staff_headers)
         self.assertEqual(sum2.data['customers'][0]['total_paid'], 5000.0)
@@ -1230,6 +1267,261 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(tx.payout_splits, [])
         self.assertEqual(float(tx.total_customer_paid), 0.00)
         self.assertEqual(float(tx.pending_customer_payout), 97000.00)
+
+    def test_per_person_scoping_shows_only_logged_in_staff_transactions(self):
+        Directory.objects.create(
+            name='Lakshmi',
+            username='lakshmi',
+            password='pw1',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='15000.00',
+        )
+        today = datetime.date.today()
+        tx_lakshmi = Transaction.objects.create(
+            branch='Vijayawada',
+            date=today,
+            client_name='Lakshmi',
+            customer_name='Cust A',
+            amount='10000.00',
+        )
+        tx_manohar = Transaction.objects.create(
+            branch='Vijayawada',
+            date=today,
+            client_name='Manohar',
+            customer_name='Cust B',
+            amount='20000.00',
+        )
+
+        lakshmi_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'lakshmi',
+        }
+        res_lakshmi = self.client.get('/api/transactions/', **lakshmi_headers)
+        self.assertEqual(res_lakshmi.status_code, status.HTTP_200_OK)
+        ids = [t['id'] for t in res_lakshmi.data]
+        self.assertIn(tx_lakshmi.id, ids)
+        self.assertNotIn(tx_manohar.id, ids)
+
+        # Admin still sees both
+        res_admin = self.client.get('/api/transactions/?branch=Vijayawada', **self.admin_headers)
+        admin_ids = [t['id'] for t in res_admin.data]
+        self.assertIn(tx_lakshmi.id, admin_ids)
+        self.assertIn(tx_manohar.id, admin_ids)
+
+    def test_staff_billing_access_restricted_until_admin_enables(self):
+        lakshmi = Directory.objects.create(
+            name='Lakshmi',
+            username='lakshmi',
+            password='pw1',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='15000.00',
+            can_access_billing=False,
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'lakshmi',
+        }
+        # Existing customer bill so 0-bill approval isn't the blocker
+        BillingTransaction.objects.create(
+            branch='Vijayawada',
+            customer_name='Existing',
+            customer_phone='9876543210',
+            cc_last_4='1234',
+            total_bill_amount='20000.00',
+        )
+
+        # Blocked by default
+        perm1 = self.client.get('/api/my-permissions/', **staff_headers)
+        self.assertFalse(perm1.data['can_access_billing'])
+        blocked = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'employee_name': 'Lakshmi',
+            'customer_name': 'Existing',
+            'customer_phone': '9876543210',
+            'cc_last_4': '1234',
+            'total_bill_amount': '10000.00',
+        }, format='json', **staff_headers)
+        self.assertEqual(blocked.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Admin grants access via Directory toggle
+        toggle = self.client.patch(f'/api/directory/{lakshmi.id}/', {'can_access_billing': True}, format='json', **self.admin_headers)
+        self.assertEqual(toggle.status_code, status.HTTP_200_OK)
+        self.assertTrue(toggle.data['can_access_billing'])
+
+        perm2 = self.client.get('/api/my-permissions/', **staff_headers)
+        self.assertTrue(perm2.data['can_access_billing'])
+
+        allowed = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'employee_name': 'Lakshmi',
+            'customer_name': 'Existing',
+            'customer_phone': '9876543210',
+            'cc_last_4': '1234',
+            'total_bill_amount': '10000.00',
+        }, format='json', **staff_headers)
+        self.assertEqual(allowed.status_code, status.HTTP_201_CREATED)
+
+    def test_separate_wallets_and_card_to_card_wallet_balance_formula(self):
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 2.0}],
+        )
+        # 1. Credit Swipe ₹100,000 @ our 2%, cust 3% -> settled 98,000 - payout 97,000 = +1,000 in SWIPE wallet
+        self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Manohar',
+            'customer_name': 'Cust 1',
+            'amount': '100000.00',
+            'rate': '3.00',
+            'payment_mode': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'wallet_settled': True,
+            'payout_splits': [{'gateway': 'N1 PAY', 'payment_method': 'IMPS', 'amount': 97000}],
+        }, format='json', **self.admin_headers)
+
+        # 2. Card to Card ₹50,000 @ our 2%, cust 3% -> settled 49,000 - payout 48,500 = +500 in SAME SWIPE wallet
+        c2c_res = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'staff_name': 'Manohar',
+            'customer_name': 'Cust 2',
+            'customer_phone': '9876543210',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '1111',
+            'target_card_bank': 'ICICI',
+            'target_card_last4': '2222',
+            'gateway': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'principal_amount': '50000.00',
+            'customer_charge_rate': '3.00',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(c2c_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(float(c2c_res.data['settled_wallet_amount']), 49000.0)
+        self.assertEqual(float(c2c_res.data['customer_payout_amount']), 48500.0)
+
+        # 3. Billing topup ₹50,000 + bill paid ₹20,000 -> BILLING wallet is completely separate (30,000)
+        self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'wallet_scope': 'BILLING',
+            'gateway': 'N1 PAY',
+            'entry_type': 'ADD',
+            'amount': '50000.00',
+        }, format='json', **self.admin_headers)
+        self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'employee_name': 'Kiran Lead',
+            'customer_name': 'Bill Cust',
+            'total_bill_amount': '20000.00',
+            'bill_splits': [{'id': 1, 'gateway': 'N1 PAY', 'amount': 20000}],
+        }, format='json', **self.admin_headers)
+
+        w_swipe = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=SWIPE', **self.admin_headers)
+        n1_swipe = next(w for w in w_swipe.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_swipe['total_balance'], 1500.0)
+
+        w_bill = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **self.admin_headers)
+        n1_bill = next(w for w in w_bill.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_bill['total_balance'], 30000.0)
+
+    def test_edit_credit_swipe_and_card_to_card_recomputes_totals(self):
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 2.0}],
+        )
+        tx_res = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Manohar',
+            'customer_name': 'Ravi',
+            'amount': '10000.00',
+            'rate': '3.00',
+            'original_charges': '2.00',
+            'platform_charge': '0.00',
+            'profit_made': '100.00',
+            'payment_mode': 'N1 PAY',
+            'wallet_settled': True,
+        }, format='json', **self.admin_headers)
+        tx_id = tx_res.data['id']
+
+        # Edit swipe amount from 10,000 to 20,000
+        edit_tx = self.client.patch(f'/api/transactions/{tx_id}/', {
+            'amount': '20000.00',
+            'rate': '3.00',
+            'original_charges': '2.00',
+            'platform_charge': '0.00',
+            'profit_made': '200.00',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(edit_tx.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(edit_tx.data['settled_wallet_amount']), 19600.0)
+        self.assertEqual(edit_tx.data['source_id'], '19400.00')
+
+        # Create and edit Card to Card
+        c2c_res = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'staff_name': 'Manohar',
+            'customer_name': 'Ravi',
+            'customer_phone': '9876543210',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '1111',
+            'target_card_bank': 'ICICI',
+            'target_card_last4': '2222',
+            'gateway': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'principal_amount': '10000.00',
+            'customer_charge_rate': '3.00',
+        }, format='json', **self.admin_headers)
+        c2c_id = c2c_res.data['id']
+        edit_c2c = self.client.patch(f'/api/card-to-card/{c2c_id}/', {
+            'principal_amount': '20000.00',
+            'customer_charge_rate': '3.50',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(edit_c2c.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(edit_c2c.data['customer_payout_amount']), 19300.0)
+        self.assertEqual(float(edit_c2c.data['settled_wallet_amount']), 19600.0)
+
+    def test_pending_transaction_drafts_autosave_power_cut_recovery(self):
+        lakshmi_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'lakshmi',
+        }
+        other_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'manohar',
+        }
+        save_res = self.client.post('/api/pending-drafts/autosave/', {
+            'draft_key': 'swipe_vja_lakshmi_1',
+            'branch': 'Vijayawada',
+            'entry_type': 'SWIPE',
+            'staff_name': 'Lakshmi',
+            'customer_name': 'Power Cut Cust',
+            'customer_phone': '9876543210',
+            'amount': '45000.00',
+            'gateway': 'N1 PAY',
+            'form_data': {'principalAmount': '45000', 'last4Digits': '4567'},
+        }, format='json', **lakshmi_headers)
+        self.assertEqual(save_res.status_code, status.HTTP_200_OK)
+
+        # Lakshmi sees her draft; Manohar does NOT
+        list_l = self.client.get('/api/pending-drafts/', **lakshmi_headers)
+        self.assertEqual(len(list_l.data), 1)
+        self.assertEqual(list_l.data[0]['customer_name'], 'Power Cut Cust')
+
+        list_m = self.client.get('/api/pending-drafts/', **other_headers)
+        self.assertEqual(len(list_m.data), 0)
+
+        # Discard clears it
+        disc = self.client.post('/api/pending-drafts/discard/', {'draft_key': 'swipe_vja_lakshmi_1'}, format='json', **lakshmi_headers)
+        self.assertEqual(disc.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(self.client.get('/api/pending-drafts/', **lakshmi_headers).data), 0)
+
 
 
 

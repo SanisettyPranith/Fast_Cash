@@ -462,7 +462,7 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
   expect(screen.getByText('Reports & P&L')).toBeInTheDocument();
   expect(screen.getByRole('combobox')).toBeInTheDocument();
 
-  // Staff: only Card Swipe and Bills Management are visible; Dashboard, Reports & P&L, Employee Management, Employee Details, Charges are hidden
+  // Staff: Credit Swipe and Pending Transactions are visible; Credit Bill Payment is hidden unless granted by Admin
   rerender(
     <Sidebar
       role="staff"
@@ -476,7 +476,8 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
   );
 
   expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
-  expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
+  expect(screen.getByText('Pending Transactions')).toBeInTheDocument();
+  expect(screen.queryByText('Credit Bill Payment')).not.toBeInTheDocument();
   expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
   expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
   expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
@@ -486,6 +487,21 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
   expect(screen.getByText('Assigned Branch')).toBeInTheDocument();
   expect(screen.getByText('Locked')).toBeInTheDocument();
   expect(screen.getByText('Bhavanipuram')).toBeInTheDocument();
+
+  // When Admin enables Credit Bill Payment access for this Staff member, it appears
+  rerender(
+    <Sidebar
+      role="staff"
+      user="Nithin"
+      currentTab="transactions"
+      setCurrentTab={jest.fn()}
+      currentSheet="Bhavanipuram"
+      setCurrentSheet={jest.fn()}
+      canAccessBilling={true}
+      onLogout={jest.fn()}
+    />
+  );
+  expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
 });
 
 test('restricts staff to today-only transactions and removes Month filter controls', () => {
@@ -1154,12 +1170,13 @@ test('BillingManager: Restricts Staff from adding case for new customer with 0 p
     },
   });
 
-  // Render as Staff
+  // Render as Staff (with billing access granted by Admin)
   const { rerender } = render(
     <BillingManager
       billingTransactions={[]}
       activeBranch="Vijayawada"
       role="staff"
+      canAccessBilling={true}
       reloadData={jest.fn()}
       directory={[{ id: 1, name: 'STAFF1', branch: 'Vijayawada' }]}
     />
@@ -2003,7 +2020,8 @@ test('Staff login lands directly on Card Swipe and hides Dashboard and Reports &
 
   await waitFor(() => {
     expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
-    expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
+    expect(screen.getByText('Pending Transactions')).toBeInTheDocument();
+    expect(screen.queryByText('Credit Bill Payment')).not.toBeInTheDocument();
     expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
     expect(screen.queryByText(/Today's Transaction Progress/i)).not.toBeInTheDocument();
@@ -2163,6 +2181,7 @@ test('BillingManager hides PG Charges and Profit from Staff while showing Gatewa
       billingTransactions={sampleBilling}
       activeBranch="Vijayawada"
       role="staff"
+      canAccessBilling={true}
       platformCharges={sampleCharges}
       reloadData={jest.fn()}
     />
@@ -2245,12 +2264,13 @@ test('BillingManager 0-previous-bills approval flow: Staff sends approval reques
     return Promise.resolve({ data: {} });
   });
 
-  // 1. Staff opens New Billing Case for 0-bill customer and sends approval request
+  // 1. Staff (with billing access granted) opens New Billing Case for 0-bill customer and sends approval request
   const { rerender } = render(
     <BillingManager
       billingTransactions={[]}
       activeBranch="Vijayawada"
       role="staff"
+      canAccessBilling={true}
       currentUser="nithin"
       reloadData={jest.fn()}
     />
@@ -2336,6 +2356,7 @@ test('BillingManager 0-previous-bills approval flow: Staff sends approval reques
       billingTransactions={[]}
       activeBranch="Vijayawada"
       role="staff"
+      canAccessBilling={true}
       currentUser="nithin"
       reloadData={jest.fn()}
     />
@@ -2546,6 +2567,7 @@ test('Header hamburger button and Sidebar mobile drawer open and close on tab se
         setCurrentTab={setCurrentTab}
         currentSheet="Bhavanipuram"
         setCurrentSheet={jest.fn()}
+        canAccessBilling={true}
         onLogout={jest.fn()}
         isOpen={true}
         onClose={onClose}
@@ -2729,28 +2751,28 @@ test('TransactionsTable and BillingManager show identical Website Gateway Wallet
     />
   );
 
-  // Card Swipe page: BANKPAY Wallet = 30 + 70 = ₹100.00, no "Profit" word inside wallet grid
+  // Card Swipe page: Swipe wallet is separate from Billing (BANKPAY = ₹30.00, N1 PAY = ₹150.00, Total = ₹180.00), no "Profit" word
   const swipeGrid = screen.getByTestId('gateway-wallet-balance-grid');
-  expect(swipeGrid).toHaveTextContent(/Website Gateway Wallet Balances/i);
-  expect(swipeGrid).toHaveTextContent(/Total Wallet Balance: ₹450\.00/i);
+  expect(swipeGrid).toHaveTextContent(/Website Gateway Wallet Balances \(Swipe \+ Card to Card\)/i);
+  expect(swipeGrid).toHaveTextContent(/Total Wallet Balance: ₹180\.00/i);
   expect(swipeGrid.textContent.toLowerCase()).not.toContain('profit');
   expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('BANKPAY Wallet');
-  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
+  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹30.00');
   expect(screen.getByTestId('wallet-card-N1 PAY')).toHaveTextContent('₹150.00');
-  expect(screen.getByTestId('wallet-card-PAYBIJILI 9')).toHaveTextContent('₹200.00');
   unmount();
 
-  // Bills Management page for Admin AND Staff both show the wallet balance grid without "Profit"
+  // Bills Management page for Admin AND Staff (with access) shows separate Credit Bill Payment wallets without "Profit"
   const API = require('./api').default;
   const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
     if (url.includes('gateway-wallets')) {
       return Promise.resolve({
         data: {
           branch: 'Vijayawada',
-          total_balance: 450,
+          wallet_scope: 'BILLING',
+          total_balance: 270,
           wallets: [
-            { gateway: 'N1 PAY', wallet_title: 'N1 PAY Wallet', swipe_balance: 150, bill_balance: 0, total_balance: 150, tx_count: 1 },
-            { gateway: 'BANKPAY', wallet_title: 'BANKPAY Wallet', swipe_balance: 30, bill_balance: 70, total_balance: 100, tx_count: 2 },
+            { gateway: 'N1 PAY', wallet_title: 'N1 PAY Wallet', swipe_balance: 0, bill_balance: 0, total_balance: 0, tx_count: 0 },
+            { gateway: 'BANKPAY', wallet_title: 'BANKPAY Wallet', swipe_balance: 0, bill_balance: 70, total_balance: 70, tx_count: 1 },
             { gateway: 'DIGISEVA', wallet_title: 'DIGISEVA Wallet', swipe_balance: 0, bill_balance: 0, total_balance: 0, tx_count: 0 },
             { gateway: 'FINKEDA', wallet_title: 'FINKEDA Wallet', swipe_balance: 0, bill_balance: 0, total_balance: 0, tx_count: 0 },
             { gateway: 'PAYBIJILI 9', wallet_title: 'PAYBIJILI 9 Wallet', swipe_balance: 0, bill_balance: 200, total_balance: 200, tx_count: 1 },
@@ -2772,23 +2794,24 @@ test('TransactionsTable and BillingManager show identical Website Gateway Wallet
     />
   );
 
-  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
+  expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹70.00');
   expect(screen.getByTestId('gateway-wallet-balance-grid').textContent.toLowerCase()).not.toContain('profit');
 
-  // Staff also sees Gateway Wallet Balances grid populated from gateway-wallets API without "Profit"
+  // Staff with access also sees Gateway Wallet Balances grid populated from gateway-wallets API without "Profit"
   rerender(
     <BillingManager
       transactions={[]}
       billingTransactions={[]}
       activeBranch="Vijayawada"
       role="staff"
+      canAccessBilling={true}
       platformCharges={charges}
       reloadData={jest.fn()}
     />
   );
 
   await waitFor(() => {
-    expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹100.00');
+    expect(screen.getByTestId('wallet-card-BANKPAY')).toHaveTextContent('₹70.00');
   });
   expect(screen.getByTestId('gateway-wallet-balance-grid').textContent.toLowerCase()).not.toContain('profit');
   getSpy.mockRestore();
@@ -2904,7 +2927,8 @@ test('CardToCardPayment page renders, enforces 10-digit mobile, and calculates n
     />
   );
   expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
-  expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
+  expect(screen.getByText('Pending Transactions')).toBeInTheDocument();
+  expect(screen.queryByText('Credit Bill Payment')).not.toBeInTheDocument();
   expect(screen.getByText('Card to Card Payment')).toBeInTheDocument();
   unmount();
 
@@ -3054,6 +3078,7 @@ test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves
       billingTransactions={[sampleBill]}
       activeBranch="Vijayawada"
       role="staff"
+      canAccessBilling={true}
       currentUser="G SANDEEP"
       reloadData={jest.fn()}
     />
@@ -3504,6 +3529,321 @@ test('TransactionsTable supports Partial Swipe on the same card across multiple 
     patchAxiosSpy.mockRestore();
   }
 });
+
+test('Requirement 1: Logged-in person sees only their own transactions on that day (Lakshmi sees only Lakshmi)', () => {
+  const todayStr = getLocalTodayStr();
+  const mixedTransactions = [
+    {
+      id: 1,
+      date: todayStr,
+      branch: 'Vijayawada',
+      client_name: 'Lakshmi',
+      customer_name: 'Lakshmi Customer',
+      amount: '25000.00',
+    },
+    {
+      id: 2,
+      date: todayStr,
+      branch: 'Vijayawada',
+      client_name: 'Manohar',
+      customer_name: 'Manohar Customer',
+      amount: '40000.00',
+    },
+  ];
+
+  render(
+    <TransactionsTable
+      transactions={mixedTransactions}
+      currentSheet="Vijayawada"
+      role="staff"
+      currentUser="Lakshmi"
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('Lakshmi Customer')).toBeInTheDocument();
+  expect(screen.queryByText('Manohar Customer')).not.toBeInTheDocument();
+});
+
+test('Requirement 2: Staff blocked from Credit Bill Payment by default and Admin has toggle button in Employee Management', async () => {
+  const ClientsManager = require('./components/ClientsManager').default;
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: { id: 12, can_access_billing: true } });
+
+  // 1. Staff without access sees Restricted Access on BillingManager
+  const { unmount } = render(
+    <BillingManager
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="Lakshmi"
+      canAccessBilling={false}
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.getByText(/Credit Bill Payment Access Restricted/i)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /\+ New Credit Card Bill Payment/i })).not.toBeInTheDocument();
+  unmount();
+
+  // 2. Admin sees Credit Bill Payment toggle button on Staff cards in ClientsManager
+  render(
+    <ClientsManager
+      directory={[
+        { id: 12, name: 'Lakshmi', username: 'lakshmi', branch: 'Vijayawada', category: 'Staff', monthly_salary: 15000, is_active: true, can_access_billing: false },
+      ]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+  const toggleBtn = screen.getByTestId('billing-access-toggle-12');
+  expect(toggleBtn).toHaveTextContent(/Bill Access: OFF/i);
+  fireEvent.click(toggleBtn);
+
+  await waitFor(() => {
+    expect(patchSpy).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/api/directory/12/',
+      { can_access_billing: true }
+    );
+  });
+  patchSpy.mockRestore();
+});
+
+test('Requirement 3 & 4: CardToCard shares Swipe wallet with exact formula and supports Edit for both Swipe and CardToCard', async () => {
+  const CardToCardPayment = require('./components/CardToCardPayment').default;
+  const { computeGatewayWalletProfits } = require('./components/GatewayWalletProfitGrid');
+  const todayStr = getLocalTodayStr();
+
+  // Verify shared wallet computation: Swipe + C2C both contribute (Principal - our_charges) - (Principal - cust_charges)
+  const sharedWallets = computeGatewayWalletProfits({
+    walletScope: 'SWIPE',
+    transactions: [
+      {
+        id: 1,
+        date: todayStr,
+        payment_mode: 'N1 PAY',
+        amount: '100000.00',
+        rate: '3.00',
+        original_charges: '2.00',
+        wallet_settled: true,
+        settled_wallet_amount: '98000.00',
+        payout_splits: [{ gateway: 'N1 PAY', payment_method: 'IMPS', amount: 97000 }],
+      },
+    ],
+    cardToCardPayments: [
+      {
+        id: 2,
+        date: todayStr,
+        gateway: 'N1 PAY',
+        payout_gateway: 'N1 PAY',
+        principal_amount: '50000.00',
+        customer_charge_rate: '3.00',
+        our_charge_rate: '2.00',
+        platform_charge: '0.00',
+        wallet_settled: true,
+        settled_wallet_amount: '49000.00',
+        customer_payout_amount: '48500.00',
+      },
+    ],
+    billingTransactions: [
+      {
+        id: 3,
+        date: todayStr,
+        total_bill_amount: '50000.00',
+        bill_splits: [{ gateway: 'N1 PAY', amount: 50000 }],
+        swipe_splits: [{ gateway: 'N1 PAY', amount: 50000, orig_rate: 2.0, pg_charges: 1000 }],
+      },
+    ],
+  });
+
+  const n1Swipe = sharedWallets.find((w) => w.gateway === 'N1 PAY');
+  expect(n1Swipe.totalBalance).toBe(1500); // 1000 from Swipe + 500 from C2C; Billing is completely separate!
+
+  // 1. Test Edit on Credit Swipe (TransactionsTable)
+  const patchAxiosSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: { id: 1 } });
+  const { unmount } = render(
+    <TransactionsTable
+      transactions={[
+        {
+          id: 1,
+          date: todayStr,
+          branch: 'Vijayawada',
+          client_name: 'Lakshmi',
+          customer_name: 'Ravi',
+          title: 'Vijayawada - Lakshmi - Ravi (9876543210)',
+          amount: '10000.00',
+          rate: '3.00',
+          original_charges: '2.00',
+          payment_mode: 'N1 PAY',
+          last_4_digits: '1234',
+          is_verified: true,
+        },
+      ]}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /Edit/i }));
+  expect(screen.getByText(/Edit Swipe Entry #1/i)).toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '20000' } });
+  fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+  await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(1));
+  expect(patchAxiosSpy.mock.calls[0][0]).toMatch(/\/api\/transactions\/1\/$/);
+  expect(patchAxiosSpy.mock.calls[0][1].amount).toBe(20000);
+  unmount();
+  patchAxiosSpy.mockRestore();
+
+  // 2. Test Edit + Wallet Grid on CardToCardPayment
+  const API = require('./api').default;
+  const patchApiSpy = jest.spyOn(API, 'patch').mockResolvedValue({ data: { id: 22 } });
+  render(
+    <CardToCardPayment
+      cardToCardPayments={[
+        {
+          id: 22,
+          date: todayStr,
+          branch: 'Vijayawada',
+          staff_name: 'Lakshmi',
+          customer_name: 'Suresh',
+          customer_phone: '9876543210',
+          source_card_bank: 'HDFC',
+          source_card_network: 'RUPAY',
+          source_card_last4: '1111',
+          target_card_bank: 'ICICI',
+          target_card_network: 'VISA',
+          target_card_last4: '2222',
+          gateway: 'N1 PAY',
+          payout_gateway: 'N1 PAY',
+          principal_amount: '50000.00',
+          customer_charge_rate: '3.00',
+          customer_payout_amount: '48500.00',
+          our_charge_rate: '2.00',
+          profit_made: '500.00',
+        },
+      ]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByTestId('gateway-wallet-balance-grid')).toHaveTextContent(/Swipe \+ Card to Card/i);
+  fireEvent.click(screen.getByRole('button', { name: /Edit/i }));
+  expect(screen.getByText(/Edit Card to Card Payment #22/i)).toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 50000/i), { target: { value: '60000' } });
+  fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+  await waitFor(() => expect(patchApiSpy).toHaveBeenCalledTimes(1));
+  expect(patchApiSpy.mock.calls[0][0]).toBe('card-to-card/22/');
+  expect(patchApiSpy.mock.calls[0][1].principal_amount).toBe(60000);
+  patchApiSpy.mockRestore();
+});
+
+test('Requirement 5: EmployeeDetails includes Card-to-Card transactions in employee totals and career table', async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: [] });
+
+  render(
+    <EmployeeDetails
+      directory={[
+        { id: 1, name: 'Lakshmi', username: 'lakshmi', branch: 'Vijayawada', category: 'Staff', is_active: true },
+      ]}
+      transactions={[
+        { id: 1, date: '2026-12-01', branch: 'Vijayawada', client_name: 'Lakshmi', customer_name: 'Cust 1', amount: '10000.00', profit_made: '100.00' },
+      ]}
+      billingTransactions={[
+        { id: 2, date: '2026-12-01', branch: 'Vijayawada', employee_name: 'Lakshmi', customer_name: 'Cust 2', total_bill_amount: '20000.00', total_swipe_amount: '20000.00', total_profit: '200.00' },
+      ]}
+      cardToCardPayments={[
+        { id: 3, date: '2026-12-01', branch: 'Vijayawada', staff_name: 'Lakshmi', customer_name: 'Cust 3', source_card_bank: 'HDFC', source_card_last4: '1111', target_card_bank: 'ICICI', target_card_last4: '2222', gateway: 'N1 PAY', principal_amount: '30000.00', customer_charge_rate: '3.00', our_charge_rate: '2.00', profit_made: '300.00' },
+      ]}
+      activeBranch="Vijayawada"
+      role="admin"
+      currentUser="Administrator"
+    />
+  );
+
+  expect(screen.getByText('3 Entries')).toBeInTheDocument();
+  expect(screen.getByText(/1 Card Swipes • 1 Bills • 1 C2C/i)).toBeInTheDocument();
+  expect(screen.getByText('₹60,000.00')).toBeInTheDocument();
+  expect(screen.getByText('₹600.00')).toBeInTheDocument();
+  expect(screen.getByText('Cust 3')).toBeInTheDocument();
+  getSpy.mockRestore();
+});
+
+test('Requirement 6: Auto-saves swipe entry on power cut and resumes it from PendingTransactions page', () => {
+  window.localStorage.clear();
+  const PendingTransactions = require('./components/PendingTransactions').default;
+  const { saveLocalPendingDraft, readLocalPendingDrafts } = require('./api');
+
+  // 1. Simulate Lakshmi typing in New Swipe Entry before sudden power cut
+  const { unmount } = render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="staff"
+      currentUser="Lakshmi"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+  fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Power Cut Customer' } });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '55000' } });
+
+  // Verify draft was auto-saved to localStorage immediately
+  const savedDrafts = readLocalPendingDrafts();
+  expect(savedDrafts.length).toBe(1);
+  expect(savedDrafts[0].customer_name).toBe('Power Cut Customer');
+  expect(savedDrafts[0].amount).toBe(55000);
+  unmount();
+
+  // 2. After power returns, PendingTransactions lists the saved draft and clicking Resume opens Swipe modal prefilled
+  const onResumeMock = jest.fn();
+  const { unmount: unmountPending } = render(
+    <PendingTransactions
+      drafts={savedDrafts}
+      transactions={[]}
+      billingTransactions={[]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="Lakshmi"
+      onResume={onResumeMock}
+      onReload={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('Power Cut Customer')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Resume Entry/i }));
+  expect(onResumeMock).toHaveBeenCalledWith(
+    expect.objectContaining({
+      targetTab: 'transactions',
+      draft: expect.objectContaining({ customer_name: 'Power Cut Customer' }),
+    })
+  );
+  unmountPending();
+
+  // 3. Passing resumeRequest back to TransactionsTable reopens the modal with all fields intact
+  render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="staff"
+      currentUser="Lakshmi"
+      reloadData={jest.fn()}
+      resumeRequest={{ targetTab: 'transactions', draft: savedDrafts[0] }}
+      onClearResumeRequest={jest.fn()}
+    />
+  );
+  expect(screen.getByDisplayValue('Power Cut Customer')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('55000')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('9876543210')).toBeInTheDocument();
+  window.localStorage.clear();
+  saveLocalPendingDraft(null);
+});
+
 
 
 

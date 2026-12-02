@@ -14,6 +14,7 @@ import ExpensesManager from './components/ExpensesManager';
 import CardToCardPayment from './components/CardToCardPayment';
 import DebtsManager from './components/DebtsManager';
 import RegistrationManager from './components/RegistrationManager';
+import PendingTransactions from './components/PendingTransactions';
 import { 
   getTransactions, 
   getDirectory, 
@@ -22,19 +23,24 @@ import {
   getBillingApprovals,
   getExpenses,
   getCardToCardPayments,
+  getPendingDrafts,
+  getMyPermissions,
+  readLocalPendingDrafts,
   setAuthHeaders 
 } from './api';
 
 const AUTH_SESSION_KEY = 'fastcash_auth_session';
 const SESSION_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour session timeout
 
-const isTabAllowedForRole = (role, tab) => {
+const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'billing', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
+    return ['transactions', 'pending', 'billing', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
   }
-  return ['transactions', 'billing', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts'].includes(tab);
+  const staffTabs = ['transactions', 'pending', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts'];
+  if (canAccessBilling) staffTabs.push('billing');
+  return staffTabs.includes(tab);
 };
 
 const readSavedSession = () => {
@@ -62,12 +68,18 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(() => savedSession?.currentUser || 'Administrator');
   const [loginUsername, setLoginUsername] = useState(() => savedSession?.loginUsername || '');
   const [userProfile, setUserProfile] = useState(() => savedSession?.userProfile || null);
+  const [canAccessBilling, setCanAccessBilling] = useState(() => {
+    const r = savedSession?.userRole || 'admin';
+    if (r === 'admin' || r === 'team_lead') return true;
+    return Boolean(savedSession?.canAccessBilling ?? savedSession?.userProfile?.can_access_billing);
+  });
   const [sessionExpiresAt, setSessionExpiresAt] = useState(() => savedSession?.expiresAt || 0);
   const [currentSheet, setCurrentSheet] = useState(() => savedSession?.currentSheet || 'Vijayawada');
   const [currentTab, setCurrentTab] = useState(() => {
     const r = savedSession?.userRole || 'admin';
     const t = savedSession?.currentTab;
-    if (isTabAllowedForRole(r, t)) return t;
+    const billingAllowed = r !== 'staff' || Boolean(savedSession?.canAccessBilling ?? savedSession?.userProfile?.can_access_billing);
+    if (isTabAllowedForRole(r, t, billingAllowed)) return t;
     return r === 'admin' ? 'dashboard' : 'transactions';
   });
 
@@ -88,15 +100,76 @@ export default function App() {
   const [platformCharges, setPlatformCharges] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [cardToCardPayments, setCardToCardPayments] = useState([]);
+  const [pendingDrafts, setPendingDrafts] = useState(() => readLocalPendingDrafts());
+  const [resumeRequest, setResumeRequest] = useState(null);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const matchesLoggedInUser = useCallback(
+    (rawOwner) => {
+      const ownerClean = String(rawOwner || '').trim().toLowerCase();
+      if (!ownerClean) return false;
+      const candidates = [
+        currentUser,
+        loginUsername,
+        userProfile?.name,
+        userProfile?.username,
+      ]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (candidates.length === 0) return true;
+      const ownerCompact = ownerClean.replace(/\s+/g, '');
+      return candidates.some(
+        (c) => c === ownerClean || c.replace(/\s+/g, '') === ownerCompact
+      );
+    },
+    [currentUser, loginUsername, userProfile]
+  );
+
+  const refreshLocalDrafts = useCallback(() => {
+    const localList = readLocalPendingDrafts();
+    setPendingDrafts((prev) => {
+      const serverOnly = (prev || []).filter((d) => d && d._source === 'server');
+      const map = new Map();
+      serverOnly.forEach((d) => map.set(d.draft_key, d));
+      localList.forEach((d) => {
+        if (d && d.draft_key) {
+          const existing = map.get(d.draft_key);
+          if (!existing || String(d.updated_at || '') >= String(existing.updated_at || '')) {
+            map.set(d.draft_key, { ...d, _source: 'local' });
+          }
+        }
+      });
+      return Array.from(map.values());
+    });
+  }, []);
 
   const loadData = useCallback(async () => {
     const isStaff = userRole === 'staff';
     const isTeamLead = userRole === 'team_lead';
+    const activeUsername = loginUsername || currentUser || '';
     const queryParams = (isStaff || isTeamLead)
-      ? { role: userRole, branch: currentSheet } 
+      ? { role: userRole, branch: currentSheet, username: activeUsername }
       : { branch: currentSheet };
+
+    // Refresh staff permissions live so Admin toggle takes effect immediately
+    let effectiveBillingAccess = userRole !== 'staff' || canAccessBilling;
+    if (isStaff) {
+      try {
+        const permRes = await getMyPermissions();
+        if (permRes?.data && typeof permRes.data.can_access_billing === 'boolean') {
+          effectiveBillingAccess = permRes.data.can_access_billing;
+          setCanAccessBilling(effectiveBillingAccess);
+          if (!effectiveBillingAccess && currentTab === 'billing') {
+            setCurrentTab('transactions');
+          }
+        }
+      } catch {
+        // ignore if offline / mocked
+      }
+    } else {
+      setCanAccessBilling(true);
+    }
 
     // 1. Fetch transactions
     try {
@@ -132,14 +205,18 @@ export default function App() {
       console.warn('Could not fetch platform charges:', cErr);
     }
 
-    // 4. Fetch billing transactions
-    try {
-      const billRes = await getBillingTransactions(queryParams);
-      if (Array.isArray(billRes.data)) {
-        setBillingTransactions(billRes.data);
+    // 4. Fetch billing transactions (skip if staff without billing access)
+    if (!isStaff || effectiveBillingAccess) {
+      try {
+        const billRes = await getBillingTransactions(queryParams);
+        if (Array.isArray(billRes.data)) {
+          setBillingTransactions(billRes.data);
+        }
+      } catch (bErr) {
+        console.warn('Could not fetch billing transactions:', bErr);
       }
-    } catch (bErr) {
-      console.warn('Could not fetch billing transactions:', bErr);
+    } else {
+      setBillingTransactions([]);
     }
 
     // 5. Fetch pending new-customer billing approvals count for Admin & Team Lead
@@ -174,7 +251,31 @@ export default function App() {
     } catch (c2cErr) {
       console.warn('Could not fetch card-to-card payments:', c2cErr);
     }
-  }, [userRole, currentSheet, currentUser]);
+
+    // 8. Fetch Pending Transaction Drafts (merged with localStorage power-cut drafts)
+    try {
+      const draftRes = await getPendingDrafts(queryParams);
+      const serverDrafts = Array.isArray(draftRes?.data)
+        ? draftRes.data.map((d) => ({ ...d, _source: 'server' }))
+        : [];
+      const localDrafts = readLocalPendingDrafts();
+      const map = new Map();
+      serverDrafts.forEach((d) => {
+        if (d && d.draft_key) map.set(d.draft_key, d);
+      });
+      localDrafts.forEach((d) => {
+        if (d && d.draft_key) {
+          const existing = map.get(d.draft_key);
+          if (!existing || String(d.updated_at || '') >= String(existing.updated_at || '')) {
+            map.set(d.draft_key, { ...d, _source: 'local' });
+          }
+        }
+      });
+      setPendingDrafts(Array.from(map.values()));
+    } catch {
+      refreshLocalDrafts();
+    }
+  }, [userRole, currentSheet, currentUser, loginUsername, canAccessBilling, currentTab, refreshLocalDrafts]);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -200,7 +301,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [isAuthenticated, userRole, currentSheet]);
 
-  // Dynamically filter transactions according to selected branch and role (Staff & Team Lead: today only)
+  // Dynamically filter transactions according to selected branch, role, and logged-in person
   const branchTransactions = useMemo(() => {
     const todayStr = new Date().toISOString().split('T')[0];
     return transactions.filter((tx) => {
@@ -209,11 +310,11 @@ export default function App() {
       const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
       if (!matchBranch) return false;
       if (userRole === 'staff' || userRole === 'team_lead') {
-        return tx.date === todayStr;
+        return tx.date === todayStr && matchesLoggedInUser(tx.client_name);
       }
       return true;
     });
-  }, [transactions, currentSheet, userRole]);
+  }, [transactions, currentSheet, userRole, matchesLoggedInUser]);
 
   const branchBillingTransactions = useMemo(() => {
     const todayStr = new Date().toISOString().split('T')[0];
@@ -223,11 +324,11 @@ export default function App() {
       const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
       if (!matchBranch) return false;
       if (userRole === 'staff' || userRole === 'team_lead') {
-        return tx.date === todayStr;
+        return tx.date === todayStr && matchesLoggedInUser(tx.employee_name);
       }
       return true;
     });
-  }, [billingTransactions, currentSheet, userRole]);
+  }, [billingTransactions, currentSheet, userRole, matchesLoggedInUser]);
 
   const branchDirectory = useMemo(() => {
     return directory.filter((d) => {
@@ -262,11 +363,47 @@ export default function App() {
       const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
       if (!matchBranch) return false;
       if (userRole === 'staff' || userRole === 'team_lead') {
-        return String(rec.date || '').slice(0, 10) === todayStr;
+        return String(rec.date || '').slice(0, 10) === todayStr && matchesLoggedInUser(rec.staff_name);
       }
       return true;
     });
-  }, [cardToCardPayments, currentSheet, userRole]);
+  }, [cardToCardPayments, currentSheet, userRole, matchesLoggedInUser]);
+
+  const branchPendingDrafts = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return (pendingDrafts || []).filter((d) => {
+      if (!d || d.status === 'COMPLETED') return false;
+      const b = (d.branch || '').toLowerCase();
+      const target = currentSheet.toLowerCase();
+      const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
+      if (!matchBranch) return false;
+      if (userRole === 'staff' || userRole === 'team_lead') {
+        const dt = String(d.date || d.updated_at || '').slice(0, 10);
+        if (dt && dt !== todayStr) return false;
+        return matchesLoggedInUser(d.username || d.staff_name);
+      }
+      return true;
+    });
+  }, [pendingDrafts, currentSheet, userRole, matchesLoggedInUser]);
+
+  const pendingTransactionsCount = useMemo(() => {
+    const incompleteSwipes = branchTransactions.filter((tx) => {
+      const pendingPay = Number(tx.pending_customer_payout || 0) > 0.01;
+      const splits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+      const swipedAmt = splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+      const pendingSwipe = splits.length > 0 && Number(tx.amount || 0) - swipedAmt > 0.01;
+      return pendingPay || pendingSwipe;
+    }).length;
+    const incompleteBills =
+      userRole !== 'staff' || canAccessBilling
+        ? branchBillingTransactions.filter((b) => {
+            const pendDue = Number(b.pending_amount || 0) > 0.01;
+            const pendSwipe = Math.max(0, Number(b.total_bill_amount || 0) - Number(b.total_swipe_amount || 0)) > 0.01;
+            return pendDue || pendSwipe;
+          }).length
+        : 0;
+    return branchPendingDrafts.length + incompleteSwipes + incompleteBills;
+  }, [branchPendingDrafts, branchTransactions, branchBillingTransactions, userRole, canAccessBilling]);
 
   const handleLogout = useCallback(() => {
     try {
@@ -278,6 +415,7 @@ export default function App() {
     setIsAuthenticated(false);
     setLoginUsername('');
     setUserProfile(null);
+    setCanAccessBilling(false);
     setSessionExpiresAt(0);
     setCurrentTab('dashboard');
   }, []);
@@ -309,6 +447,7 @@ export default function App() {
             currentUser,
             loginUsername,
             userProfile,
+            canAccessBilling,
             currentTab,
             currentSheet,
             expiresAt: exp,
@@ -320,7 +459,7 @@ export default function App() {
     } catch {
       // ignore storage quota/privacy mode errors
     }
-  }, [isAuthenticated, userRole, currentUser, loginUsername, userProfile, currentTab, currentSheet, sessionExpiresAt]);
+  }, [isAuthenticated, userRole, currentUser, loginUsername, userProfile, canAccessBilling, currentTab, currentSheet, sessionExpiresAt]);
 
   const handleLogin = (role, branch, name, username, profile = null) => {
     const assignedRole = role || 'staff';
@@ -329,12 +468,14 @@ export default function App() {
     const loginUser = username || assignedName;
     const defaultTab = assignedRole === 'admin' ? 'dashboard' : 'transactions';
     const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
+    const billingAllowed = assignedRole !== 'staff' || Boolean(profile?.can_access_billing);
 
     setUserRole(assignedRole);
     setCurrentSheet(assignedBranch);
     setCurrentUser(assignedName);
     setLoginUsername(loginUser);
     setUserProfile(profile);
+    setCanAccessBilling(billingAllowed);
     setSessionExpiresAt(expiresAt);
     setCurrentTab(defaultTab);
     setAuthHeaders({
@@ -351,6 +492,7 @@ export default function App() {
           currentUser: assignedName,
           loginUsername: loginUser,
           userProfile: profile,
+          canAccessBilling: billingAllowed,
           currentTab: defaultTab,
           currentSheet: assignedBranch,
           expiresAt,
@@ -363,11 +505,24 @@ export default function App() {
   };
 
   const handleSetCurrentTab = (tab) => {
-    if (!isTabAllowedForRole(userRole, tab)) {
+    if (!isTabAllowedForRole(userRole, tab, canAccessBilling)) {
       return;
     }
     setCurrentTab(tab);
   };
+
+  const handleResumePendingItem = useCallback(
+    (payload) => {
+      if (!payload) return;
+      const targetTab = payload.targetTab || 'transactions';
+      if (!isTabAllowedForRole(userRole, targetTab, canAccessBilling)) {
+        return;
+      }
+      setResumeRequest({ ...payload, _ts: Date.now() });
+      setCurrentTab(targetTab);
+    },
+    [userRole, canAccessBilling]
+  );
 
   // Safe sheet setter: enforces strict branch lock for staff
   const handleSetCurrentSheet = (newSheet) => {
@@ -391,6 +546,8 @@ export default function App() {
         currentSheet={currentSheet} 
         setCurrentSheet={handleSetCurrentSheet} 
         pendingApprovalsCount={pendingApprovalsCount}
+        pendingTransactionsCount={pendingTransactionsCount}
+        canAccessBilling={canAccessBilling}
         onLogout={handleLogout}
         isOpen={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
@@ -413,12 +570,31 @@ export default function App() {
             <TransactionsTable 
               transactions={branchTransactions} 
               billingTransactions={branchBillingTransactions}
+              cardToCardPayments={branchCardToCard}
               currentSheet={currentSheet} 
               role={userRole} 
               currentUser={currentUser}
+              loginUsername={loginUsername}
               reloadData={loadData} 
               directory={branchDirectory}
               platformCharges={platformCharges}
+              resumeRequest={resumeRequest?.targetTab === 'transactions' ? resumeRequest : null}
+              onClearResumeRequest={() => setResumeRequest(null)}
+              onDraftsChanged={refreshLocalDrafts}
+            />
+          )}
+          {currentTab === 'pending' && (
+            <PendingTransactions
+              drafts={branchPendingDrafts}
+              transactions={branchTransactions}
+              billingTransactions={branchBillingTransactions}
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              canAccessBilling={canAccessBilling}
+              onResume={handleResumePendingItem}
+              onReload={loadData}
+              onDraftsChanged={refreshLocalDrafts}
             />
           )}
           {currentTab === 'billing' && (
@@ -430,18 +606,26 @@ export default function App() {
               platformCharges={platformCharges}
               role={userRole}
               currentUser={currentUser}
+              canAccessBilling={canAccessBilling}
               reloadData={loadData}
+              resumeRequest={resumeRequest?.targetTab === 'billing' ? resumeRequest : null}
+              onClearResumeRequest={() => setResumeRequest(null)}
             />
           )}
           {currentTab === 'card-to-card' && (
             <CardToCardPayment
               cardToCardPayments={branchCardToCard}
+              transactions={branchTransactions}
               activeBranch={currentSheet}
               role={userRole}
               currentUser={currentUser}
+              loginUsername={loginUsername}
               directory={branchDirectory}
               platformCharges={platformCharges}
               reloadData={loadData}
+              resumeRequest={resumeRequest?.targetTab === 'card-to-card' ? resumeRequest : null}
+              onClearResumeRequest={() => setResumeRequest(null)}
+              onDraftsChanged={refreshLocalDrafts}
             />
           )}
           {currentTab === 'registration' && (
@@ -493,6 +677,7 @@ export default function App() {
               directory={directory}
               transactions={transactions}
               billingTransactions={billingTransactions}
+              cardToCardPayments={cardToCardPayments}
               activeBranch={currentSheet}
               role={userRole}
               currentUser={currentUser}

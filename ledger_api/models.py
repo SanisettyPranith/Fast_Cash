@@ -44,6 +44,7 @@ class Directory(models.Model):
     monthly_salary = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     trusted_device_id = models.CharField(max_length=128, blank=True, default='')
     device_bound_at = models.DateTimeField(null=True, blank=True)
+    can_access_billing = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
 
     def __str__(self):
@@ -281,6 +282,9 @@ class CardToCardPayment(models.Model):
     profit_made = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
 
     payment_method = models.CharField(max_length=100, blank=True, default='IMPS')
+    payout_gateway = models.CharField(max_length=100, blank=True, default='')
+    wallet_settled = models.BooleanField(default=True)
+    settled_wallet_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     remarks = models.CharField(max_length=255, blank=True, default='')
     is_verified = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -297,7 +301,12 @@ class WalletLedgerEntry(models.Model):
         ('ADD', 'Add Money'),
         ('DEDUCT', 'Deduct Money'),
     ]
+    WALLET_SCOPE_CHOICES = [
+        ('SWIPE', 'Swipe & Card-to-Card'),
+        ('BILLING', 'Credit Bill Payment'),
+    ]
     branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    wallet_scope = models.CharField(max_length=20, choices=WALLET_SCOPE_CHOICES, default='SWIPE')
     gateway = models.CharField(max_length=100)
     entry_type = models.CharField(max_length=20, choices=ENTRY_TYPE_CHOICES, default='ADD')
     amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -396,6 +405,40 @@ class RegisteredCustomerCard(models.Model):
 
     def __str__(self):
         return f"{self.customer.full_name} - {self.bank_name} [{self.last_4_digits}]"
+
+
+class PendingTransactionDraft(models.Model):
+    ENTRY_TYPE_CHOICES = [
+        ('SWIPE', 'Credit Swipe'),
+        ('CARD_TO_CARD', 'Card to Card'),
+        ('BILLING', 'Credit Bill Payment'),
+    ]
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending'),
+        ('COMPLETED', 'Completed'),
+    ]
+
+    draft_key = models.CharField(max_length=128, unique=True)
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    entry_type = models.CharField(max_length=30, choices=ENTRY_TYPE_CHOICES, default='SWIPE')
+    staff_name = models.CharField(max_length=150, blank=True, default='')
+    username = models.CharField(max_length=100, blank=True, default='')
+    customer_name = models.CharField(max_length=150, blank=True, default='')
+    customer_phone = models.CharField(max_length=20, blank=True, default='')
+    amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    gateway = models.CharField(max_length=100, blank=True, default='')
+    form_data = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
+    date = models.DateField(default=datetime.date.today)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] Draft ({self.entry_type}): {self.customer_name or self.customer_phone or self.draft_key}"
+
 
 
 
