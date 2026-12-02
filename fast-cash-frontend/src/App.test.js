@@ -4252,6 +4252,101 @@ test('BillingManager removes How Are You Paying section and provides Previous Pa
   }
 });
 
+test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing both and blocks reusing existing customer bank for new last 4', async () => {
+  const axios = require('axios');
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url, config) => {
+    const u = String(url || '');
+    if (u.includes('customer-lookup')) {
+      const p = String(config?.params?.phone || '');
+      const l4 = String(config?.params?.last_4 || '');
+      if (p === '9052019786' && (!l4 || l4 === '0982')) {
+        return Promise.resolve({
+          data: {
+            found: true,
+            previous_bills_count: 0,
+            previous_swipes_count: 1,
+            customer_name: 'SYED MUZEEB',
+            customer_phone: '9052019786',
+            cc_bank: 'HDFC',
+            card_type: 'RUPAY',
+            cc_variant: '',
+            cc_last_4: '0982',
+            cards: [{ last_4: '0982', bank: 'HDFC', network: 'RUPAY', variant: '' }],
+          },
+        });
+      }
+      if (p === '9052019786' && l4 === '5678') {
+        return Promise.resolve({
+          data: {
+            found: true,
+            previous_bills_count: 0,
+            previous_swipes_count: 1,
+            customer_name: 'SYED MUZEEB',
+            customer_phone: '9052019786',
+            cc_bank: '',
+            card_type: '',
+            cc_variant: '',
+            cc_last_4: '',
+            cards: [{ last_4: '0982', bank: 'HDFC', network: 'RUPAY', variant: '' }],
+          },
+        });
+      }
+    }
+    return Promise.resolve({ data: [] });
+  });
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({ data: { id: 888, settled_wallet_amount: 19600 } });
+  const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
+
+  try {
+    render(
+      <TransactionsTable
+        transactions={[]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="Pranith"
+        platformCharges={[{ name: 'BANKPAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'QR', charge_percent: 2.0 }] }]}
+        reloadData={jest.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    const phoneInput = screen.getByPlaceholderText(/10 digits/i);
+    const last4Input = screen.getByPlaceholderText(/e\.g\. 4567/i);
+    const bankSelect = screen.getByLabelText(/Bank Issuer/i);
+
+    // 1. Entering phone auto-fills last 4 = 0982 and Bank Issuer = HDFC
+    fireEvent.change(phoneInput, { target: { value: '9052019786' } });
+    await waitFor(() => expect(last4Input.value).toBe('0982'));
+    expect(bankSelect.value).toBe('HDFC');
+
+    // 2. Selecting "+ Add New Card" from Bank Issuer dropdown clears both Last 4 Digits and Bank Issuer
+    expect(screen.getByRole('option', { name: /\+ Add New Card/i })).toBeInTheDocument();
+    fireEvent.change(bankSelect, { target: { value: '__ADD_NEW_CARD__' } });
+    expect(last4Input.value).toBe('');
+    expect(bankSelect.value).toBe('');
+
+    // 3. Enter new last 4 digits (5678) and try selecting HDFC (already used for 0982) -> shows error & blocks Save
+    fireEvent.change(last4Input, { target: { value: '5678' } });
+    fireEvent.change(bankSelect, { target: { value: 'HDFC' } });
+    expect(await screen.findByText(/Only another bank should be selected for new last 4-digits/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '20000' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    expect(alertSpy).toHaveBeenCalledWith(expect.stringMatching(/Only another bank should be selected for new last 4-digits/i));
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // 4. Selecting a different bank (SBI) clears the error and allows saving
+    fireEvent.change(bankSelect, { target: { value: 'SBI' } });
+    expect(screen.queryByText(/Only another bank should be selected for new last 4-digits/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+  } finally {
+    getSpy.mockRestore();
+    postSpy.mockRestore();
+    alertSpy.mockRestore();
+  }
+});
+
 
 
 

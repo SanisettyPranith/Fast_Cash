@@ -1388,6 +1388,7 @@ def customer_lookup_view(request):
             'card_type': '',
             'cc_variant': '',
             'cc_last_4': '',
+            'cards': [],
         })
 
     # Search BillingTransaction:
@@ -1515,6 +1516,34 @@ def customer_lookup_view(request):
             app_qs = app_qs.filter(branch__iexact=branch_param)
         latest_approval = app_qs.order_by('-id').first()
 
+    existing_cards = []
+    seen_card_keys = set()
+
+    def _add_card(last4_val, bank_val, network_val='', variant_val=''):
+        l4_clean = ''.join(ch for ch in str(last4_val or '') if ch.isdigit())[-4:]
+        bank_clean = str(bank_val or '').strip().upper()
+        if not l4_clean or not bank_clean:
+            return
+        key = (l4_clean, bank_clean)
+        if key in seen_card_keys:
+            return
+        seen_card_keys.add(key)
+        existing_cards.append({
+            'last_4': l4_clean,
+            'bank': bank_clean,
+            'network': str(network_val or '').strip().upper(),
+            'variant': str(variant_val or '').strip(),
+        })
+
+    if phone_digits:
+        for b in bills_qs:
+            _add_card(b.cc_last_4, b.cc_bank, b.card_type, b.cc_variant)
+        for sw in swipes_qs:
+            _add_card(sw.last_4_digits, sw.bank_issuer, sw.network, sw.card_variant)
+        if reg_customer:
+            for rc in reg_customer.cards.all():
+                _add_card(rc.last_4_digits, rc.bank_name, rc.card_network, rc.card_variant)
+
     return Response({
         'found': found,
         'previous_bills_count': previous_bills_count,
@@ -1525,6 +1554,7 @@ def customer_lookup_view(request):
         'card_type': card_type,
         'cc_variant': cc_variant,
         'cc_last_4': cc_last_4,
+        'cards': existing_cards,
         'approval_request': BillingApprovalRequestSerializer(latest_approval).data if latest_approval else None,
     })
 

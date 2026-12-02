@@ -133,6 +133,8 @@ export default function TransactionsTable({
   const [payoutDest, setPayoutDest] = useState('');
   const [isVerified, setIsVerified] = useState(true);
   const [lookupFeedback, setLookupFeedback] = useState(null);
+  const [customerSavedCards, setCustomerSavedCards] = useState([]);
+  const [isAddingNewCard, setIsAddingNewCard] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
 
   // Live Website Wallet Balances + Swipe Split & Customer Payout Split State
@@ -227,7 +229,46 @@ export default function TransactionsTable({
     suppressPhoneAutoFill: false,
     suppressLast4AutoFill: false,
     autoFilledPhoneKey: '',
+    isAddingNewCard: false,
   });
+
+  const knownCustomerCards = useMemo(() => {
+    const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+    const map = new Map();
+    const pushCard = (l4, bank) => {
+      const cleanL4 = String(l4 || '').replace(/\D/g, '').slice(-4);
+      const cleanBank = String(bank || '').trim().toUpperCase();
+      if (cleanL4.length === 4 && cleanBank) {
+        map.set(`${cleanL4}::${cleanBank}`, { last_4: cleanL4, bank: cleanBank });
+      }
+    };
+    (customerSavedCards || []).forEach((c) => pushCard(c.last_4, c.bank));
+    if (cleanPhone.length === 10) {
+      const phoneTail = cleanPhone.slice(-10);
+      (transactions || []).forEach((tx) => {
+        const hay = `${tx.source_id || ''} ${tx.payout_dest || ''} ${tx.title || ''}`;
+        if (hay.includes(phoneTail)) {
+          pushCard(tx.last_4_digits, tx.bank_issuer);
+        }
+      });
+    }
+    return Array.from(map.values());
+  }, [customerSavedCards, customerPhone, transactions]);
+
+  const bankIssuerError = useMemo(() => {
+    if (editingTx) return '';
+    const cleanBank = String(bankIssuer || '').trim().toUpperCase();
+    if (!cleanBank) return '';
+    const cleanLast4 = String(last4Digits || '').replace(/\D/g, '').slice(-4);
+    if (!isAddingNewCard && cleanLast4.length < 4) return '';
+    const conflict = knownCustomerCards.find(
+      (c) => c.bank === cleanBank && c.last_4 !== cleanLast4
+    );
+    if (conflict) {
+      return `Only another bank should be selected for new last 4-digits (${conflict.bank} is already registered for card ${conflict.last_4}).`;
+    }
+    return '';
+  }, [editingTx, bankIssuer, last4Digits, isAddingNewCard, knownCustomerCards]);
 
   // Handle phone input changes: strictly max 10 digits with auto-clear when backspacing
   const handlePhoneChange = (val) => {
@@ -238,10 +279,16 @@ export default function TransactionsTable({
     autoFilledRef.current.suppressLast4AutoFill = false;
     if (clean !== autoFilledRef.current.autoFilledPhoneKey) {
       autoFilledRef.current.autoFilledPhoneKey = '';
+      autoFilledRef.current.isAddingNewCard = false;
+      setIsAddingNewCard(false);
+      setCustomerSavedCards([]);
     }
 
     if (clean.length < 10) {
       setLookupFeedback(null);
+      setCustomerSavedCards([]);
+      setIsAddingNewCard(false);
+      autoFilledRef.current.isAddingNewCard = false;
       // If last4 or customer details were auto-filled by the previous phone number, clear them!
       if (autoFilledRef.current.last4) {
         setLast4Digits('');
@@ -249,6 +296,7 @@ export default function TransactionsTable({
       }
       if (autoFilledRef.current.details) {
         setCustomerName('');
+        setBankIssuer('HDFC');
         setCardVariant('');
         setPayoutDest('');
         autoFilledRef.current.details = false;
@@ -283,13 +331,32 @@ export default function TransactionsTable({
   };
 
   const handleUseNewCardForCustomer = () => {
+    const prevLast4 = String(last4Digits || '').replace(/\D/g, '').slice(-4);
+    const prevBank = String(bankIssuer || '').trim().toUpperCase();
+    if (prevLast4.length === 4 && prevBank) {
+      setCustomerSavedCards((prev) => {
+        const exists = (prev || []).some((c) => c.last_4 === prevLast4 && c.bank === prevBank);
+        return exists ? prev : [...(prev || []), { last_4: prevLast4, bank: prevBank }];
+      });
+    }
     autoFilledRef.current.last4 = false;
     autoFilledRef.current.suppressLast4AutoFill = true;
+    autoFilledRef.current.isAddingNewCard = true;
+    setIsAddingNewCard(true);
     setLast4Digits('');
+    setBankIssuer('');
     setCardVariant('');
     if (last4InputRef.current) {
       last4InputRef.current.focus();
     }
+  };
+
+  const handleBankIssuerChange = (val) => {
+    if (val === '__ADD_NEW_CARD__') {
+      handleUseNewCardForCustomer();
+      return;
+    }
+    setBankIssuer(val);
   };
 
   // Clear customer details manually
@@ -302,6 +369,8 @@ export default function TransactionsTable({
     setNetwork('RUPAY');
     setCardVariant('');
     setLookupFeedback(null);
+    setCustomerSavedCards([]);
+    setIsAddingNewCard(false);
     autoFilledRef.current = {
       phone: false,
       last4: false,
@@ -309,6 +378,7 @@ export default function TransactionsTable({
       suppressPhoneAutoFill: false,
       suppressLast4AutoFill: false,
       autoFilledPhoneKey: '',
+      isAddingNewCard: false,
     };
   };
 
@@ -352,10 +422,34 @@ export default function TransactionsTable({
               autoFilledRef.current.details = true;
             }
             const returnedLast4 = String(res.data.cc_last_4 || '').trim();
+            if (cleanPhone.length >= 10) {
+              const collected = [];
+              if (Array.isArray(res.data.cards)) {
+                res.data.cards.forEach((c) => {
+                  const l4 = String(c?.last_4 || '').replace(/\D/g, '').slice(-4);
+                  const bk = String(c?.bank || '').trim().toUpperCase();
+                  if (l4.length === 4 && bk) collected.push({ last_4: l4, bank: bk });
+                });
+              }
+              if (returnedLast4.length === 4 && res.data.cc_bank) {
+                collected.push({
+                  last_4: returnedLast4.slice(-4),
+                  bank: String(res.data.cc_bank).trim().toUpperCase(),
+                });
+              }
+              if (collected.length > 0) {
+                setCustomerSavedCards((prev) => {
+                  const map = new Map();
+                  (prev || []).forEach((c) => map.set(`${c.last_4}::${c.bank}`, c));
+                  collected.forEach((c) => map.set(`${c.last_4}::${c.bank}`, c));
+                  return Array.from(map.values());
+                });
+              }
+            }
             const isCardMatch =
               cleanLast4.length === 4
                 ? Boolean(returnedLast4) && returnedLast4.toUpperCase() === cleanLast4.toUpperCase()
-                : true;
+                : !autoFilledRef.current.isAddingNewCard;
             if (isCardMatch) {
               if (res.data.cc_bank) {
                 setBankIssuer(res.data.cc_bank);
@@ -366,7 +460,7 @@ export default function TransactionsTable({
               if (res.data.cc_variant) {
                 setCardVariant(res.data.cc_variant);
               }
-            } else if (autoFilledRef.current.details) {
+            } else if (autoFilledRef.current.details && !autoFilledRef.current.isAddingNewCard) {
               setCardVariant('');
             }
             // Auto-fill last 4 digits at most ONCE per phone number, ONLY if empty and not suppressed by user edit
@@ -582,6 +676,8 @@ export default function TransactionsTable({
     setCardVariant('');
     setIsVerified(true);
     setLookupFeedback(null);
+    setCustomerSavedCards([]);
+    setIsAddingNewCard(false);
     setCopiedAmount(false);
     setSavedSwipeTxId(null);
     setSavingSwipeStep(false);
@@ -604,6 +700,7 @@ export default function TransactionsTable({
       suppressPhoneAutoFill: false,
       suppressLast4AutoFill: false,
       autoFilledPhoneKey: '',
+      isAddingNewCard: false,
     };
   };
 
@@ -1042,14 +1139,27 @@ export default function TransactionsTable({
     });
   };
 
-  // Step 1 One-Time Save: Saves swipe & credits Net Settled amount to Website Wallet ONCE
-  const handleSaveSwipeToWallet = async () => {
-    if (savedSwipeTxId || savingSwipeStep) return;
+  const validateBankSelection = () => {
     const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
     if (phoneDigits.length !== 10) {
       alert('Customer Mobile Number must be strictly 10 digits.');
-      return;
+      return false;
     }
+    if (!String(bankIssuer || '').trim()) {
+      alert('Please select a Bank Issuer.');
+      return false;
+    }
+    if (bankIssuerError) {
+      alert(bankIssuerError);
+      return false;
+    }
+    return true;
+  };
+
+  // Step 1 One-Time Save: Saves swipe & credits Net Settled amount to Website Wallet ONCE
+  const handleSaveSwipeToWallet = async () => {
+    if (savedSwipeTxId || savingSwipeStep) return;
+    if (!validateBankSelection()) return;
     if (String(last4Digits || '').trim().length !== 4) {
       alert('Card Last 4 Digits must be strictly 4 digits.');
       return;
@@ -1115,11 +1225,7 @@ export default function TransactionsTable({
       alert('Please click Save first to add the swipe amount to the Website Wallet before proceeding to Customer Payout.');
       return;
     }
-    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
-    if (phoneDigits.length !== 10) {
-      alert('Customer Mobile Number must be strictly 10 digits.');
-      return;
-    }
+    if (!validateBankSelection()) return;
     if (!clientName || !clientName.trim()) {
       alert(`Please select or enter a staff member for ${currentSheet}.`);
       return;
@@ -1893,7 +1999,7 @@ export default function TransactionsTable({
 
                 {/* PRIORITY ROW: Customer Mobile Number & Card Last 4 Digits (Side-by-side at top) */}
                 <div className="md:col-span-2 bg-indigo-50/50 border border-indigo-200/80 rounded-xl p-3.5 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-xs font-bold uppercase text-indigo-950 mb-1 flex items-center justify-between">
                         <span>Customer Mobile Number *</span>
@@ -1925,7 +2031,7 @@ export default function TransactionsTable({
                               type="button"
                               onClick={handleUseNewCardForCustomer}
                               className="text-[10px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
-                              title="Clear last 4 digits to add another card for this customer"
+                              title="Clear last 4 digits and bank issuer to add another card for this customer"
                             >
                               + New Card
                             </button>
@@ -1947,7 +2053,50 @@ export default function TransactionsTable({
                         required
                       />
                     </div>
+
+                    <div>
+                      <label htmlFor="swipeBankIssuerSelect" className="block text-xs font-bold uppercase text-indigo-950 mb-1">
+                        Bank Issuer *
+                      </label>
+                      <select
+                        id="swipeBankIssuerSelect"
+                        aria-label="Bank Issuer"
+                        value={bankIssuer}
+                        onChange={(e) => handleBankIssuerChange(e.target.value)}
+                        className={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 font-semibold ${
+                          bankIssuerError
+                            ? 'border-red-500 text-red-700 focus:ring-red-400'
+                            : 'border-indigo-200 focus:ring-indigo-500'
+                        }`}
+                        required
+                      >
+                        <option value="">-- Select Bank --</option>
+                        {!editingTx && (last4Digits || knownCustomerCards.length > 0 || isAddingNewCard) && (
+                          <option value="__ADD_NEW_CARD__">+ Add New Card</option>
+                        )}
+                        <option value="HDFC">HDFC</option>
+                        <option value="SBI">SBI</option>
+                        <option value="ICICI">ICICI</option>
+                        <option value="AXIS">AXIS</option>
+                        <option value="KOTAK">KOTAK</option>
+                        <option value="RBL">RBL</option>
+                        <option value="YES">YES</option>
+                        <option value="INDUSIND">INDUSIND</option>
+                        <option value="FEDERAL">FEDERAL</option>
+                        <option value="IDFC FIRST">IDFC FIRST</option>
+                        <option value="OTHER">OTHER</option>
+                      </select>
+                    </div>
                   </div>
+
+                  {bankIssuerError && (
+                    <div
+                      role="alert"
+                      className="bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold"
+                    >
+                      ⚠️ {bankIssuerError}
+                    </div>
+                  )}
 
                   {/* Customer Auto-Lookup Status (Instant Swipe Allowed for New Customers - No Approval Needed) */}
                   {lookupFeedback && (
@@ -2197,28 +2346,7 @@ export default function TransactionsTable({
                   </div>
                 )}
 
-                {/* Bank Issuer & Network */}
-                <div>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Bank Issuer</label>
-                  <select
-                    value={bankIssuer}
-                    onChange={(e) => setBankIssuer(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-medium"
-                  >
-                    <option value="HDFC">HDFC</option>
-                    <option value="SBI">SBI</option>
-                    <option value="ICICI">ICICI</option>
-                    <option value="AXIS">AXIS</option>
-                    <option value="KOTAK">KOTAK</option>
-                    <option value="RBL">RBL</option>
-                    <option value="YES">YES</option>
-                    <option value="INDUSIND">INDUSIND</option>
-                    <option value="FEDERAL">FEDERAL</option>
-                    <option value="IDFC FIRST">IDFC FIRST</option>
-                    <option value="OTHER">OTHER</option>
-                  </select>
-                </div>
-
+                {/* Network & Card Variant */}
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Network</label>
                   <select
@@ -2232,8 +2360,7 @@ export default function TransactionsTable({
                   </select>
                 </div>
 
-                {/* Card Variant */}
-                <div className="md:col-span-2">
+                <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Variant</label>
                   <input
                     type="text"

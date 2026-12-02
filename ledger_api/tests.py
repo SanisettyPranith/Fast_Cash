@@ -2053,6 +2053,27 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         bp3 = next(w for w in w3.data['wallets'] if w['gateway'] == 'BANKPAY')
         self.assertEqual(bp3['total_balance'], 1000.0)
 
+    def test_customer_lookup_returns_cards_list_for_phone(self):
+        Transaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 12, 2),
+            client_name='Pranith',
+            customer_name='SYED MUZEEB',
+            payment_mode='BANKPAY',
+            amount='25000.00',
+            bank_issuer='HDFC',
+            network='RUPAY',
+            last_4_digits='0982',
+            title='Vijayawada - SYED MUZEEB - 9052019786',
+            payout_dest='9052019786',
+        )
+        res = self.client.get('/api/customer-lookup/?phone=9052019786', **self.admin_headers)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertTrue(res.data['found'])
+        self.assertEqual(res.data['cc_last_4'], '0982')
+        self.assertEqual(res.data['cc_bank'], 'HDFC')
+        self.assertIn({'last_4': '0982', 'bank': 'HDFC', 'network': 'RUPAY', 'variant': ''}, res.data['cards'])
+
 
 
 
