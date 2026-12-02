@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { API_BASE_URL } from '../api';
+import { API_BASE_URL, getGatewayWallets } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
 export default function BillingManager({
@@ -24,6 +24,7 @@ export default function BillingManager({
   const [selectedDate, setSelectedDate] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL, PENDING, COMPLETED
   const [searchQuery, setSearchQuery] = useState('');
+  const [walletBalances, setWalletBalances] = useState([]);
 
   // Modals state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -221,7 +222,7 @@ export default function BillingManager({
       }
       return true;
     });
-  }, [billingTransactions, selectedDate, selectedYear, statusFilter, searchQuery, role, todayStr]);
+  }, [billingTransactions, selectedDate, selectedYear, statusFilter, searchQuery, role, todayStr, currentUser]);
 
   // Summary Metrics
   const metrics = useMemo(() => {
@@ -677,6 +678,7 @@ export default function BillingManager({
         selectedYear={selectedYear}
         role={role}
         walletScope="BILLING"
+        onWalletsLoaded={setWalletBalances}
       />
 
       {/* Month, Year, Calendar & Status Filter Bar */}
@@ -1102,6 +1104,8 @@ export default function BillingManager({
           currentUser={currentUser}
           initialDraft={resumeDraft}
           authHeaders={authHeaders}
+          walletBalances={walletBalances}
+          onWalletsUpdated={setWalletBalances}
           reloadData={() => {
             fetchApprovalRequests();
             if (reloadData) reloadData();
@@ -1127,6 +1131,8 @@ export default function BillingManager({
           gatewayOptions={gatewayOptions}
           platformCharges={platformCharges}
           role={role}
+          walletBalances={walletBalances}
+          onWalletsUpdated={setWalletBalances}
           onReload={reloadData}
           onClose={() => setEditingItem(null)}
           onSuccess={() => {
@@ -1151,6 +1157,8 @@ function AddBillingModal({
   currentUser = '',
   initialDraft = null,
   authHeaders = {},
+  walletBalances = [],
+  onWalletsUpdated,
   reloadData,
   onClose,
   onSuccess,
@@ -1659,6 +1667,8 @@ function AddBillingModal({
         gatewayOptions={gatewayOptions}
         platformCharges={platformCharges}
         role={role}
+        walletBalances={walletBalances}
+        onWalletsUpdated={onWalletsUpdated}
         onBack={() => setStep(1)}
         onReload={reloadData}
         onClose={() => {
@@ -2056,11 +2066,58 @@ function AddBillingModal({
 // -------------------------------------------------------------
 // SUB-COMPONENT: Edit Billing Case & Manage Splits Modal
 // -------------------------------------------------------------
-function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, onBack, onReload, onClose, onSuccess }) {
+function EditBillingModal({
+  item,
+  gatewayOptions,
+  platformCharges = [],
+  role,
+  walletBalances = [],
+  onWalletsUpdated,
+  onBack,
+  onReload,
+  onClose,
+  onSuccess,
+}) {
   const isAdmin = role === 'admin';
   const [totalBill, setTotalBill] = useState(item.total_bill_amount || 0);
   const [billSplits, setBillSplits] = useState(item.bill_splits || []);
   const [swipeSplits, setSwipeSplits] = useState(item.swipe_splits || []);
+  const [localWallets, setLocalWallets] = useState(walletBalances || []);
+
+  useEffect(() => {
+    setLocalWallets(walletBalances || []);
+  }, [walletBalances]);
+
+  const formatBillingWalletLabel = (gwName) => {
+    const clean = String(gwName || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const match = (localWallets || []).find(
+      (w) => String(w.gateway || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') === clean
+    );
+    if (!match) return gwName;
+    return `${gwName} Wallet (Bal: ₹${Number(match.totalBalance || 0).toLocaleString('en-IN')})`;
+  };
+
+  const refreshBillingWallets = async () => {
+    try {
+      const res = await getGatewayWallets({ branch: item.branch || 'Vijayawada', wallet_scope: 'BILLING' });
+      if (res?.data && Array.isArray(res.data.wallets)) {
+        const mapped = res.data.wallets.map((w) => ({
+          gateway: w.gateway,
+          walletTitle: w.wallet_title || `${w.gateway} Wallet`,
+          addedBalance: Number(w.added_balance || 0),
+          billBalance: Number(w.bill_balance || 0),
+          earnedBalance: Number(w.earned_balance || 0),
+          paidOut: Number(w.paid_out || 0),
+          totalBalance: Number(w.total_balance || 0),
+          txCount: Number(w.tx_count || 0),
+        }));
+        setLocalWallets(mapped);
+        if (typeof onWalletsUpdated === 'function') onWalletsUpdated(mapped);
+      }
+    } catch {
+      // ignore offline
+    }
+  };
 
   // New Bill Split inputs
   const [newPayAmount, setNewPayAmount] = useState('');
@@ -2250,6 +2307,7 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
       });
       setSaveStatus('✓ Autosaved');
       setTimeout(() => setSaveStatus(''), 3000);
+      await refreshBillingWallets();
       if (onReload) onReload();
     } catch (err) {
       console.error('Autosave error:', err);
@@ -2273,6 +2331,7 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
       });
       setSaveStatus('✓ Autosaved');
       setTimeout(() => setSaveStatus(''), 3000);
+      await refreshBillingWallets();
       if (onReload) onReload();
     } catch (err) {
       console.error('Autosave error:', err);
@@ -2318,6 +2377,7 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
 
     const grossSpread = amt * ((custR - origR) / 100) - gatewayImpsFee;
     const pgChrg = amt * (origR / 100) + gatewayImpsFee;
+    const estSettled = Math.max(0, amt - pgChrg);
 
     const newSplit = {
       id: Date.now(),
@@ -2331,6 +2391,7 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
     if (isAdmin) {
       newSplit.orig_rate = origR;
       newSplit.pg_charges = parseFloat(pgChrg.toFixed(2));
+      newSplit.settled_amount = parseFloat(estSettled.toFixed(2));
       newSplit.profit = parseFloat(grossSpread.toFixed(2));
     }
     const updated = [...swipeSplits, newSplit];
@@ -2344,13 +2405,17 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
 
     try {
       setSaveStatus('Autosaving swipe...');
-      await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
+      const patchRes = await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         swipe_splits: updated,
         total_customer_charges: Number(nextAutoCharges.toFixed(2)),
         charges_payment_mode: chargesPaymentMode,
       });
-      setSaveStatus('✓ Autosaved');
+      if (Array.isArray(patchRes?.data?.swipe_splits)) {
+        setSwipeSplits(patchRes.data.swipe_splits);
+      }
+      setSaveStatus('✓ Autosaved & Credited to Bill Wallet');
       setTimeout(() => setSaveStatus(''), 3000);
+      await refreshBillingWallets();
       if (onReload) onReload();
     } catch (err) {
       console.error('Autosave error:', err);
@@ -2381,6 +2446,7 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
       });
       setSaveStatus('✓ Autosaved');
       setTimeout(() => setSaveStatus(''), 3000);
+      await refreshBillingWallets();
       if (onReload) onReload();
     } catch (err) {
       console.error('Autosave error:', err);
@@ -2688,16 +2754,17 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
 
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
-                  Payment Gateway / Mode
+                  Pay From Bill Wallet / Mode
                 </label>
                 <select
+                  aria-label="Pay Bill From Website Wallet"
                   value={newPayGateway}
                   onChange={(e) => setNewPayGateway(e.target.value)}
                   className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white font-medium"
                 >
                   {gatewayOptions.map((g) => (
                     <option key={g} value={g}>
-                      {g}
+                      {formatBillingWalletLabel(g)}
                     </option>
                   ))}
                 </select>
@@ -2769,7 +2836,12 @@ function EditBillingModal({ item, gatewayOptions, platformCharges = [], role, on
                     <tr key={sw.id || idx} className="hover:bg-slate-50">
                       <td className="p-2.5 font-bold text-slate-500">Swipe {idx + 1}</td>
                       <td className="p-2.5 font-extrabold text-purple-800">
-                        ₹{Number(sw.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        <div>₹{Number(sw.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+                        {sw.settled_amount !== undefined && sw.settled_amount !== null && (
+                          <div className="text-[10px] font-bold text-emerald-700">
+                            Wallet +₹{Number(sw.settled_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </div>
+                        )}
                       </td>
                       <td className="p-2.5">
                         <span className="bg-slate-100 border border-slate-200 text-slate-800 px-2 py-0.5 rounded font-bold">

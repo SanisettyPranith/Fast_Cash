@@ -1702,6 +1702,109 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         n1_4 = next(w for w in w4.data['wallets'] if w['gateway'] == 'N1 PAY')
         self.assertEqual(n1_4['total_balance'], 2000.0)
 
+    def test_billing_wallet_flow_and_0024_backfill(self):
+        import importlib
+        from django.apps import apps
+
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 2.0}],
+        )
+        PlatformCharge.objects.create(
+            name='BANKPAY',
+            charge_type='flat',
+            charge_value='0.00',
+            sub_gateways=[{'name': 'QR', 'charge_percent': 2.0}],
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'team_lead',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'kiranlead',
+        }
+
+        # 1. Top up 1,00,000 in BILLING wallet for N1 PAY
+        self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'wallet_scope': 'BILLING',
+            'gateway': 'N1 PAY',
+            'entry_type': 'ADD',
+            'amount': '100000.00',
+        }, format='json', **self.admin_headers)
+
+        # 2. Pay 1,00,000 credit card bill from N1 PAY -> N1 PAY Billing Wallet becomes 0
+        b_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'employee_name': 'Kiran Lead',
+            'customer_name': 'Bill Wallet Cust',
+            'customer_phone': '9876543210',
+            'total_bill_amount': '100000.00',
+            'bill_splits': [{'id': 1, 'gateway': 'N1 PAY', 'amount': 100000}],
+        }, format='json', **staff_headers)
+        self.assertEqual(b_res.status_code, status.HTTP_201_CREATED)
+        bill_id = b_res.data['id']
+
+        wb1 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **staff_headers)
+        n1_b1 = next(w for w in wb1.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_b1['paid_out'], 100000.0)
+        self.assertEqual(n1_b1['total_balance'], 0.0)
+
+        # 3. Swipe 1,00,000 back through N1 PAY (2% fee -> 98,000 settled) -> N1 PAY Billing Wallet becomes 98,000
+        s_res = self.client.patch(f'/api/billing/{bill_id}/', {
+            'swipe_splits': [{'id': 1, 'gateway': 'N1 PAY', 'sub_gateway': 'N TRAVEL', 'amount': 100000, 'cust_rate': 3.0}],
+        }, format='json', **staff_headers)
+        self.assertEqual(s_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(s_res.data['swipe_splits'][0]['settled_amount'], 98000.0)
+        self.assertNotIn('orig_rate', s_res.data['swipe_splits'][0])
+        self.assertNotIn('profit', s_res.data['swipe_splits'][0])
+
+        wb2 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **staff_headers)
+        n1_b2 = next(w for w in wb2.data['wallets'] if w['gateway'] == 'N1 PAY')
+        self.assertEqual(n1_b2['earned_balance'], 98000.0)
+        self.assertEqual(n1_b2['total_balance'], 98000.0)
+
+        # 4. Existing historical BillingTransaction backfill (0024)
+        hist1 = BillingTransaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 11, 28),
+            customer_name='Hist Bill 1',
+            mode_of_pay='BANKPAY',
+            total_bill_amount='100000.00',
+            total_paid_amount='100000.00',
+            total_swipe_amount='100000.00',
+            customer_rate='3.00',
+            our_rate='2.00',
+            total_pg_charges='2000.00',
+            total_profit='1000.00',
+            bill_splits=[],
+            swipe_splits=[],
+        )
+        hist2 = BillingTransaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date(2026, 11, 29),
+            customer_name='Hist Bill 2',
+            total_bill_amount='50000.00',
+            bill_splits=[{'id': 1, 'gateway': 'BANKPAY', 'amount': 50000}],
+            swipe_splits=[{'id': 1, 'gateway': 'BANKPAY', 'amount': 50000, 'cust_rate': 3.0, 'profit': 500}],
+        )
+
+        mig24 = importlib.import_module('ledger_api.migrations.0024_backfill_existing_billing_wallets')
+        mig24.backfill_existing_billing_wallets(apps, None)
+        hist1.refresh_from_db()
+        hist2.refresh_from_db()
+
+        self.assertEqual(hist1.bill_splits[0]['gateway'], 'BANKPAY')
+        self.assertEqual(hist1.bill_splits[0]['amount'], 100000.0)
+        self.assertEqual(hist1.swipe_splits[0]['settled_amount'], 98000.0)
+        self.assertEqual(hist2.swipe_splits[0]['settled_amount'], 49000.0)
+
+        wb3 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **self.admin_headers)
+        bp_b = next(w for w in wb3.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bp_b['paid_out'], 150000.0)
+        self.assertEqual(bp_b['earned_balance'], 147000.0)
+        self.assertEqual(bp_b['total_balance'], -3000.0)
+
 
 
 

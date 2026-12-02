@@ -109,10 +109,26 @@ export function computeGatewayWalletProfits({
           const bkt = ensureBucket(gwName);
           const swAmt = Number(sw.amount || 0);
           let amt = 0;
-          if (swAmt > 0 && ((sw.pg_charges !== undefined && sw.pg_charges !== null) || (sw.orig_rate !== undefined && sw.orig_rate !== null))) {
-            const pgC = sw.pg_charges !== undefined && sw.pg_charges !== null
-              ? Number(sw.pg_charges)
-              : (swAmt * (Number(sw.orig_rate || 0) / 100));
+          if (swAmt > 0 && sw.settled_amount !== undefined && sw.settled_amount !== null) {
+            amt = Number(sw.settled_amount || 0);
+          } else if (
+            swAmt > 0 &&
+            ((sw.pg_charges !== undefined && sw.pg_charges !== null) ||
+              (sw.orig_rate !== undefined && sw.orig_rate !== null) ||
+              (sw.our_rate !== undefined && sw.our_rate !== null))
+          ) {
+            const rawOrig = sw.orig_rate !== undefined && sw.orig_rate !== null ? sw.orig_rate : sw.our_rate;
+            const pgC =
+              sw.pg_charges !== undefined && sw.pg_charges !== null
+                ? Number(sw.pg_charges)
+                : (swAmt * (Number(rawOrig || 0) / 100));
+            amt = Math.max(0, swAmt - pgC);
+          } else if (swAmt > 0 && sw.cust_rate !== undefined && sw.cust_rate !== null) {
+            const custC =
+              sw.cust_charge !== undefined && sw.cust_charge !== null
+                ? Number(sw.cust_charge)
+                : (swAmt * (Number(sw.cust_rate || 0) / 100));
+            const pgC = Math.max(0, custC - Number(sw.profit || 0));
             amt = Math.max(0, swAmt - pgC);
           } else {
             amt = Number(sw.profit || 0);

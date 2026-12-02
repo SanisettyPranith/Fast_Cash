@@ -937,7 +937,7 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
             cust_chrg = (amt * (cust_r / Decimal('100'))).quantize(Decimal('0.01'))
             item['cust_charge'] = float(cust_chrg)
 
-            if is_restricted or item.get('orig_rate') is None or item.get('profit') is None:
+            if is_restricted or item.get('orig_rate') is None or item.get('profit') is None or item.get('pg_charges') is None:
                 our_rate, gateway_fee = resolve_gateway_charges(
                     gateway_name, sub_gateway_name, payment_method, amt
                 )
@@ -947,6 +947,11 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 item['orig_rate'] = float(orig_r)
                 item['pg_charges'] = float(pg_chrg)
                 item['profit'] = float(profit)
+            else:
+                pg_chrg = Decimal(str(item.get('pg_charges') or 0)).quantize(Decimal('0.01'))
+
+            if amt > Decimal('0.00'):
+                item['settled_amount'] = float(max(Decimal('0.00'), (amt - pg_chrg).quantize(Decimal('0.01'))))
             enriched.append(item)
         return enriched
 
@@ -1148,17 +1153,37 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
 
                 total_swipe = parse_decimal_safe(norm.get('total_swipe_amount'))
                 swipe_splits = parse_swipe_splits(norm.get('swipe_splits'))
+                total_pg = parse_decimal_safe(norm.get('total_pg_charges'))
                 total_profit = parse_decimal_safe(norm.get('total_profit'))
+                default_gw = str(norm.get('mode_of_pay') or (bill_splits[0].get('gateway') if bill_splits else '') or 'BANK PAY').strip().upper()
                 if not swipe_splits and total_swipe > 0:
+                    settled_csv = max(Decimal('0.00'), (total_swipe - total_pg).quantize(Decimal('0.01')))
+                    orig_csv = ((total_pg / total_swipe) * Decimal('100')).quantize(Decimal('0.01')) if total_swipe > 0 else Decimal('0.00')
                     swipe_splits = [{
+                        'id': 1,
                         'swipe_number': 1,
                         'amount': float(total_swipe),
-                        'gateway': 'BANK PAY',
+                        'gateway': default_gw,
                         'profit': float(total_profit),
-                        'customer_rate': 0.0,
-                        'our_rate': 0.0,
-                        'pg_charges': 0.0,
+                        'cust_rate': 0.0,
+                        'orig_rate': float(orig_csv),
+                        'pg_charges': float(total_pg),
+                        'settled_amount': float(settled_csv),
                     }]
+                elif swipe_splits:
+                    cleaned_csv_swipes = []
+                    for sw in swipe_splits:
+                        if not isinstance(sw, dict):
+                            continue
+                        sw_copy = dict(sw)
+                        sw_amt = parse_decimal_safe(sw_copy.get('amount'))
+                        if sw_copy.get('orig_rate') is None and sw_copy.get('our_rate') is not None:
+                            sw_copy['orig_rate'] = float(parse_decimal_safe(sw_copy.get('our_rate')))
+                        pg_c = parse_decimal_safe(sw_copy.get('pg_charges'))
+                        if sw_amt > Decimal('0.00') and sw_copy.get('settled_amount') is None:
+                            sw_copy['settled_amount'] = float(max(Decimal('0.00'), (sw_amt - pg_c).quantize(Decimal('0.01'))))
+                        cleaned_csv_swipes.append(sw_copy)
+                    swipe_splits = cleaned_csv_swipes
 
                 cc_bank = str(norm.get('cc_bank') or '').strip()
                 card_type = str(norm.get('card_type') or '').strip()
@@ -2409,12 +2434,23 @@ def gateway_wallets_view(request):
                         continue
                     bkt = _ensure(sw.get('gateway') or bill.mode_of_pay or 'OTHER')
                     sw_amt = float(sw.get('amount') or 0)
-                    if sw_amt > 0 and (sw.get('pg_charges') is not None or sw.get('orig_rate') is not None):
+                    if sw_amt > 0 and sw.get('settled_amount') is not None:
+                        amt = float(sw.get('settled_amount') or 0)
+                    elif sw_amt > 0 and (sw.get('pg_charges') is not None or sw.get('orig_rate') is not None or sw.get('our_rate') is not None):
+                        raw_orig = sw.get('orig_rate') if sw.get('orig_rate') is not None else sw.get('our_rate')
                         pg_c = (
                             float(sw.get('pg_charges'))
                             if sw.get('pg_charges') is not None
-                            else (sw_amt * (float(sw.get('orig_rate') or 0) / 100.0))
+                            else (sw_amt * (float(raw_orig or 0) / 100.0))
                         )
+                        amt = max(0.0, round(sw_amt - pg_c, 2))
+                    elif sw_amt > 0 and sw.get('cust_rate') is not None:
+                        cust_c = (
+                            float(sw.get('cust_charge'))
+                            if sw.get('cust_charge') is not None
+                            else (sw_amt * (float(sw.get('cust_rate') or 0) / 100.0))
+                        )
+                        pg_c = max(0.0, cust_c - float(sw.get('profit') or 0))
                         amt = max(0.0, round(sw_amt - pg_c, 2))
                     else:
                         amt = float(sw.get('profit') or 0)

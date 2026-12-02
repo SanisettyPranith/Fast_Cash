@@ -3997,6 +3997,75 @@ test('Wallet Flow: Save adds 98k before Customer Charges %, Payout deducts 97k l
   }
 });
 
+test('Bill Payment Wallet computes settled swipe amounts (98k) minus bill splits (100k) and displays live wallet balances', () => {
+  const { computeGatewayWalletProfits } = require('./components/GatewayWalletProfitGrid');
+  const todayStr = getLocalTodayStr();
+
+  const billingBuckets = computeGatewayWalletProfits({
+    billingTransactions: [
+      {
+        id: 101,
+        date: todayStr,
+        total_bill_amount: '100000.00',
+        bill_splits: [{ id: 1, gateway: 'N1 PAY', amount: 100000 }],
+        swipe_splits: [
+          { id: 1, gateway: 'N1 PAY', amount: 100000, cust_rate: 3.0, profit: 1000, settled_amount: 98000 },
+        ],
+      },
+      {
+        id: 102,
+        date: '2026-11-30',
+        total_bill_amount: '50000.00',
+        bill_splits: [{ id: 1, gateway: 'BANKPAY', amount: 50000 }],
+        swipe_splits: [
+          { id: 1, gateway: 'BANKPAY', amount: 50000, cust_rate: 3.0, profit: 500 },
+        ],
+      },
+    ],
+    walletScope: 'BILLING',
+  });
+
+  const n1Bill = billingBuckets.find((w) => w.gateway === 'N1 PAY');
+  expect(n1Bill.paidOut).toBe(100000);
+  expect(n1Bill.earnedBalance).toBe(98000);
+  expect(n1Bill.totalBalance).toBe(-2000);
+
+  const bpBill = billingBuckets.find((w) => w.gateway === 'BANKPAY');
+  expect(bpBill.paidOut).toBe(50000);
+  expect(bpBill.earnedBalance).toBe(49000);
+  expect(bpBill.totalBalance).toBe(-1000);
+
+  render(
+    <BillingManager
+      billingTransactions={[
+        {
+          id: 101,
+          branch: 'Vijayawada',
+          date: todayStr,
+          employee_name: 'Kiran Lead',
+          customer_name: 'Bill Wallet Cust',
+          total_bill_amount: '100000.00',
+          total_paid_amount: '0.00',
+          pending_amount: '100000.00',
+          bill_splits: [],
+          swipe_splits: [
+            { id: 1, gateway: 'BANKPAY', amount: 50000, cust_rate: 3.0, settled_amount: 49000 },
+          ],
+        },
+      ]}
+      activeBranch="Vijayawada"
+      role="team_lead"
+      currentUser="Kiran Lead"
+      platformCharges={[{ name: 'BANKPAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'QR', charge_percent: 2.0 }] }]}
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+  expect(screen.getByLabelText(/Pay Bill From Website Wallet/i).textContent).toContain('49,000');
+  expect(screen.getByText(/Wallet \+₹49,000\.00/i)).toBeInTheDocument();
+});
+
 
 
 
