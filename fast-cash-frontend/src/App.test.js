@@ -647,7 +647,8 @@ test('opens New Billing Case with 2-step flow without cancel button and auto-adv
   expect(screen.getByText(/1\. Bill Payment Tranches/i)).toBeInTheDocument();
   expect(screen.getByText(/2\. Card Swipes & Withdrawals/i)).toBeInTheDocument();
   expect(screen.getByText(/3\. Customer Charges to Collect & Payment Status/i)).toBeInTheDocument();
-  expect(screen.getByText(/4\. Customer & Card Reference Information/i)).toBeInTheDocument();
+  expect(screen.getByText(/4\. How Are You Paying the Customer\?/i)).toBeInTheDocument();
+  expect(screen.getByText(/5\. Customer & Card Reference Information/i)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Done & Close/i })).toBeInTheDocument();
 
   postSpy.mockRestore();
