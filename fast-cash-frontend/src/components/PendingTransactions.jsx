@@ -76,9 +76,28 @@ export default function PendingTransactions({
     return (billingTransactions || [])
       .map((bill) => {
         const pendingDue = Number(bill.pending_amount || 0);
+        const swipeSplits = Array.isArray(bill.swipe_splits) ? bill.swipe_splits : [];
+        const swipedPrincipal =
+          swipeSplits.length > 0
+            ? swipeSplits.reduce((acc, s) => {
+                const amt = Number(s?.amount || 0);
+                const isWc =
+                  Boolean(s?.with_charges) ||
+                  String(s?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
+                if (!isWc) return acc + amt;
+                if (s?.base_amount !== undefined && s?.base_amount !== null) {
+                  return acc + Number(s.base_amount || 0);
+                }
+                if (s?.cust_charge !== undefined && s?.cust_charge !== null) {
+                  return acc + Math.max(0, amt - Number(s.cust_charge || 0));
+                }
+                const r = Number(s?.cust_rate || 0) / 100;
+                return acc + (r > 0 ? amt / (1 + r + r * r) : amt);
+              }, 0)
+            : Number(bill.total_swipe_amount || 0);
         const remainingSwipe = Math.max(
           0,
-          Number(bill.total_bill_amount || 0) - Number(bill.total_swipe_amount || 0)
+          Number(bill.total_bill_amount || 0) - swipedPrincipal
         );
         if (pendingDue <= 0.01 && remainingSwipe <= 0.01) return null;
         return { bill, pendingDue, remainingSwipe };
@@ -320,7 +339,7 @@ export default function PendingTransactions({
                     <th className="p-3 text-right">Bill Due (₹)</th>
                     <th className="p-3 text-right">Pending Due</th>
                     <th className="p-3 text-right">Left to Swipe</th>
-                    <th className="p-3 text-right">Resume</th>
+                    <th className="p-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -339,11 +358,22 @@ export default function PendingTransactions({
                       <td className="p-3 text-right font-extrabold text-purple-700">
                         {remainingSwipe > 0.01 ? formatINR(remainingSwipe) : '—'}
                       </td>
-                      <td className="p-3 text-right">
+                      <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() =>
-                            onResume && onResume({ targetTab: 'billing', billingItem: bill })
+                            onResume &&
+                            onResume({ targetTab: 'billing', billingItem: bill, action: 'edit' })
+                          }
+                          className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 cursor-pointer"
+                        >
+                          ✏️ Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onResume &&
+                            onResume({ targetTab: 'billing', billingItem: bill, action: 'resume' })
                           }
                           className="px-3 py-1 rounded-md text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
                         >

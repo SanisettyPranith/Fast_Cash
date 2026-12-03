@@ -63,6 +63,7 @@ export default function BillingManager({
   const [showAddModal, setShowAddModal] = useState(false);
   const [resumeDraft, setResumeDraft] = useState(null);
   const [editingItem, setEditingItem] = useState(null); // active item being edited
+  const [editingInitialStep, setEditingInitialStep] = useState(2);
   const fileInputRef = useRef(null);
   const [uploading, setUploading] = useState(false);
 
@@ -103,6 +104,7 @@ export default function BillingManager({
   useEffect(() => {
     if (!resumeRequest) return;
     if (resumeRequest.billingItem) {
+      setEditingInitialStep(resumeRequest.action === 'edit' ? 1 : 2);
       setEditingItem(JSON.parse(JSON.stringify(resumeRequest.billingItem)));
     } else if (resumeRequest.draft?.form_data) {
       setResumeDraft(resumeRequest.draft.form_data);
@@ -1093,7 +1095,10 @@ export default function BillingManager({
                     {/* Actions */}
                     <td className="p-2.5 text-center whitespace-nowrap space-x-1.5 font-sans">
                       <button
-                        onClick={() => setEditingItem(JSON.parse(JSON.stringify(item)))}
+                        onClick={() => {
+                          setEditingInitialStep(2);
+                          setEditingItem(JSON.parse(JSON.stringify(item)));
+                        }}
                         className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-2.5 py-1 rounded-md text-[11px] shadow-sm transition"
                         title="Edit splits, add bill payment, or record swipe"
                       >
@@ -1177,6 +1182,7 @@ export default function BillingManager({
       {editingItem && (
         <EditBillingModal
           item={editingItem}
+          initialStep={editingInitialStep}
           gatewayOptions={gatewayOptions}
           platformCharges={platformCharges}
           role={role}
@@ -2147,6 +2153,7 @@ function AddBillingModal({
 // -------------------------------------------------------------
 function EditBillingModal({
   item,
+  initialStep = 2,
   gatewayOptions,
   platformCharges = [],
   role,
@@ -2280,7 +2287,11 @@ function EditBillingModal({
     }
     return item.charges_payment_mode || 'CASH';
   });
-  const [editingStep, setEditingStep] = useState(2);
+  const [editingStep, setEditingStep] = useState(initialStep);
+
+  useEffect(() => {
+    setEditingStep(initialStep);
+  }, [initialStep, item?.id]);
 
   const [loading, setLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState('');
@@ -2801,7 +2812,7 @@ function EditBillingModal({
                   </label>
                   <input
                     type="text"
-                    value={item.employee || ''}
+                    value={item.employee_name || item.employee || ''}
                     disabled
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-slate-100 text-slate-500 cursor-not-allowed"
                   />

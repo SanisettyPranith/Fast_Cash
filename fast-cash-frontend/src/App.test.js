@@ -4656,6 +4656,78 @@ test('BillingManager supports Swipe Without Charges vs Swipe With Charges (50k +
   }
 });
 
+test('PendingTransactions Pending Credit Bill Payments provides Edit option opening Step 1 and Resume Bill opening Step 2', async () => {
+  const PendingTransactions = require('./components/PendingTransactions').default;
+  const onResumeSpy = jest.fn();
+
+  const pendingBill = {
+    id: 955,
+    branch: 'Vijayawada',
+    date: '2026-12-03',
+    employee_name: 'G SANDEEP',
+    customer_name: 'PRABHAKARRAO',
+    customer_phone: '9876543210',
+    total_bill_amount: '112120.00',
+    total_paid_amount: '100295.00',
+    pending_amount: '11825.00',
+    total_swipe_amount: '99995.00',
+    bill_splits: [{ id: 1, amount: 100295, gateway: 'BANKPAY', date: '2026-12-03' }],
+    swipe_splits: [{ id: 1, amount: 99995, gateway: 'BANKPAY', cust_rate: 2 }],
+    cc_bank: 'SBI',
+    card_type: 'VISA',
+    cc_variant: 'SIMPLYSAVE',
+    cc_last_4: '6360',
+    remarks: 'PAID TODAY',
+  };
+
+  const { unmount } = render(
+    <PendingTransactions
+      drafts={[]}
+      transactions={[]}
+      billingTransactions={[pendingBill]}
+      activeBranch="Vijayawada"
+      role="staff"
+      canAccessBilling={true}
+      onResume={onResumeSpy}
+      onReload={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText(/PRABHAKARRAO \[6360\]/i)).toBeInTheDocument();
+  const editBtn = screen.getByRole('button', { name: /✏️ Edit/i });
+  const resumeBtn = screen.getByRole('button', { name: /▶ Resume Bill/i });
+
+  fireEvent.click(editBtn);
+  expect(onResumeSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ targetTab: 'billing', billingItem: pendingBill, action: 'edit' })
+  );
+
+  fireEvent.click(resumeBtn);
+  expect(onResumeSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ targetTab: 'billing', billingItem: pendingBill, action: 'resume' })
+  );
+  unmount();
+
+  // Verify BillingManager opens Step 1 when action === 'edit'
+  render(
+    <BillingManager
+      billingTransactions={[pendingBill]}
+      activeBranch="Vijayawada"
+      role="staff"
+      canAccessBilling={true}
+      currentUser="G SANDEEP"
+      platformCharges={[{ name: 'BANKPAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'QR', charge_percent: 2.0 }] }]}
+      resumeRequest={{ targetTab: 'billing', billingItem: pendingBill, action: 'edit' }}
+      onClearResumeRequest={jest.fn()}
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(await screen.findByText(/Step 1 of 2/i)).toBeInTheDocument();
+  expect(screen.getByDisplayValue('G SANDEEP')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('112120.00')).toBeInTheDocument();
+});
+
 
 
 
