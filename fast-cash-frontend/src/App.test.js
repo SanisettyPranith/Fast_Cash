@@ -4728,6 +4728,111 @@ test('PendingTransactions Pending Credit Bill Payments provides Edit option open
   expect(screen.getByDisplayValue('112120.00')).toBeInTheDocument();
 });
 
+test('Sidebar includes QR tab and QrManager tracks Central QR inflows, bill charges, debt recoveries, and debits', async () => {
+  const axios = require('axios');
+  const API = require('./api').default;
+  const Sidebar = require('./components/Sidebar').default;
+  const QrManager = require('./components/QrManager').default;
+  const todayStr = new Date().toISOString().split('T')[0];
+
+  const qrMockRes = {
+    data: {
+      wallet_scope: 'QR',
+      total_balance: 7000,
+      added_inflow: 10000,
+      bill_qr_inflow: 2499.88,
+      debt_qr_inflow: 1500,
+      swipe_qr_debit: 4000,
+      bill_qr_debit: 3000,
+      debt_qr_payments: [
+        {
+          id: 401,
+          payment_date: todayStr,
+          staff_name: 'NITHIN',
+          customer_name: 'QR Debt Cust',
+          customer_phone: '9876543210',
+          amount_paid: '1500.00',
+          payment_mode: 'CENTRAL_QR',
+          remark: 'Cleared balance',
+        },
+      ],
+      recent_topups: [
+        {
+          id: 1,
+          date: todayStr,
+          entry_type: 'ADD',
+          amount: '10000.00',
+          created_by: 'Administrator',
+          note: 'Opening Central QR',
+        },
+      ],
+    },
+  };
+  const getSpy = jest.spyOn(axios, 'get').mockResolvedValue(qrMockRes);
+  const getApiSpy = jest.spyOn(API, 'get').mockResolvedValue(qrMockRes);
+
+  try {
+    // 1. Sidebar displays QR tab for staff and admin
+    const { unmount } = render(
+      <Sidebar
+        role="staff"
+        user="NITHIN"
+        currentTab="qr"
+        setCurrentTab={jest.fn()}
+        currentSheet="Vijayawada"
+        onLogout={jest.fn()}
+      />
+    );
+    expect(screen.getByText(/^QR$/i)).toBeInTheDocument();
+    unmount();
+
+    // 2. QrManager renders KPIs, Bill Payment Central QR charges, Swipe Central QR debit, and Debt QR recovery
+    render(
+      <QrManager
+        transactions={[
+          {
+            id: 701,
+            date: todayStr,
+            client_name: 'NITHIN',
+            customer_name: 'QR Swipe Cust',
+            last_4_digits: '1122',
+            amount: '5000.00',
+            payout_splits: [{ gateway: 'CENTRAL QR', payment_method: 'UPI', amount: 4000, date: todayStr }],
+          },
+        ]}
+        billingTransactions={[
+          {
+            id: 702,
+            date: todayStr,
+            employee_name: 'NITHIN',
+            customer_name: 'QR Bill Cust',
+            cc_last_4: '3344',
+            total_bill_amount: '50000.00',
+            bill_splits: [{ id: 1, amount: 3000, gateway: 'CENTRAL QR', date: todayStr }],
+            total_customer_charges: '2499.88',
+            charges_payment_mode: 'CENTRAL_QR',
+          },
+        ]}
+        activeBranch="Vijayawada"
+        role="admin"
+        currentUser="Administrator"
+        reloadData={jest.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Central QR Ledger & Wallet Balance/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\+ Add QR Inflow/i })).toBeInTheDocument();
+    const billCustMatches = await screen.findAllByText(/QR BILL CUST \[3344\]/i);
+    expect(billCustMatches.length).toBe(2);
+    expect(screen.getByText(/QR SWIPE CUST \[1122\]/i)).toBeInTheDocument();
+    expect(await screen.findByText(/QR DEBT CUST/i)).toBeInTheDocument();
+    expect(screen.getByTestId('qr-wallet-balance-card')).toHaveTextContent('₹7,000.00');
+  } finally {
+    getSpy.mockRestore();
+    getApiSpy.mockRestore();
+  }
+});
+
 
 
 

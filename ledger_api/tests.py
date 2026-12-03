@@ -13,6 +13,7 @@ from .models import (
     AttendanceRecord,
     Expense,
     CardToCardPayment,
+    CustomerDebtPayment,
 )
 
 class TransactionAPITests(TestCase):
@@ -2224,6 +2225,67 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             **self.admin_headers,
         )
         self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_qr_wallet_scope_tracks_manual_inflow_bill_qr_charges_debt_qr_and_debits(self):
+        # 1. Manual QR Inflow (+10,000)
+        topup_res = self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'wallet_scope': 'QR',
+            'gateway': 'CENTRAL_QR',
+            'entry_type': 'ADD',
+            'amount': '10000.00',
+            'note': 'Opening Central QR balance',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(topup_res.status_code, status.HTTP_201_CREATED)
+
+        # 2. BillingTransaction with charges collected via CENTRAL_QR (+2,500) and a bill_split paid via CENTRAL QR (-3,000)
+        BillingTransaction.objects.create(
+            branch='Vijayawada',
+            date=datetime.date.today(),
+            employee_name='NITHIN',
+            customer_name='QR Bill Cust',
+            total_bill_amount='50000.00',
+            bill_splits=[{'id': 1, 'amount': 3000, 'gateway': 'CENTRAL QR', 'date': str(datetime.date.today())}],
+            total_customer_charges='2500.00',
+            charges_payment_mode='CENTRAL_QR',
+        )
+
+        # 3. Debt payment collected via CENTRAL_QR (+1,500)
+        CustomerDebtPayment.objects.create(
+            branch='Vijayawada',
+            customer_name='QR Debt Cust',
+            customer_phone='9876543210',
+            staff_name='NITHIN',
+            amount_paid='1500.00',
+            payment_date=datetime.date.today(),
+            payment_mode='CENTRAL_QR',
+        )
+
+        # 4. Swipe payout sent via CENTRAL QR (-4,000)
+        self.client.post('/api/transactions/', {
+            'date': str(datetime.date.today()),
+            'branch': 'Vijayawada',
+            'client_name': 'NITHIN',
+            'customer_name': 'QR Swipe Cust',
+            'payment_mode': 'BANKPAY',
+            'amount': '5000.00',
+            'rate': '2.00',
+            'original_charges': '1.00',
+            'wallet_settled': True,
+            'payout_splits': [{'gateway': 'CENTRAL QR', 'payment_method': 'UPI', 'amount': 4000}],
+        }, format='json', **self.admin_headers)
+
+        qr_wallet = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=QR', **self.admin_headers)
+        self.assertEqual(qr_wallet.status_code, status.HTTP_200_OK)
+        self.assertEqual(qr_wallet.data['wallet_scope'], 'QR')
+        self.assertEqual(qr_wallet.data['added_inflow'], 10000.0)
+        self.assertEqual(qr_wallet.data['bill_qr_inflow'], 2500.0)
+        self.assertEqual(qr_wallet.data['debt_qr_inflow'], 1500.0)
+        self.assertEqual(qr_wallet.data['swipe_qr_debit'], 4000.0)
+        self.assertEqual(qr_wallet.data['bill_qr_debit'], 3000.0)
+        # 10,000 + 2,500 + 1,500 - 4,000 - 3,000 = 7,000
+        self.assertEqual(qr_wallet.data['total_balance'], 7000.0)
+        self.assertEqual(len(qr_wallet.data['debt_qr_payments']), 1)
 
 
 

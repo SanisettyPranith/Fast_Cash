@@ -2429,7 +2429,7 @@ def gateway_wallets_view(request):
         branch_val = branch_param or user_branch
 
     wallet_scope = (request.query_params.get('wallet_scope') or 'SWIPE').strip().upper()
-    if wallet_scope not in ('SWIPE', 'BILLING', 'CASH'):
+    if wallet_scope not in ('SWIPE', 'BILLING', 'CASH', 'QR'):
         wallet_scope = 'SWIPE'
 
     date_param = (request.query_params.get('date') or '').strip()
@@ -2525,6 +2525,101 @@ def gateway_wallets_view(request):
                 'earned_balance': round(bill_cash_inflow, 2),
                 'paid_out': round(swipe_cash_debit + bill_cash_debit, 2),
                 'total_balance': total_cash_balance,
+            }],
+            'recent_topups': recent_topups,
+        }, status=status.HTTP_200_OK)
+
+    if wallet_scope == 'QR':
+        def _is_central_qr(val):
+            return re.sub(r'[^A-Z0-9]', '', str(val or '').strip().upper()) == 'CENTRALQR'
+
+        added_inflow = 0.0
+        for w_entry in wallet_qs:
+            amt = float(w_entry.amount or 0)
+            if w_entry.entry_type == 'DEDUCT':
+                added_inflow -= amt
+            else:
+                added_inflow += amt
+
+        swipe_qr_debit = 0.0
+        for tx in branch_tx_for_splits:
+            p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+            fallback_dt = str(tx.date or '')
+            if p_splits:
+                for sp in p_splits:
+                    if not isinstance(sp, dict):
+                        continue
+                    sp_date = str(sp.get('date') or fallback_dt).strip()
+                    if date_param and sp_date != date_param:
+                        continue
+                    if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+                        if not sp_date.startswith(year_param):
+                            continue
+                    if _is_central_qr(sp.get('gateway')) or _is_central_qr(sp.get('payment_method')):
+                        swipe_qr_debit += float(sp.get('amount') or 0)
+            elif _is_central_qr(tx.payout_dest):
+                if date_param and fallback_dt != date_param:
+                    continue
+                if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+                    if not fallback_dt.startswith(year_param):
+                        continue
+                cust_f = float(parse_decimal_safe(tx.source_id)) or max(
+                    0.0, round(float(tx.amount or 0) * (1.0 - float(tx.rate or 0) / 100.0), 2)
+                )
+                if float(tx.pending_customer_payout or 0) == 0.0:
+                    swipe_qr_debit += cust_f
+
+        bill_qr_inflow = 0.0
+        bill_qr_debit = 0.0
+        for bill in bill_qs:
+            if _is_central_qr(bill.charges_payment_mode):
+                bill_qr_inflow += float(bill.total_customer_charges or 0)
+            b_splits = bill.bill_splits if isinstance(bill.bill_splits, list) else []
+            for sp in b_splits:
+                if isinstance(sp, dict) and _is_central_qr(sp.get('gateway')):
+                    bill_qr_debit += float(sp.get('amount') or 0)
+            p_splits = bill.payout_splits if isinstance(bill.payout_splits, list) else []
+            for sp in p_splits:
+                if isinstance(sp, dict) and _is_central_qr(sp.get('gateway')):
+                    bill_qr_debit += float(sp.get('amount') or 0)
+
+        debt_qs = CustomerDebtPayment.objects.all().order_by('-payment_date', '-payment_time', '-id')
+        if branch_val:
+            debt_qs = debt_qs.filter(branch__iexact=branch_val)
+        if date_param:
+            debt_qs = debt_qs.filter(payment_date=date_param)
+        elif year_param and year_param.upper() != 'ALL' and year_param.isdigit():
+            debt_qs = debt_qs.filter(payment_date__year=int(year_param))
+
+        debt_qr_inflow = 0.0
+        debt_qr_payments = []
+        for dp in debt_qs:
+            if _is_central_qr(dp.payment_mode):
+                debt_qr_inflow += float(dp.amount_paid or 0)
+                debt_qr_payments.append(CustomerDebtPaymentSerializer(dp).data)
+
+        total_qr_balance = round(
+            added_inflow + bill_qr_inflow + debt_qr_inflow - swipe_qr_debit - bill_qr_debit, 2
+        )
+        recent_topups = WalletLedgerEntrySerializer(wallet_qs[:30], many=True).data
+        return Response({
+            'branch': branch_val or 'All Branches',
+            'wallet_scope': 'QR',
+            'total_balance': total_qr_balance,
+            'added_inflow': round(added_inflow, 2),
+            'bill_qr_inflow': round(bill_qr_inflow, 2),
+            'debt_qr_inflow': round(debt_qr_inflow, 2),
+            'swipe_qr_debit': round(swipe_qr_debit, 2),
+            'bill_qr_debit': round(bill_qr_debit, 2),
+            'debt_qr_payments': debt_qr_payments,
+            'wallets': [{
+                'gateway': 'CENTRAL_QR',
+                'wallet_title': 'Central QR Wallet',
+                'wallet_scope': 'QR',
+                'added_balance': round(added_inflow, 2),
+                'earned_balance': round(bill_qr_inflow + debt_qr_inflow, 2),
+                'paid_out': round(swipe_qr_debit + bill_qr_debit, 2),
+                'total_balance': total_qr_balance,
             }],
             'recent_topups': recent_topups,
         }, status=status.HTTP_200_OK)
@@ -2789,7 +2884,7 @@ def gateway_wallet_topup_view(request):
     role, user_branch, username = get_requester_info(request)
     branch_val = (user_branch if role == 'staff' and user_branch else (request.data.get('branch') or user_branch or 'Vijayawada')).strip()
     wallet_scope = str(request.data.get('wallet_scope') or 'SWIPE').strip().upper()
-    if wallet_scope not in ('SWIPE', 'BILLING', 'CASH'):
+    if wallet_scope not in ('SWIPE', 'BILLING', 'CASH', 'QR'):
         wallet_scope = 'SWIPE'
     gateway = str(request.data.get('gateway') or '').strip().upper()
     entry_type = str(request.data.get('entry_type') or 'ADD').strip().upper()
@@ -2829,7 +2924,7 @@ class WalletLedgerEntryViewSet(viewsets.ModelViewSet):
             qs = qs.filter(branch__iexact=user_branch)
         elif branch_param:
             qs = qs.filter(branch__iexact=branch_param)
-        if scope_param in ('SWIPE', 'BILLING', 'CASH'):
+        if scope_param in ('SWIPE', 'BILLING', 'CASH', 'QR'):
             qs = qs.filter(wallet_scope=scope_param)
         return qs
 

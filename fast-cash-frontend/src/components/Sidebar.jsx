@@ -24,6 +24,7 @@ export default function Sidebar({
     { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
     { id: 'pending', label: 'Pending Transactions', icon: '⏳' },
     { id: 'cash', label: 'Cash', icon: '💵' },
+    { id: 'qr', label: 'QR', icon: '📱' },
     ...(showBillingTab ? [
       { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
     ] : []),
