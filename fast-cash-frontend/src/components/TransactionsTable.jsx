@@ -373,20 +373,7 @@ export default function TransactionsTable({
     return Array.from(map.values());
   }, [customerSavedCards, customerPhone, transactions]);
 
-  const bankIssuerError = useMemo(() => {
-    if (editingTx) return '';
-    const cleanBank = String(bankIssuer || '').trim().toUpperCase();
-    if (!cleanBank) return '';
-    const cleanLast4 = String(last4Digits || '').replace(/\D/g, '').slice(-4);
-    if (!isAddingNewCard && cleanLast4.length < 4) return '';
-    const conflict = knownCustomerCards.find(
-      (c) => c.bank === cleanBank && c.last_4 !== cleanLast4
-    );
-    if (conflict) {
-      return `Only another bank should be selected for new last 4-digits (${conflict.bank} is already registered for card ${conflict.last_4}).`;
-    }
-    return '';
-  }, [editingTx, bankIssuer, last4Digits, isAddingNewCard, knownCustomerCards]);
+  const bankIssuerError = '';
 
   // Handle phone input changes: strictly max 10 digits with auto-clear when backspacing
   const handlePhoneChange = (val) => {

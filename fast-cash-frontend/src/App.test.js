@@ -3298,12 +3298,6 @@ test('Registration page renders KYC uploads, supports New Card Entry, and blocks
   fireEvent.change(screen.getByLabelText(/New Card Last 4 Digits/i), { target: { value: '4567' } });
   fireEvent.click(screen.getByRole('button', { name: /\+ Add New Card to Customer/i }));
   expect(screen.getByRole('alert')).toHaveTextContent(/already exists/i);
-
-  // Duplicate bank (HDFC) with new last 4 [9988] -> throws error
-  fireEvent.change(screen.getByLabelText(/New Card Bank/i), { target: { value: 'HDFC' } });
-  fireEvent.change(screen.getByLabelText(/New Card Last 4 Digits/i), { target: { value: '9988' } });
-  fireEvent.click(screen.getByRole('button', { name: /\+ Add New Card to Customer/i }));
-  expect(screen.getByRole('alert')).toHaveTextContent(/already registered/i);
 });
 
 test('TransactionsTable Save Swipe adds net amount to Website Wallet once, locks Save button, and leaves remaining balance after customer payout', async () => {
@@ -4252,7 +4246,7 @@ test('BillingManager removes How Are You Paying section and provides Previous Pa
   }
 });
 
-test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing both and blocks reusing existing customer bank for new last 4', async () => {
+test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing both and allows saving multiple cards from the same bank', async () => {
   const axios = require('axios');
   const getSpy = jest.spyOn(axios, 'get').mockImplementation((url, config) => {
     const u = String(url || '');
@@ -4267,15 +4261,15 @@ test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing
             previous_swipes_count: 1,
             customer_name: 'SYED MUZEEB',
             customer_phone: '9052019786',
-            cc_bank: 'HDFC',
-            card_type: 'RUPAY',
+            cc_bank: 'SBI',
+            card_type: 'VISA',
             cc_variant: '',
             cc_last_4: '0982',
-            cards: [{ last_4: '0982', bank: 'HDFC', network: 'RUPAY', variant: '' }],
+            cards: [{ last_4: '0982', bank: 'SBI', network: 'VISA', variant: '' }],
           },
         });
       }
-      if (p === '9052019786' && l4 === '5678') {
+      if (p === '9052019786' && l4 === '4567') {
         return Promise.resolve({
           data: {
             found: true,
@@ -4287,7 +4281,7 @@ test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing
             card_type: '',
             cc_variant: '',
             cc_last_4: '',
-            cards: [{ last_4: '0982', bank: 'HDFC', network: 'RUPAY', variant: '' }],
+            cards: [{ last_4: '0982', bank: 'SBI', network: 'VISA', variant: '' }],
           },
         });
       }
@@ -4314,10 +4308,10 @@ test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing
     const last4Input = screen.getByPlaceholderText(/e\.g\. 4567/i);
     const bankSelect = screen.getByLabelText(/Bank Issuer/i);
 
-    // 1. Entering phone auto-fills last 4 = 0982 and Bank Issuer = HDFC
+    // 1. Entering phone auto-fills last 4 = 0982 and Bank Issuer = SBI
     fireEvent.change(phoneInput, { target: { value: '9052019786' } });
     await waitFor(() => expect(last4Input.value).toBe('0982'));
-    expect(bankSelect.value).toBe('HDFC');
+    expect(bankSelect.value).toBe('SBI');
 
     // 2. Selecting "+ Add New Card" from Bank Issuer dropdown clears both Last 4 Digits and Bank Issuer
     expect(screen.getByRole('option', { name: /\+ Add New Card/i })).toBeInTheDocument();
@@ -4325,20 +4319,14 @@ test('TransactionsTable Bank Issuer beside Last 4 supports Add New Card clearing
     expect(last4Input.value).toBe('');
     expect(bankSelect.value).toBe('');
 
-    // 3. Enter new last 4 digits (5678) and try selecting HDFC (already used for 0982) -> shows error & blocks Save
-    fireEvent.change(last4Input, { target: { value: '5678' } });
-    fireEvent.change(bankSelect, { target: { value: 'HDFC' } });
-    expect(await screen.findByText(/Only another bank should be selected for new last 4-digits/i)).toBeInTheDocument();
+    // 3. Enter 2nd SBI card last 4 digits (4567) and select SBI -> NO danger error & saves cleanly
+    fireEvent.change(last4Input, { target: { value: '4567' } });
+    fireEvent.change(bankSelect, { target: { value: 'SBI' } });
+    expect(screen.queryByText(/Only another bank should be selected for new last 4-digits/i)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '20000' } });
     fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
-    expect(alertSpy).toHaveBeenCalledWith(expect.stringMatching(/Only another bank should be selected for new last 4-digits/i));
-    expect(postSpy).not.toHaveBeenCalled();
-
-    // 4. Selecting a different bank (SBI) clears the error and allows saving
-    fireEvent.change(bankSelect, { target: { value: 'SBI' } });
-    expect(screen.queryByText(/Only another bank should be selected for new last 4-digits/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /^Save$/i }));
+    expect(alertSpy).not.toHaveBeenCalled();
     await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
   } finally {
     getSpy.mockRestore();

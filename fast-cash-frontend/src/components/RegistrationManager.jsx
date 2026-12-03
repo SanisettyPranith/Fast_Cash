@@ -154,11 +154,6 @@ export default function RegistrationManager({
     return (customers || []).filter((c) => String(c.phone || '').includes(clean)).slice(0, 5);
   }, [customers, searchMobileInput]);
 
-  const existingCustomerBanks = useMemo(() => {
-    if (!selectedCustomer || !Array.isArray(selectedCustomer.cards)) return [];
-    return selectedCustomer.cards.map((card) => String(card.bank_name || '').trim().toUpperCase());
-  }, [selectedCustomer]);
-
   const existingCustomerLast4s = useMemo(() => {
     if (!selectedCustomer || !Array.isArray(selectedCustomer.cards)) return [];
     return selectedCustomer.cards.map((card) => String(card.last_4_digits || '').trim());
@@ -298,13 +293,6 @@ export default function RegistrationManager({
       setFeedback({
         type: 'error',
         text: `Error: Card ending in [${cleanLast4}] already exists for ${selectedCustomer.full_name}. Please enter a different card.`,
-      });
-      return;
-    }
-    if (existingCustomerBanks.includes(bankUpper)) {
-      setFeedback({
-        type: 'error',
-        text: `Error: Bank "${bankUpper}" is already registered for ${selectedCustomer.full_name}. Please select a different bank.`,
       });
       return;
     }
@@ -681,7 +669,7 @@ export default function RegistrationManager({
                   💳 Add New Card to Registered Customer
                 </h4>
                 <p className="text-xs text-slate-600">
-                  Duplicate card last 4 digits or selecting the same bank already registered for this customer is strictly blocked.
+                  Duplicate card last 4 digits is blocked. Customers with multiple cards from the same bank (different last 4 digits) are allowed.
                 </p>
               </div>
             </div>
@@ -816,7 +804,7 @@ export default function RegistrationManager({
                 >
                   {BANK_OPTIONS.map((b) => (
                     <option key={b} value={b}>
-                      {b}{existingCustomerBanks.includes(b) ? ' (Already Exists)' : ''}
+                      {b}
                     </option>
                   ))}
                 </select>

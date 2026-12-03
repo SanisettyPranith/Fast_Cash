@@ -1124,16 +1124,16 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(dup_last4.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('already exists', dup_last4.data['detail'])
 
-        # 3. Same bank (HDFC) rejected even with different last 4 digits [9988]
-        dup_bank = self.client.post(f'/api/registrations/{reg_id}/add-card/', {
+        # 3. Same bank (HDFC) with different last 4 digits [9988] is ALLOWED & saved
+        same_bank_new_card = self.client.post(f'/api/registrations/{reg_id}/add-card/', {
             'bank_name': 'HDFC',
             'card_network': 'VISA',
             'last_4_digits': '9988',
         }, format='json', **staff_headers)
-        self.assertEqual(dup_bank.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('already registered', dup_bank.data['detail'])
+        self.assertEqual(same_bank_new_card.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(same_bank_new_card.data['cards']), 2)
 
-        # 4. Different bank (ICICI) + different last 4 [8899] succeeds cleanly
+        # 4. Different bank (ICICI) + different last 4 [8899] also succeeds cleanly
         ok_card = self.client.post(f'/api/registrations/{reg_id}/add-card/', {
             'bank_name': 'ICICI',
             'card_network': 'VISA',
@@ -1141,7 +1141,25 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             'last_4_digits': '8899',
         }, format='json', **staff_headers)
         self.assertEqual(ok_card.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(len(ok_card.data['cards']), 2)
+        self.assertEqual(len(ok_card.data['cards']), 3)
+
+        # 5. Creating a Swipe transaction with another HDFC card [7766] auto-saves it to RegisteredCustomer cards
+        swipe_res = self.client.post('/api/transactions/', {
+            'date': str(datetime.date.today()),
+            'branch': 'Vijayawada',
+            'client_name': 'G SANDEEP',
+            'customer_name': 'Suresh Babu',
+            'title': 'Customer Phone: 9123456780',
+            'payment_mode': 'BANKPAY',
+            'amount': '10000.00',
+            'rate': '2.00',
+            'bank_issuer': 'HDFC',
+            'network': 'VISA',
+            'last_4_digits': '7766',
+        }, format='json', **staff_headers)
+        self.assertEqual(swipe_res.status_code, status.HTTP_201_CREATED)
+        lk_after = self.client.get('/api/customer-lookup/?phone=9123456780', **staff_headers)
+        self.assertTrue(any(c['last_4'] == '7766' and c['bank'] == 'HDFC' for c in lk_after.data['cards']))
 
     def test_swipe_wallet_settled_one_time_credit_and_payout_leaves_net_balance(self):
         PlatformCharge.objects.create(

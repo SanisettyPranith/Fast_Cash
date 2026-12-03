@@ -566,7 +566,28 @@ class TransactionViewSet(viewsets.ModelViewSet):
             methods = [s['payment_method'] for s in clean_splits if s.get('payment_method')]
             if methods:
                 enriched['payout_dest'] = ', '.join(dict.fromkeys(methods))
-        serializer.save(**enriched)
+        tx = serializer.save(**enriched)
+
+        # Auto-save any new card (including another card from the same bank) onto RegisteredCustomer if matched by phone
+        try:
+            import re
+            last4_clean = ''.join(c for c in str(tx.last_4_digits or '') if c.isdigit())[-4:]
+            bank_clean = str(tx.bank_issuer or '').strip().upper()
+            phone_hay = f"{tx.title or ''} {tx.payout_dest or ''} {tx.source_id or ''}"
+            phone_match = re.search(r'\b(\d{10})\b', phone_hay)
+            if len(last4_clean) == 4 and bank_clean and phone_match:
+                reg_cust = RegisteredCustomer.objects.filter(phone=phone_match.group(1)).first()
+                if reg_cust and not reg_cust.cards.filter(last_4_digits__iexact=last4_clean).exists():
+                    RegisteredCustomerCard.objects.create(
+                        customer=reg_cust,
+                        bank_name=bank_clean,
+                        card_network=str(tx.network or 'RUPAY').strip().upper(),
+                        card_variant=str(tx.card_variant or '').strip(),
+                        last_4_digits=last4_clean,
+                        added_by=_resolve_session_staff_name(self.request),
+                    )
+        except Exception:
+            pass
 
     def perform_update(self, serializer):
         role, _, username = get_requester_info(self.request)
@@ -3375,7 +3396,7 @@ class RegisteredCustomerViewSet(viewsets.ModelViewSet):
     def add_card(self, request, pk=None):
         """
         Add another card to an existing registered customer.
-        Strictly rejects duplicate last 4 digits OR duplicate bank already registered for that customer.
+        Strictly rejects duplicate last 4 digits while allowing multiple cards from the same bank.
         """
         customer = self.get_object()
         bank_name = str(request.data.get('bank_name') or '').strip().upper()
@@ -3392,12 +3413,6 @@ class RegisteredCustomerViewSet(viewsets.ModelViewSet):
             return Response({
                 'detail': f'Card ending in [{last_4_digits}] already exists for {customer.full_name}! Please enter a different card last 4 digits.',
                 'field': 'last_4_digits',
-            }, status=status.HTTP_400_BAD_REQUEST)
-
-        if customer.cards.filter(bank_name__iexact=bank_name).exists():
-            return Response({
-                'detail': f"Bank '{bank_name}' is already registered for {customer.full_name}! Please select a different bank.",
-                'field': 'bank_name',
             }, status=status.HTTP_400_BAD_REQUEST)
 
         RegisteredCustomerCard.objects.create(
