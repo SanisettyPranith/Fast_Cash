@@ -4548,7 +4548,7 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
   }
 });
 
-test('BillingManager supports Swipe Without Charges vs Swipe With Charges (50k + 5% = 52,500) with auto-filled Step 3 Web Gateway and no Step 4', async () => {
+test('BillingManager supports Swipe Without Charges vs Swipe With Charges (50k + 4% = 52,080) with auto-filled Step 3 Web Gateway and no Step 4', async () => {
   const axios = require('axios');
   const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: {} });
 
@@ -4606,43 +4606,43 @@ test('BillingManager supports Swipe Without Charges vs Swipe With Charges (50k +
     expect(screen.getByRole('button', { name: /📱 Central QR/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /📝 Debts/i })).toBeInTheDocument();
 
-    // Switch to Swipe With Charges and set Cust Chrg (%) to 5
+    // Switch to Swipe With Charges and set Cust Chrg (%) to 4
     fireEvent.click(screen.getByRole('button', { name: /Swipe With Charges/i }));
     const custRateInput = screen.getByPlaceholderText('2.00');
-    fireEvent.change(custRateInput, { target: { value: '5' } });
+    fireEvent.change(custRateInput, { target: { value: '4' } });
 
-    // Swipe Amount auto-fetches 50000 + 2500 = 52500.00 and max shows 52,500.00
-    const swipeAmountInput = screen.getByPlaceholderText(/Auto ₹52500\.00/i);
-    expect(swipeAmountInput).toHaveValue(52500);
-    expect(screen.getByText(/max: ₹52,500\.00 = ₹50,000\.00 \+ ₹2,500\.00 chrg/i)).toBeInTheDocument();
+    // Swipe Amount auto-fetches 50000 + 2000 + 80 = 52080.00 and max shows 52,080.00
+    const swipeAmountInput = screen.getByPlaceholderText(/Auto ₹52080\.00/i);
+    expect(swipeAmountInput).toHaveValue(52080);
+    expect(screen.getByText(/max: ₹52,080\.00 = ₹50,000\.00 \+ ₹2,000\.00 \+ ₹80\.00 chrg/i)).toBeInTheDocument();
 
-    // Step 3 is direct: Total Charges auto-filled to 2500.00 and only Web Gateway option is shown
+    // Step 3 is direct: Total Charges auto-filled to 2080.00 and only Web Gateway option is shown
     const totalChargesInput = screen.getByLabelText(/Total Charges/i);
-    expect(totalChargesInput).toHaveValue(2500);
+    expect(totalChargesInput).toHaveValue(2080);
     expect(totalChargesInput).toHaveAttribute('readonly');
     expect(screen.getByRole('button', { name: /Web Gateway \(Auto-Filled: BANKPAY\)/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /💵 Cash/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /📱 Central QR/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /📝 Debts/i })).not.toBeInTheDocument();
 
-    // Add Swipe Split -> saves with_charges, base_amount 50000, cust_charge 2500, and WEB_GATEWAY
+    // Add Swipe Split -> saves with_charges, base_amount 50000, cust_charge 2080, and WEB_GATEWAY
     fireEvent.click(screen.getByRole('button', { name: /\+ Add Swipe Split/i }));
 
     await waitFor(() =>
       expect(patchSpy).toHaveBeenCalledWith(
         'http://127.0.0.1:8000/api/billing/901/',
         expect.objectContaining({
-          total_customer_charges: 2500,
+          total_customer_charges: 2080,
           charges_payment_mode: 'WEB_GATEWAY',
           swipe_splits: [
             expect.objectContaining({
-              amount: 52500,
+              amount: 52080,
               base_amount: 50000,
               with_charges: true,
               swipe_mode: 'WITH_CHARGES',
               gateway: 'BANKPAY',
-              cust_rate: 5,
-              cust_charge: 2500,
+              cust_rate: 4,
+              cust_charge: 2080,
             }),
           ],
         })

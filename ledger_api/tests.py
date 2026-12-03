@@ -2172,21 +2172,21 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             bill_splits=[{'id': 1, 'amount': 50000, 'gateway': 'BANKPAY', 'date': str(datetime.date.today())}],
         )
 
-        # Swipe With Charges: 50,000 + 5% (2,500) = 52,500 allowed even though 52,500 > 50,000 bill due
+        # Swipe With Charges: 50,000 + 4% (2,000) + 4% on 2,000 (80) = 52,080 allowed even though 52,080 > 50,000 bill due
         patch_res = self.client.patch(
             f'/api/billing/{bill.id}/',
             {
                 'swipe_splits': [
                     {
                         'id': 10,
-                        'amount': 52500,
+                        'amount': 52080,
                         'base_amount': 50000,
                         'with_charges': True,
                         'swipe_mode': 'WITH_CHARGES',
                         'gateway': 'BANKPAY',
                         'sub_gateway': 'QR',
                         'payment_method': 'IMPS',
-                        'cust_rate': 5,
+                        'cust_rate': 4,
                     }
                 ],
                 'charges_payment_mode': 'WEB_GATEWAY',
@@ -2196,11 +2196,11 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         )
         self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
         sw = patch_res.data['swipe_splits'][0]
-        self.assertEqual(sw['cust_charge'], 2500.0)
-        self.assertEqual(sw['pg_charges'], 1050.0)  # 2% of 52500
-        self.assertEqual(sw['profit'], 1450.0)  # 2500 - 1050
-        self.assertEqual(sw['settled_amount'], 51450.0)
-        self.assertEqual(float(patch_res.data['total_customer_charges']), 2500.0)
+        self.assertEqual(sw['cust_charge'], 2080.0)
+        self.assertEqual(sw['pg_charges'], 1041.6)  # 2% of 52080
+        self.assertEqual(sw['profit'], 1038.4)  # 2080 - 1041.6
+        self.assertEqual(sw['settled_amount'], 51038.4)
+        self.assertEqual(float(patch_res.data['total_customer_charges']), 2080.0)
         self.assertEqual(patch_res.data['charges_payment_mode'], 'WEB_GATEWAY')
 
         # Principal exceeding total_bill_amount is still rejected

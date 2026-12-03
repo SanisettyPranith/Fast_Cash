@@ -186,7 +186,9 @@ class BillingTransactionSerializer(serializers.ModelSerializer):
                 if not is_wc:
                     return amt
                 cust_r = float(sw.get('cust_rate') or 0)
-                expected_base = round(amt / (1.0 + (cust_r / 100.0)), 2) if cust_r > 0 else amt
+                p = cust_r / 100.0
+                factor = 1.0 + p + (p * p)
+                expected_base = round(amt / factor, 2) if cust_r > 0 else amt
                 if sw.get('base_amount') is not None:
                     return max(float(sw.get('base_amount') or 0), max(0.0, expected_base - 0.05))
                 if sw.get('cust_charge') is not None:

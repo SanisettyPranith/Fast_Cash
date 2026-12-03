@@ -976,7 +976,9 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 if item.get('base_amount') is not None:
                     base_amt = Decimal(str(item.get('base_amount') or 0)).quantize(Decimal('0.01'))
                 elif cust_r > Decimal('0.00'):
-                    base_amt = (amt / (Decimal('1') + (cust_r / Decimal('100')))).quantize(Decimal('0.01'))
+                    p = cust_r / Decimal('100')
+                    factor = Decimal('1') + p + (p * p)
+                    base_amt = (amt / factor).quantize(Decimal('0.01'))
                 else:
                     base_amt = amt.quantize(Decimal('0.01'))
                 item['base_amount'] = float(base_amt)

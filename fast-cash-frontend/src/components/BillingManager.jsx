@@ -6,6 +6,11 @@ import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 const isWithChargesSwipe = (sw) =>
   Boolean(sw?.with_charges) || String(sw?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
 
+const getWithChargesFactor = (ratePct) => {
+  const p = (parseFloat(ratePct) || 0) / 100;
+  return 1 + p + p * p;
+};
+
 const getSwipePrincipal = (sw) => {
   const amt = parseFloat(sw?.amount) || 0;
   if (!isWithChargesSwipe(sw)) return amt;
@@ -16,7 +21,7 @@ const getSwipePrincipal = (sw) => {
     return Math.max(0, amt - (parseFloat(sw.cust_charge) || 0));
   }
   const rate = parseFloat(sw?.cust_rate) || 0;
-  return rate > 0 ? amt / (1 + rate / 100) : amt;
+  return rate > 0 ? amt / getWithChargesFactor(rate) : amt;
 };
 
 const getSwipeCustCharge = (sw) => {
@@ -2311,9 +2316,17 @@ function EditBillingModal({
 
   const custRateNum = useMemo(() => parseFloat(newCustRate) || 0, [newCustRate]);
 
-  const withChargesAddedFee = useMemo(() => {
+  const withChargesFirstFee = useMemo(() => {
     return Number((remainingBaseForWithCharges * (custRateNum / 100)).toFixed(2));
   }, [remainingBaseForWithCharges, custRateNum]);
+
+  const withChargesSecondFee = useMemo(() => {
+    return Number((withChargesFirstFee * (custRateNum / 100)).toFixed(2));
+  }, [withChargesFirstFee, custRateNum]);
+
+  const withChargesAddedFee = useMemo(() => {
+    return Number((withChargesFirstFee + withChargesSecondFee).toFixed(2));
+  }, [withChargesFirstFee, withChargesSecondFee]);
 
   const maxSwipeWithCharges = useMemo(() => {
     return Number((remainingBaseForWithCharges + withChargesAddedFee).toFixed(2));
@@ -2339,7 +2352,7 @@ function EditBillingModal({
         return withChargesAddedFee;
       }
       if (custRateNum > 0) {
-        const base = entered / (1 + custRateNum / 100);
+        const base = entered / getWithChargesFactor(custRateNum);
         return Number(Math.max(0, entered - base).toFixed(2));
       }
     }
@@ -2560,7 +2573,7 @@ function EditBillingModal({
       if (Math.abs(amt - maxSwipeWithCharges) <= 0.02) {
         baseAmt = Number(remainingBaseForWithCharges.toFixed(2));
       } else {
-        baseAmt = Number((custR > 0 ? amt / (1 + custR / 100) : amt).toFixed(2));
+        baseAmt = Number((custR > 0 ? amt / getWithChargesFactor(custR) : amt).toFixed(2));
       }
       custChrg = Number(Math.max(0, amt - baseAmt).toFixed(2));
     }
@@ -3120,7 +3133,7 @@ function EditBillingModal({
                           onClick={() => {
                             const amtToFill =
                               swipeMode === 'WITH_CHARGES'
-                                ? (Number(s.amount || 0) * (1 + custRateNum / 100)).toFixed(2)
+                                ? (Number(s.amount || 0) * getWithChargesFactor(custRateNum)).toFixed(2)
                                 : String(s.amount);
                             setNewSwipeAmount(amtToFill);
                             handleCopyAmount(amtToFill, `Tranche Split`);
@@ -3399,7 +3412,7 @@ function EditBillingModal({
                 </div>
                 <span className="block text-purple-700 font-bold lowercase text-[10px] mt-0.5">
                   {swipeMode === 'WITH_CHARGES'
-                    ? `(max: ₹${maxSwipeWithCharges.toLocaleString('en-IN', { minimumFractionDigits: 2 })} = ₹${remainingBaseForWithCharges.toLocaleString('en-IN', { minimumFractionDigits: 2 })} + ₹${withChargesAddedFee.toLocaleString('en-IN', { minimumFractionDigits: 2 })} chrg)`
+                    ? `(max: ₹${maxSwipeWithCharges.toLocaleString('en-IN', { minimumFractionDigits: 2 })} = ₹${remainingBaseForWithCharges.toLocaleString('en-IN', { minimumFractionDigits: 2 })} + ₹${withChargesFirstFee.toLocaleString('en-IN', { minimumFractionDigits: 2 })} + ₹${withChargesSecondFee.toLocaleString('en-IN', { minimumFractionDigits: 2 })} chrg)`
                     : `(max: ₹${remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })})`}
                 </span>
               </div>
