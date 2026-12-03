@@ -177,11 +177,27 @@ class BillingTransactionSerializer(serializers.ModelSerializer):
         if swipe_splits is not None:
             if not isinstance(swipe_splits, list):
                 raise serializers.ValidationError({"detail": "swipe_splits must be a list."})
-            swipe_sum = sum(float(s.get('amount', 0)) for s in swipe_splits)
+
+            def _swipe_principal(sw):
+                if not isinstance(sw, dict):
+                    return 0.0
+                amt = float(sw.get('amount') or 0)
+                is_wc = bool(sw.get('with_charges')) or str(sw.get('swipe_mode') or '').strip().upper() == 'WITH_CHARGES'
+                if not is_wc:
+                    return amt
+                cust_r = float(sw.get('cust_rate') or 0)
+                expected_base = round(amt / (1.0 + (cust_r / 100.0)), 2) if cust_r > 0 else amt
+                if sw.get('base_amount') is not None:
+                    return max(float(sw.get('base_amount') or 0), max(0.0, expected_base - 0.05))
+                if sw.get('cust_charge') is not None:
+                    return max(max(0.0, amt - float(sw.get('cust_charge') or 0)), max(0.0, expected_base - 0.05))
+                return expected_base
+
+            swipe_principal_sum = sum(_swipe_principal(s) for s in swipe_splits)
             total_bill_val = float(total_bill or 0)
-            if total_bill_val > 0 and swipe_sum > (total_bill_val + 0.01):
+            if total_bill_val > 0 and swipe_principal_sum > (total_bill_val + 0.01):
                 raise serializers.ValidationError({
-                    "detail": f"Total card swipes (₹{swipe_sum:,.2f}) cannot exceed total card bill due of ₹{total_bill_val:,.2f}."
+                    "detail": f"Total card swipe principal (₹{swipe_principal_sum:,.2f}) cannot exceed total card bill due of ₹{total_bill_val:,.2f}."
                 })
 
         return super().validate(attrs)

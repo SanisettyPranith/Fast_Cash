@@ -3,6 +3,34 @@ import axios from 'axios';
 import { API_BASE_URL, getGatewayWallets } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
+const isWithChargesSwipe = (sw) =>
+  Boolean(sw?.with_charges) || String(sw?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
+
+const getSwipePrincipal = (sw) => {
+  const amt = parseFloat(sw?.amount) || 0;
+  if (!isWithChargesSwipe(sw)) return amt;
+  if (sw?.base_amount !== undefined && sw?.base_amount !== null) {
+    return parseFloat(sw.base_amount) || 0;
+  }
+  if (sw?.cust_charge !== undefined && sw?.cust_charge !== null) {
+    return Math.max(0, amt - (parseFloat(sw.cust_charge) || 0));
+  }
+  const rate = parseFloat(sw?.cust_rate) || 0;
+  return rate > 0 ? amt / (1 + rate / 100) : amt;
+};
+
+const getSwipeCustCharge = (sw) => {
+  if (sw?.cust_charge !== undefined && sw?.cust_charge !== null) {
+    return Number(sw.cust_charge) || 0;
+  }
+  const amt = Number(sw?.amount || 0);
+  const rate = Number(sw?.cust_rate || 0);
+  if (isWithChargesSwipe(sw)) {
+    return Math.max(0, amt - getSwipePrincipal(sw));
+  }
+  return (amt * rate) / 100;
+};
+
 export default function BillingManager({
   billingTransactions = [],
   transactions = [],
@@ -230,12 +258,18 @@ export default function BillingManager({
     const totalPaid = filteredRecords.reduce((acc, r) => acc + (Number(r.total_paid_amount) || 0), 0);
     const totalPending = filteredRecords.reduce((acc, r) => acc + (Number(r.pending_amount) || 0), 0);
     const totalSwipe = filteredRecords.reduce((acc, r) => acc + (Number(r.total_swipe_amount) || 0), 0);
+    const getRecordSwipedPrincipal = (r) => {
+      if (Array.isArray(r.swipe_splits) && r.swipe_splits.length > 0) {
+        return r.swipe_splits.reduce((s, sw) => s + getSwipePrincipal(sw), 0);
+      }
+      return Number(r.total_swipe_amount) || 0;
+    };
     const totalPendingSwipe = filteredRecords.reduce(
-      (acc, r) => acc + Math.max(0, (Number(r.total_bill_amount) || 0) - (Number(r.total_swipe_amount) || 0)),
+      (acc, r) => acc + Math.max(0, (Number(r.total_bill_amount) || 0) - getRecordSwipedPrincipal(r)),
       0
     );
     const pendingSwipeBillsCount = filteredRecords.filter(
-      (r) => Math.max(0, (Number(r.total_bill_amount) || 0) - (Number(r.total_swipe_amount) || 0)) > 0.01
+      (r) => Math.max(0, (Number(r.total_bill_amount) || 0) - getRecordSwipedPrincipal(r)) > 0.01
     ).length;
     const totalProfit = filteredRecords.reduce((acc, r) => acc + (Number(r.total_profit) || 0), 0);
     return {
@@ -941,9 +975,12 @@ export default function BillingManager({
                         ₹{Number(item.total_swipe_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                       </div>
                       {Number(item.total_bill_amount || 0) > 0 && (() => {
+                        const swipedPrincipal = swipeSplits.length > 0
+                          ? swipeSplits.reduce((acc, sw) => acc + getSwipePrincipal(sw), 0)
+                          : Number(item.total_swipe_amount || 0);
                         const leftToSwipe = Math.max(
                           0,
-                          Number(item.total_bill_amount || 0) - Number(item.total_swipe_amount || 0)
+                          Number(item.total_bill_amount || 0) - swipedPrincipal
                         );
                         return leftToSwipe > 0.01 ? (
                           <div className="mt-1">
@@ -989,7 +1026,7 @@ export default function BillingManager({
                     <td className="p-2.5 border-r border-slate-200 text-right bg-indigo-50/40">
                       {(() => {
                         const calcFromSwipes = swipeSplits.reduce(
-                          (acc, sw) => acc + ((Number(sw.amount || 0) * Number(sw.cust_rate || 0)) / 100),
+                          (acc, sw) => acc + getSwipeCustCharge(sw),
                           0
                         );
                         const chrgAmt =
@@ -997,6 +1034,9 @@ export default function BillingManager({
                             ? Number(item.total_customer_charges)
                             : calcFromSwipes;
                         const mode = String(item.charges_payment_mode || '').toUpperCase();
+                        const swipeGatewayList = Array.from(
+                          new Set(swipeSplits.map((sw) => String(sw.gateway || '').trim()).filter(Boolean))
+                        ).join(', ');
                         return (
                           <div>
                             <div className="font-extrabold text-indigo-900">
@@ -1005,6 +1045,10 @@ export default function BillingManager({
                             {mode === 'DEBTS' ? (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
                                 📝 DEBTS
+                              </span>
+                            ) : mode === 'WEB_GATEWAY' ? (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-purple-100 text-purple-800 border border-purple-300">
+                                🌐 {swipeGatewayList || 'WEB GATEWAY'}
                               </span>
                             ) : mode === 'CENTRAL_QR' ? (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-blue-100 text-blue-800 border border-blue-300">
@@ -2204,9 +2248,18 @@ function EditBillingModal({
   const [last4, setLast4] = useState(item.cc_last_4 || '');
   const [remarks, setRemarks] = useState(item.remarks || 'NOT ANSWER');
 
+  // Swipe Mode: 'WITHOUT_CHARGES' (existing) vs 'WITH_CHARGES' (bill paid + customer charges)
+  const [swipeMode, setSwipeMode] = useState(() => {
+    const hasWithCharges = (item.swipe_splits || []).some((s) => isWithChargesSwipe(s));
+    if (hasWithCharges || String(item.charges_payment_mode || '').toUpperCase() === 'WEB_GATEWAY') {
+      return 'WITH_CHARGES';
+    }
+    return 'WITHOUT_CHARGES';
+  });
+
   // Customer Charges (Section 3)
   const initialSwipeChargeSum = (item.swipe_splits || []).reduce(
-    (acc, s) => acc + (Number(s.amount || 0) * Number(s.cust_rate || 0)) / 100,
+    (acc, s) => acc + getSwipeCustCharge(s),
     0
   );
   const [totalCustomerCharges, setTotalCustomerCharges] = useState(() => {
@@ -2215,7 +2268,13 @@ function EditBillingModal({
     if (initialSwipeChargeSum > 0) return initialSwipeChargeSum.toFixed(2);
     return '';
   });
-  const [chargesPaymentMode, setChargesPaymentMode] = useState(item.charges_payment_mode || 'CASH');
+  const [chargesPaymentMode, setChargesPaymentMode] = useState(() => {
+    const hasWithCharges = (item.swipe_splits || []).some((s) => isWithChargesSwipe(s));
+    if (hasWithCharges || String(item.charges_payment_mode || '').toUpperCase() === 'WEB_GATEWAY') {
+      return 'WEB_GATEWAY';
+    }
+    return item.charges_payment_mode || 'CASH';
+  });
   const [editingStep, setEditingStep] = useState(2);
 
   const [loading, setLoading] = useState(false);
@@ -2237,20 +2296,104 @@ function EditBillingModal({
     return swipeSplits.reduce((acc, s) => acc + (parseFloat(s.amount) || 0), 0);
   }, [swipeSplits]);
 
+  const swipedPrincipal = useMemo(() => {
+    return swipeSplits.reduce((acc, s) => acc + getSwipePrincipal(s), 0);
+  }, [swipeSplits]);
+
   const remainingSwipe = useMemo(() => {
-    return Math.max(0, (parseFloat(totalBill) || 0) - totalSwipe);
-  }, [totalBill, totalSwipe]);
+    return Math.max(0, (parseFloat(totalBill) || 0) - swipedPrincipal);
+  }, [totalBill, swipedPrincipal]);
+
+  const remainingBaseForWithCharges = useMemo(() => {
+    const baseTarget = totalPaid > 0 ? totalPaid : (parseFloat(totalBill) || 0);
+    return Math.max(0, baseTarget - swipedPrincipal);
+  }, [totalPaid, totalBill, swipedPrincipal]);
+
+  const custRateNum = useMemo(() => parseFloat(newCustRate) || 0, [newCustRate]);
+
+  const withChargesAddedFee = useMemo(() => {
+    return Number((remainingBaseForWithCharges * (custRateNum / 100)).toFixed(2));
+  }, [remainingBaseForWithCharges, custRateNum]);
+
+  const maxSwipeWithCharges = useMemo(() => {
+    return Number((remainingBaseForWithCharges + withChargesAddedFee).toFixed(2));
+  }, [remainingBaseForWithCharges, withChargesAddedFee]);
+
+  const activeMaxSwipe = swipeMode === 'WITH_CHARGES' ? maxSwipeWithCharges : remainingSwipe;
 
   const totalProfit = useMemo(() => {
     return swipeSplits.reduce((acc, s) => acc + (parseFloat(s.profit) || 0), 0);
   }, [swipeSplits]);
 
   const autoCustomerCharges = useMemo(() => {
-    return swipeSplits.reduce(
-      (acc, s) => acc + ((parseFloat(s.amount) || 0) * (parseFloat(s.cust_rate) || 0)) / 100,
-      0
-    );
+    return swipeSplits.reduce((acc, s) => acc + getSwipeCustCharge(s), 0);
   }, [swipeSplits]);
+
+  const effectiveWithChargesTotal = useMemo(() => {
+    if (swipeSplits.length > 0) {
+      return Number(autoCustomerCharges.toFixed(2));
+    }
+    const entered = parseFloat(newSwipeAmount);
+    if (!isNaN(entered) && entered > 0) {
+      if (Math.abs(entered - maxSwipeWithCharges) <= 0.02) {
+        return withChargesAddedFee;
+      }
+      if (custRateNum > 0) {
+        const base = entered / (1 + custRateNum / 100);
+        return Number(Math.max(0, entered - base).toFixed(2));
+      }
+    }
+    return withChargesAddedFee;
+  }, [swipeSplits.length, autoCustomerCharges, newSwipeAmount, maxSwipeWithCharges, withChargesAddedFee, custRateNum]);
+
+  const autoFilledWebGateways = useMemo(() => {
+    const gws = Array.from(
+      new Set(
+        swipeSplits
+          .filter((s) => isWithChargesSwipe(s))
+          .map((s) => String(s.gateway || '').trim())
+          .filter(Boolean)
+      )
+    );
+    if (gws.length > 0) return gws.join(', ');
+    return newSwipeGateway || gatewayOptions[0] || 'WEB GATEWAY';
+  }, [swipeSplits, newSwipeGateway, gatewayOptions]);
+
+  // Auto-fetch swipable amount (bill paid + charges) when Swipe With Charges is active
+  useEffect(() => {
+    if (swipeMode !== 'WITH_CHARGES') return;
+    if (remainingBaseForWithCharges <= 0.001) {
+      setNewSwipeAmount('');
+      return;
+    }
+    setNewSwipeAmount(maxSwipeWithCharges.toFixed(2));
+  }, [swipeMode, maxSwipeWithCharges, remainingBaseForWithCharges]);
+
+  // Keep Step 3 auto-filled with charges and Web Gateway when Swipe With Charges is active
+  useEffect(() => {
+    if (swipeMode !== 'WITH_CHARGES') return;
+    setChargesPaymentMode('WEB_GATEWAY');
+    setTotalCustomerCharges(effectiveWithChargesTotal > 0 ? effectiveWithChargesTotal.toFixed(2) : '0.00');
+  }, [swipeMode, effectiveWithChargesTotal]);
+
+  const handleSwipeModeChange = (nextMode) => {
+    setError('');
+    setSwipeMode(nextMode);
+    if (nextMode === 'WITH_CHARGES') {
+      setChargesPaymentMode('WEB_GATEWAY');
+      if (remainingBaseForWithCharges > 0.001) {
+        setNewSwipeAmount(maxSwipeWithCharges.toFixed(2));
+      } else {
+        setNewSwipeAmount('');
+      }
+    } else {
+      if (chargesPaymentMode === 'WEB_GATEWAY') {
+        setChargesPaymentMode('CASH');
+      }
+      setNewSwipeAmount('');
+      setTotalCustomerCharges(autoCustomerCharges > 0 ? autoCustomerCharges.toFixed(2) : '');
+    }
+  };
 
   const handleChargesPaymentModeChange = async (newMode) => {
     setChargesPaymentMode(newMode);
@@ -2379,14 +2522,18 @@ function EditBillingModal({
       return;
     }
 
-    if (remainingSwipe <= 0.001) {
+    if (remainingSwipe <= 0.001 || activeMaxSwipe <= 0.001) {
       setError('Card rolling is already 100% swiped out! Total swiped out matches bill due.');
       return;
     }
 
-    if (amt > remainingSwipe + 0.01) {
+    if (amt > activeMaxSwipe + 0.01) {
+      const limitDetail =
+        swipeMode === 'WITH_CHARGES'
+          ? `₹${activeMaxSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} (₹${remainingBaseForWithCharges.toLocaleString('en-IN', { minimumFractionDigits: 2 })} bill + ₹${withChargesAddedFee.toLocaleString('en-IN', { minimumFractionDigits: 2 })} charges)`
+          : `₹${remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} (Total Bill Due: ₹${Number(totalBill).toLocaleString('en-IN', { minimumFractionDigits: 2 })}, Swiped Out: ₹${totalSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })})`;
       setError(
-        `Cannot add card swipe of ₹${amt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}. Maximum allowed swipe limit is remaining ₹${remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} (Total Bill Due: ₹${Number(totalBill).toLocaleString('en-IN', { minimumFractionDigits: 2 })}, Swiped Out: ₹${totalSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}).`
+        `Cannot add card swipe of ₹${amt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}. Maximum allowed swipe limit is remaining ${limitDetail}.`
       );
       return;
     }
@@ -2406,18 +2553,33 @@ function EditBillingModal({
       }
     }
 
-    const grossSpread = amt * ((custR - origR) / 100) - gatewayImpsFee;
+    const isWithCharges = swipeMode === 'WITH_CHARGES';
+    let baseAmt = amt;
+    let custChrg = parseFloat(((amt * custR) / 100).toFixed(2));
+    if (isWithCharges) {
+      if (Math.abs(amt - maxSwipeWithCharges) <= 0.02) {
+        baseAmt = Number(remainingBaseForWithCharges.toFixed(2));
+      } else {
+        baseAmt = Number((custR > 0 ? amt / (1 + custR / 100) : amt).toFixed(2));
+      }
+      custChrg = Number(Math.max(0, amt - baseAmt).toFixed(2));
+    }
+
     const pgChrg = amt * (origR / 100) + gatewayImpsFee;
     const estSettled = Math.max(0, amt - pgChrg);
+    const grossSpread = custChrg - pgChrg;
 
     const newSplit = {
       id: Date.now(),
       amount: amt,
+      with_charges: isWithCharges,
+      swipe_mode: swipeMode,
+      ...(isWithCharges ? { base_amount: baseAmt } : {}),
       gateway: newSwipeGateway,
       sub_gateway: newSwipeSubGateway,
       payment_method: newPaymentMethod,
       cust_rate: custR,
-      cust_charge: parseFloat(((amt * custR) / 100).toFixed(2)),
+      cust_charge: custChrg,
     };
     if (isAdmin) {
       newSplit.orig_rate = origR;
@@ -2426,11 +2588,10 @@ function EditBillingModal({
       newSplit.profit = parseFloat(grossSpread.toFixed(2));
     }
     const updated = [...swipeSplits, newSplit];
-    const nextAutoCharges = updated.reduce(
-      (acc, s) => acc + ((parseFloat(s.amount) || 0) * (parseFloat(s.cust_rate) || 0)) / 100,
-      0
-    );
+    const nextAutoCharges = updated.reduce((acc, s) => acc + getSwipeCustCharge(s), 0);
+    const nextChargesMode = isWithCharges ? 'WEB_GATEWAY' : chargesPaymentMode;
     setSwipeSplits(updated);
+    setChargesPaymentMode(nextChargesMode);
     setTotalCustomerCharges(nextAutoCharges.toFixed(2));
     setNewSwipeAmount('');
 
@@ -2439,7 +2600,7 @@ function EditBillingModal({
       const patchRes = await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         swipe_splits: updated,
         total_customer_charges: Number(nextAutoCharges.toFixed(2)),
-        charges_payment_mode: chargesPaymentMode,
+        charges_payment_mode: nextChargesMode,
       });
       if (Array.isArray(patchRes?.data?.swipe_splits)) {
         setSwipeSplits(patchRes.data.swipe_splits);
@@ -2461,10 +2622,7 @@ function EditBillingModal({
   const handleRemoveSwipeSplit = async (splitId) => {
     setError('');
     const updated = swipeSplits.filter((s) => s.id !== splitId);
-    const nextAutoCharges = updated.reduce(
-      (acc, s) => acc + ((parseFloat(s.amount) || 0) * (parseFloat(s.cust_rate) || 0)) / 100,
-      0
-    );
+    const nextAutoCharges = updated.reduce((acc, s) => acc + getSwipeCustCharge(s), 0);
     setSwipeSplits(updated);
     setTotalCustomerCharges(updated.length > 0 ? nextAutoCharges.toFixed(2) : '');
 
@@ -2497,9 +2655,9 @@ function EditBillingModal({
       );
       return;
     }
-    if (billAmt < totalSwipe - 0.01) {
+    if (billAmt < swipedPrincipal - 0.01) {
       setError(
-        `Total Bill Due (₹${billAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}) cannot be less than total card swipes already recorded (₹${totalSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}).`
+        `Total Bill Due (₹${billAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}) cannot be less than total card swipes already recorded (₹${swipedPrincipal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}).`
       );
       return;
     }
@@ -2512,6 +2670,7 @@ function EditBillingModal({
         totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))
           ? parseFloat(totalCustomerCharges)
           : Number(autoCustomerCharges.toFixed(2));
+      const finalChargesMode = swipeMode === 'WITH_CHARGES' ? 'WEB_GATEWAY' : chargesPaymentMode;
 
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         customer_name: customer.trim(),
@@ -2520,7 +2679,7 @@ function EditBillingModal({
         bill_splits: billSplits,
         swipe_splits: swipeSplits,
         total_customer_charges: finalChargesAmt,
-        charges_payment_mode: chargesPaymentMode,
+        charges_payment_mode: finalChargesMode,
         cc_bank: bank.trim(),
         card_type: cardType,
         cc_variant: variant.trim(),
@@ -2900,13 +3059,13 @@ function EditBillingModal({
                   Auto-fill Remaining Due (₹{pending.toFixed(2)})
                 </button>
               )}
-              {remainingSwipe > 0 && (
+              {activeMaxSwipe > 0 && (
                 <button
                   type="button"
-                  onClick={() => setNewSwipeAmount(remainingSwipe.toFixed(2))}
+                  onClick={() => setNewSwipeAmount(activeMaxSwipe.toFixed(2))}
                   className="text-[11px] font-bold bg-purple-600 hover:bg-purple-500 text-white px-2.5 py-1 rounded-lg transition"
                 >
-                  Auto-fill Remaining Swipe (₹{remainingSwipe.toFixed(2)})
+                  Auto-fill Remaining Swipe (₹{activeMaxSwipe.toFixed(2)})
                 </button>
               )}
             </div>
@@ -2959,8 +3118,12 @@ function EditBillingModal({
                         <button
                           type="button"
                           onClick={() => {
-                            setNewSwipeAmount(String(s.amount));
-                            handleCopyAmount(s.amount, `Tranche Split`);
+                            const amtToFill =
+                              swipeMode === 'WITH_CHARGES'
+                                ? (Number(s.amount || 0) * (1 + custRateNum / 100)).toFixed(2)
+                                : String(s.amount);
+                            setNewSwipeAmount(amtToFill);
+                            handleCopyAmount(amtToFill, `Tranche Split`);
                           }}
                           className="text-purple-600 hover:text-purple-800 font-bold text-[11px] bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2 py-0.5 rounded transition"
                           title="Fill and copy this tranche amount into Swipe Amount"
@@ -3066,18 +3229,44 @@ function EditBillingModal({
 
         {/* SECTION 2: CARD SWIPE / WITHDRAWAL (ROLLING BACK MONEY) */}
         <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-5 space-y-4">
-          <div className="flex justify-between items-center">
+          <div className="flex flex-wrap justify-between items-center gap-3">
             <div>
               <h5 className="font-bold text-slate-900 text-sm">
                 2. Card Swipes &amp; Withdrawals (Rolling Money Back)
               </h5>
               <p className="text-xs text-slate-500">
-                Track card swipe withdrawals via N1Pay, Central QR, etc., with customer &amp; our fee percentages.
+                Choose whether the customer swipes only the bill amount or bill + charges together.
               </p>
             </div>
-            <span className="text-xs font-bold text-purple-700 bg-purple-100 px-2.5 py-1 rounded-md">
-              {swipeSplits.length} {swipeSplits.length === 1 ? 'Swipe' : 'Swipes'} Recorded
-            </span>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => handleSwipeModeChange('WITHOUT_CHARGES')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    swipeMode === 'WITHOUT_CHARGES'
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
+                >
+                  Swipe Without Charges
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwipeModeChange('WITH_CHARGES')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    swipeMode === 'WITH_CHARGES'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
+                >
+                  Swipe With Charges
+                </button>
+              </div>
+              <span className="text-xs font-bold text-purple-700 bg-purple-100 px-2.5 py-1 rounded-md">
+                {swipeSplits.length} {swipeSplits.length === 1 ? 'Swipe' : 'Swipes'} Recorded
+              </span>
+            </div>
           </div>
 
           {/* Table of Swipe Splits */}
@@ -3104,6 +3293,11 @@ function EditBillingModal({
                       <td className="p-2.5 font-bold text-slate-500">Swipe {idx + 1}</td>
                       <td className="p-2.5 font-extrabold text-purple-800">
                         <div>₹{Number(sw.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+                        {isWithChargesSwipe(sw) && (
+                          <div className="text-[10px] font-bold text-indigo-600">
+                            Incl. ₹{getSwipeCustCharge(sw).toLocaleString('en-IN', { minimumFractionDigits: 2 })} chrg
+                          </div>
+                        )}
                         {sw.settled_amount !== undefined && sw.settled_amount !== null && (
                           <div className="text-[10px] font-bold text-emerald-700">
                             Wallet +₹{Number(sw.settled_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -3123,11 +3317,7 @@ function EditBillingModal({
                       <td className="p-2.5 text-slate-600">{sw.payment_method || '—'}</td>
                       <td className="p-2.5">{sw.cust_rate}%</td>
                       <td className="p-2.5 font-extrabold text-indigo-800 bg-indigo-50/40">
-                        ₹{Number(
-                          sw.cust_charge !== undefined
-                            ? sw.cust_charge
-                            : (Number(sw.amount || 0) * Number(sw.cust_rate || 0)) / 100
-                        ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        ₹{getSwipeCustCharge(sw).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                       {isAdmin && <td className="p-2.5">{sw.orig_rate}%</td>}
                       {isAdmin && <td className="p-2.5 text-rose-600 font-medium">₹{Number(sw.pg_charges || 0).toFixed(2)}</td>}
@@ -3185,11 +3375,15 @@ function EditBillingModal({
                   <input
                     type="number"
                     step="0.01"
-                    max={remainingSwipe}
+                    max={activeMaxSwipe}
                     value={newSwipeAmount}
                     onChange={(e) => setNewSwipeAmount(e.target.value)}
                     onWheel={(e) => e.currentTarget.blur()}
-                    placeholder={`Max ₹${remainingSwipe.toFixed(2)}`}
+                    placeholder={
+                      swipeMode === 'WITH_CHARGES'
+                        ? `Auto ₹${maxSwipeWithCharges.toFixed(2)}`
+                        : `Max ₹${remainingSwipe.toFixed(2)}`
+                    }
                     className="w-full pl-3 pr-16 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     required
                   />
@@ -3204,7 +3398,9 @@ function EditBillingModal({
                   </button>
                 </div>
                 <span className="block text-purple-700 font-bold lowercase text-[10px] mt-0.5">
-                  (max: ₹{remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })})
+                  {swipeMode === 'WITH_CHARGES'
+                    ? `(max: ₹${maxSwipeWithCharges.toLocaleString('en-IN', { minimumFractionDigits: 2 })} = ₹${remainingBaseForWithCharges.toLocaleString('en-IN', { minimumFractionDigits: 2 })} + ₹${withChargesAddedFee.toLocaleString('en-IN', { minimumFractionDigits: 2 })} chrg)`
+                    : `(max: ₹${remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })})`}
                 </span>
               </div>
 
@@ -3325,14 +3521,16 @@ function EditBillingModal({
                 3. Customer Charges to Collect &amp; Payment Status
               </h5>
               <p className="text-xs text-slate-600">
-                Total service charges to collect from the customer across all swipe splits, and how the customer paid those charges.
+                {swipeMode === 'WITH_CHARGES'
+                  ? 'Charges and Web Gateway are auto-filled directly from your Swipe With Charges entry.'
+                  : 'Total service charges to collect from the customer across all swipe splits, and how the customer paid those charges.'}
               </p>
             </div>
             <div className="bg-indigo-600 text-white px-3.5 py-1.5 rounded-xl text-xs font-extrabold shadow-xs">
               Take From Customer: ₹{(
                 totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))
                   ? parseFloat(totalCustomerCharges)
-                  : autoCustomerCharges
+                  : (swipeMode === 'WITH_CHARGES' ? effectiveWithChargesTotal : autoCustomerCharges)
               ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
           </div>
@@ -3340,16 +3538,14 @@ function EditBillingModal({
           {swipeSplits.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {swipeSplits.map((sw, idx) => {
-                const splitChrg =
-                  sw.cust_charge !== undefined
-                    ? Number(sw.cust_charge)
-                    : (Number(sw.amount || 0) * Number(sw.cust_rate || 0)) / 100;
+                const splitChrg = getSwipeCustCharge(sw);
+                const splitBase = isWithChargesSwipe(sw) ? getSwipePrincipal(sw) : Number(sw.amount || 0);
                 return (
                   <span
                     key={sw.id || idx}
                     className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white border border-indigo-200 text-indigo-900"
                   >
-                    {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}: ₹{Number(sw.amount).toLocaleString('en-IN')} × {sw.cust_rate}% = ₹{splitChrg.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}: ₹{splitBase.toLocaleString('en-IN')} × {sw.cust_rate}% = ₹{splitChrg.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                 );
               })}
@@ -3362,7 +3558,9 @@ function EditBillingModal({
                 <label htmlFor="billingTotalChargesInput" className="block text-xs font-bold uppercase text-slate-700">
                   Total Charges (₹) (Auto-Filled)
                 </label>
-                {autoCustomerCharges > 0 && Number(totalCustomerCharges || 0) !== Number(autoCustomerCharges.toFixed(2)) && (
+                {swipeMode === 'WITHOUT_CHARGES' &&
+                  autoCustomerCharges > 0 &&
+                  Number(totalCustomerCharges || 0) !== Number(autoCustomerCharges.toFixed(2)) && (
                   <button
                     type="button"
                     onClick={() => setTotalCustomerCharges(autoCustomerCharges.toFixed(2))}
@@ -3377,14 +3575,23 @@ function EditBillingModal({
                 aria-label="Total Charges"
                 type="number"
                 step="0.01"
+                readOnly={swipeMode === 'WITH_CHARGES'}
                 value={totalCustomerCharges}
                 onChange={(e) => setTotalCustomerCharges(e.target.value)}
                 onWheel={(e) => e.currentTarget.blur()}
-                placeholder={autoCustomerCharges > 0 ? autoCustomerCharges.toFixed(2) : '0.00'}
-                className="w-full px-3 py-2 border border-indigo-300 rounded-xl text-base font-mono font-extrabold text-indigo-950 focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                placeholder={
+                  swipeMode === 'WITH_CHARGES'
+                    ? effectiveWithChargesTotal.toFixed(2)
+                    : (autoCustomerCharges > 0 ? autoCustomerCharges.toFixed(2) : '0.00')
+                }
+                className={`w-full px-3 py-2 border border-indigo-300 rounded-xl text-base font-mono font-extrabold text-indigo-950 focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                  swipeMode === 'WITH_CHARGES' ? 'bg-indigo-50/70 cursor-default' : ''
+                }`}
               />
               <p className="text-[11px] text-slate-500 mt-1">
-                Auto-computed from every swipe&apos;s Customer Rate (%). Employee collects this amount from customer.
+                {swipeMode === 'WITH_CHARGES'
+                  ? 'Auto-filled directly from Swipe With Charges (included in card swipe).'
+                  : "Auto-computed from every swipe's Customer Rate (%). Employee collects this amount from customer."}
               </p>
             </div>
 
@@ -3392,142 +3599,63 @@ function EditBillingModal({
               <label className="block text-xs font-bold uppercase text-slate-700 mb-1.5">
                 Status of Charges (Received Mode) *
               </label>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleChargesPaymentModeChange('CASH')}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                    chargesPaymentMode === 'CASH'
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                      : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
-                  }`}
-                >
-                  💵 Cash
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleChargesPaymentModeChange('CENTRAL_QR')}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                    chargesPaymentMode === 'CENTRAL_QR'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
-                  }`}
-                >
-                  📱 Central QR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleChargesPaymentModeChange('DEBTS')}
-                  className={`py-2.5 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
-                    chargesPaymentMode === 'DEBTS'
-                      ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                      : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
-                  }`}
-                >
-                  📝 Debts
-                </button>
-              </div>
-              {chargesPaymentMode === 'DEBTS' && (
-                <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg mt-2">
-                  📒 Saved to Debts page automatically for {customer || 'Customer'} ({phone || 'No Phone'})!
-                </p>
+              {swipeMode === 'WITH_CHARGES' ? (
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    className="w-full py-2.5 px-3 rounded-xl text-xs font-extrabold border bg-purple-600 text-white border-purple-600 shadow-sm flex items-center justify-center space-x-2 cursor-default"
+                  >
+                    <span>🌐</span>
+                    <span>Web Gateway (Auto-Filled: {autoFilledWebGateways})</span>
+                  </button>
+                  <p className="text-[11px] text-purple-700 font-semibold">
+                    Charges collected directly via {autoFilledWebGateways} swipe.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleChargesPaymentModeChange('CASH')}
+                      className={`py-2.5 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                        chargesPaymentMode === 'CASH'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      💵 Cash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChargesPaymentModeChange('CENTRAL_QR')}
+                      className={`py-2.5 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                        chargesPaymentMode === 'CENTRAL_QR'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      📱 Central QR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChargesPaymentModeChange('DEBTS')}
+                      className={`py-2.5 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                        chargesPaymentMode === 'DEBTS'
+                          ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      📝 Debts
+                    </button>
+                  </div>
+                  {chargesPaymentMode === 'DEBTS' && (
+                    <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg mt-2">
+                      📒 Saved to Debts page automatically for {customer || 'Customer'} ({phone || 'No Phone'})!
+                    </p>
+                  )}
+                </>
               )}
-            </div>
-          </div>
-        </div>
-
-        {/* SECTION 4: CARD & CUSTOMER DETAILS */}
-        <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-5 space-y-3">
-          <h5 className="font-bold text-slate-900 text-sm">
-            4. Customer &amp; Card Reference Information
-          </h5>
-
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Customer Name</label>
-              <input
-                type="text"
-                value={customer}
-                onChange={(e) => setCustomer(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Phone Number</label>
-              <input
-                type="text"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Card Bank</label>
-              <input
-                type="text"
-                value={bank}
-                onChange={(e) => setBank(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Card Last 4 Digits</label>
-              <input
-                type="text"
-                maxLength={4}
-                value={last4}
-                onChange={(e) => setLast4(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-mono font-bold"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Total Bill Due (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={totalBill}
-                onChange={(e) => setTotalBill(e.target.value)}
-                onWheel={(e) => e.currentTarget.blur()}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-mono font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Card Type</label>
-              <input
-                type="text"
-                value={cardType}
-                onChange={(e) => setCardType(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Card Variant</label>
-              <input
-                type="text"
-                value={variant}
-                onChange={(e) => setVariant(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold uppercase text-slate-600 mb-1">Call / Lead Status</label>
-              <select
-                value={remarks}
-                onChange={(e) => setRemarks(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
-              >
-                <option value="NOT ANSWER">NOT ANSWER</option>
-                <option value="CALL BACK">CALL BACK</option>
-                <option value="PAID TODAY">PAID TODAY</option>
-                <option value="COMPLETED">COMPLETED</option>
-              </select>
             </div>
           </div>
         </div>

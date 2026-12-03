@@ -2136,6 +2136,78 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(cash_wallet.data['swipe_cash_debit'], 48500.0)
         self.assertEqual(cash_wallet.data['total_balance'], 51500.0)
 
+    def test_billing_swipe_with_charges_validation_and_enrichment(self):
+        PlatformCharge.objects.update_or_create(
+            name='BANKPAY',
+            defaults={
+                'charge_type': 'flat',
+                'charge_value': '0.00',
+                'sub_gateways': [{'name': 'QR', 'charge_percent': 2.0}],
+            },
+        )
+        bill = BillingTransaction.objects.create(
+            branch='Vijayawada',
+            employee_name='NITHIN',
+            customer_name='SURESH',
+            customer_phone='9876543210',
+            total_bill_amount='50000.00',
+            bill_splits=[{'id': 1, 'amount': 50000, 'gateway': 'BANKPAY', 'date': str(datetime.date.today())}],
+        )
+
+        # Swipe With Charges: 50,000 + 5% (2,500) = 52,500 allowed even though 52,500 > 50,000 bill due
+        patch_res = self.client.patch(
+            f'/api/billing/{bill.id}/',
+            {
+                'swipe_splits': [
+                    {
+                        'id': 10,
+                        'amount': 52500,
+                        'base_amount': 50000,
+                        'with_charges': True,
+                        'swipe_mode': 'WITH_CHARGES',
+                        'gateway': 'BANKPAY',
+                        'sub_gateway': 'QR',
+                        'payment_method': 'IMPS',
+                        'cust_rate': 5,
+                    }
+                ],
+                'charges_payment_mode': 'WEB_GATEWAY',
+            },
+            format='json',
+            **self.admin_headers,
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        sw = patch_res.data['swipe_splits'][0]
+        self.assertEqual(sw['cust_charge'], 2500.0)
+        self.assertEqual(sw['pg_charges'], 1050.0)  # 2% of 52500
+        self.assertEqual(sw['profit'], 1450.0)  # 2500 - 1050
+        self.assertEqual(sw['settled_amount'], 51450.0)
+        self.assertEqual(float(patch_res.data['total_customer_charges']), 2500.0)
+        self.assertEqual(patch_res.data['charges_payment_mode'], 'WEB_GATEWAY')
+
+        # Principal exceeding total_bill_amount is still rejected
+        bad_res = self.client.patch(
+            f'/api/billing/{bill.id}/',
+            {
+                'swipe_splits': [
+                    {
+                        'id': 11,
+                        'amount': 63000,
+                        'base_amount': 60000,
+                        'with_charges': True,
+                        'swipe_mode': 'WITH_CHARGES',
+                        'gateway': 'BANKPAY',
+                        'sub_gateway': 'QR',
+                        'cust_rate': 5,
+                    }
+                ],
+            },
+            format='json',
+            **self.admin_headers,
+        )
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
 
 
 

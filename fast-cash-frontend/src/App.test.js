@@ -648,7 +648,7 @@ test('opens New Billing Case with 2-step flow without cancel button and auto-adv
   expect(screen.getByText(/2\. Card Swipes & Withdrawals/i)).toBeInTheDocument();
   expect(screen.getByText(/3\. Customer Charges to Collect & Payment Status/i)).toBeInTheDocument();
   expect(screen.queryByText(/How Are You Paying the Customer\?/i)).not.toBeInTheDocument();
-  expect(screen.getByText(/4\. Customer & Card Reference Information/i)).toBeInTheDocument();
+  expect(screen.queryByText(/4\. Customer & Card Reference Information/i)).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Back to Step 1/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Done & Close/i })).toBeInTheDocument();
 
@@ -3127,10 +3127,9 @@ test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves
   expect(screen.getByRole('button', { name: /💵 Cash/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /📱 Central QR/i })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /📝 Debts/i })).toBeInTheDocument();
-  const sec3Heading = screen.getByText(/3\. Customer Charges to Collect & Payment Status/i);
-  const sec4Heading = screen.getByText(/4\. Customer & Card Reference Information/i);
+  expect(screen.getByText(/3\. Customer Charges to Collect & Payment Status/i)).toBeInTheDocument();
   expect(screen.queryByText(/How Are You Paying the Customer\?/i)).not.toBeInTheDocument();
-  expect(sec3Heading.compareDocumentPosition(sec4Heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText(/4\. Customer & Card Reference Information/i)).not.toBeInTheDocument();
   unmountBill();
 
   // 3. DebtsManager combines two different-date DEBTS bills (5k + 2k = 7k) for same customer & locks Staff Name to login user
@@ -4233,11 +4232,10 @@ test('BillingManager removes How Are You Paying section and provides Previous Pa
 
     fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
 
-    // Customer payout section removed; Customer & Card Reference Info is Section 4
+    // Customer payout section & Step 4 card reference section are both removed
     expect(screen.queryByText(/How Are You Paying the Customer\?/i)).not.toBeInTheDocument();
-    const sec3 = screen.getByText(/3\. Customer Charges to Collect & Payment Status/i);
-    const sec4 = screen.getByText(/4\. Customer & Card Reference Information/i);
-    expect(sec3.compareDocumentPosition(sec4) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/3\. Customer Charges to Collect & Payment Status/i)).toBeInTheDocument();
+    expect(screen.queryByText(/4\. Customer & Card Reference Information/i)).not.toBeInTheDocument();
 
     // Click Previous / Back to Step 1 from Page 2
     fireEvent.click(screen.getByRole('button', { name: /Previous/i }));
@@ -4559,6 +4557,114 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
     postAxiosSpy.mockRestore();
     patchAxiosSpy.mockRestore();
     alertSpy.mockRestore();
+  }
+});
+
+test('BillingManager supports Swipe Without Charges vs Swipe With Charges (50k + 5% = 52,500) with auto-filled Step 3 Web Gateway and no Step 4', async () => {
+  const axios = require('axios');
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: {} });
+
+  try {
+    const sampleBill = [
+      {
+        id: 901,
+        branch: 'Vijayawada',
+        date: new Date().toISOString().split('T')[0],
+        employee_name: 'NITHIN',
+        customer_name: 'SURESH',
+        customer_phone: '9876543210',
+        total_bill_amount: '50000.00',
+        total_paid_amount: '50000.00',
+        pending_amount: '0.00',
+        bill_status: 'COMPLETED',
+        bill_splits: [{ id: 1, amount: 50000, gateway: 'BANKPAY', date: '2026-12-03' }],
+        swipe_splits: [],
+        cc_bank: 'HDFC',
+        card_type: 'VISA',
+        cc_variant: 'MILLENNIA',
+        cc_last_4: '4321',
+        remarks: 'PAID TODAY',
+      },
+    ];
+
+    render(
+      <BillingManager
+        billingTransactions={sampleBill}
+        activeBranch="Vijayawada"
+        role="admin"
+        reloadData={jest.fn()}
+        directory={[{ id: 1, name: 'NITHIN', branch: 'Vijayawada' }]}
+        platformCharges={[
+          {
+            id: 1,
+            name: 'BANKPAY',
+            charge_type: 'flat',
+            charge_value: '0.00',
+            sub_gateways: [{ name: 'QR', charge_percent: 2.0 }],
+          },
+        ]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+
+    // Step 4 customer & card reference section is removed
+    expect(screen.queryByText(/4\. Customer & Card Reference Information/i)).not.toBeInTheDocument();
+
+    // Default is Swipe Without Charges: Step 3 shows Cash, Central QR, Debts
+    expect(screen.getByRole('button', { name: /Swipe Without Charges/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Swipe With Charges/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /💵 Cash/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /📱 Central QR/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /📝 Debts/i })).toBeInTheDocument();
+
+    // Switch to Swipe With Charges and set Cust Chrg (%) to 5
+    fireEvent.click(screen.getByRole('button', { name: /Swipe With Charges/i }));
+    const custRateInput = screen.getByPlaceholderText('2.00');
+    fireEvent.change(custRateInput, { target: { value: '5' } });
+
+    // Swipe Amount auto-fetches 50000 + 2500 = 52500.00 and max shows 52,500.00
+    const swipeAmountInput = screen.getByPlaceholderText(/Auto ₹52500\.00/i);
+    expect(swipeAmountInput).toHaveValue(52500);
+    expect(screen.getByText(/max: ₹52,500\.00 = ₹50,000\.00 \+ ₹2,500\.00 chrg/i)).toBeInTheDocument();
+
+    // Step 3 is direct: Total Charges auto-filled to 2500.00 and only Web Gateway option is shown
+    const totalChargesInput = screen.getByLabelText(/Total Charges/i);
+    expect(totalChargesInput).toHaveValue(2500);
+    expect(totalChargesInput).toHaveAttribute('readonly');
+    expect(screen.getByRole('button', { name: /Web Gateway \(Auto-Filled: BANKPAY\)/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /💵 Cash/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /📱 Central QR/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /📝 Debts/i })).not.toBeInTheDocument();
+
+    // Add Swipe Split -> saves with_charges, base_amount 50000, cust_charge 2500, and WEB_GATEWAY
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Swipe Split/i }));
+
+    await waitFor(() =>
+      expect(patchSpy).toHaveBeenCalledWith(
+        'http://127.0.0.1:8000/api/billing/901/',
+        expect.objectContaining({
+          total_customer_charges: 2500,
+          charges_payment_mode: 'WEB_GATEWAY',
+          swipe_splits: [
+            expect.objectContaining({
+              amount: 52500,
+              base_amount: 50000,
+              with_charges: true,
+              swipe_mode: 'WITH_CHARGES',
+              gateway: 'BANKPAY',
+              cust_rate: 5,
+              cust_charge: 2500,
+            }),
+          ],
+        })
+      )
+    );
+
+    // 100% Swiped Out badge should now be visible
+    expect(screen.getByText(/Card Rolling 100% Swiped Out!/i)).toBeInTheDocument();
+  } finally {
+    patchSpy.mockRestore();
   }
 });
 

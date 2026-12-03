@@ -948,7 +948,20 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
             payment_method = item.get('payment_method') or ''
 
             # Always compute & preserve customer charge (₹) for this swipe so Employees can collect exact amount
-            cust_chrg = (amt * (cust_r / Decimal('100'))).quantize(Decimal('0.01'))
+            is_with_charges = bool(item.get('with_charges')) or str(item.get('swipe_mode') or '').strip().upper() == 'WITH_CHARGES'
+            if is_with_charges:
+                item['with_charges'] = True
+                item['swipe_mode'] = 'WITH_CHARGES'
+                if item.get('base_amount') is not None:
+                    base_amt = Decimal(str(item.get('base_amount') or 0)).quantize(Decimal('0.01'))
+                elif cust_r > Decimal('0.00'):
+                    base_amt = (amt / (Decimal('1') + (cust_r / Decimal('100')))).quantize(Decimal('0.01'))
+                else:
+                    base_amt = amt.quantize(Decimal('0.01'))
+                item['base_amount'] = float(base_amt)
+                cust_chrg = max(Decimal('0.00'), (amt - base_amt).quantize(Decimal('0.01')))
+            else:
+                cust_chrg = (amt * (cust_r / Decimal('100'))).quantize(Decimal('0.01'))
             item['cust_charge'] = float(cust_chrg)
 
             if is_restricted or item.get('orig_rate') is None or item.get('profit') is None or item.get('pg_charges') is None:
@@ -957,7 +970,7 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 )
                 orig_r = our_rate if (is_restricted or item.get('orig_rate') is None) else Decimal(str(item.get('orig_rate') or 0))
                 pg_chrg = (amt * (orig_r / Decimal('100')) + gateway_fee).quantize(Decimal('0.01'))
-                profit = (amt * ((cust_r - orig_r) / Decimal('100')) - gateway_fee).quantize(Decimal('0.01'))
+                profit = (cust_chrg - pg_chrg).quantize(Decimal('0.01'))
                 item['orig_rate'] = float(orig_r)
                 item['pg_charges'] = float(pg_chrg)
                 item['profit'] = float(profit)
@@ -973,7 +986,11 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
         splits = billing_obj.swipe_splits if isinstance(billing_obj.swipe_splits, list) else []
         if not explicit_total_charges:
             auto_total = sum(
-                (Decimal(str(s.get('amount') or 0)) * Decimal(str(s.get('cust_rate') or 0)) / Decimal('100')).quantize(Decimal('0.01'))
+                (
+                    Decimal(str(s.get('cust_charge'))).quantize(Decimal('0.01'))
+                    if s.get('cust_charge') is not None
+                    else (Decimal(str(s.get('amount') or 0)) * Decimal(str(s.get('cust_rate') or 0)) / Decimal('100')).quantize(Decimal('0.01'))
+                )
                 for s in splits if isinstance(s, dict)
             )
             billing_obj.total_customer_charges = Decimal(str(auto_total)).quantize(Decimal('0.01'))
