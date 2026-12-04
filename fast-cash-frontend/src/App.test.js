@@ -4656,11 +4656,11 @@ test('BillingManager supports Swipe Without Charges vs Swipe With Charges (50k +
   }
 });
 
-test('PendingTransactions Pending Credit Bill Payments provides Edit option opening Step 1 and Resume Bill opening Step 2', async () => {
+test('PendingTransactions separates Need to Pay Bill Due vs Leftover Money to Swipe and provides Edit opening Step 1', async () => {
   const PendingTransactions = require('./components/PendingTransactions').default;
   const onResumeSpy = jest.fn();
 
-  const pendingBill = {
+  const pendingBillDue = {
     id: 955,
     branch: 'Vijayawada',
     date: '2026-12-03',
@@ -4680,11 +4680,31 @@ test('PendingTransactions Pending Credit Bill Payments provides Edit option open
     remarks: 'PAID TODAY',
   };
 
+  const pendingBillSwipeOnly = {
+    id: 956,
+    branch: 'Vijayawada',
+    date: '2026-12-03',
+    employee_name: 'G SANDEEP',
+    customer_name: 'KRUPA',
+    customer_phone: '9876543211',
+    total_bill_amount: '25000.00',
+    total_paid_amount: '25000.00',
+    pending_amount: '0.00',
+    total_swipe_amount: '0.00',
+    bill_splits: [{ id: 2, amount: 25000, gateway: 'BANKPAY', date: '2026-12-03' }],
+    swipe_splits: [],
+    cc_bank: 'HDFC',
+    card_type: 'VISA',
+    cc_variant: 'MILLENNIA',
+    cc_last_4: '8540',
+    remarks: 'PAID TODAY',
+  };
+
   const { unmount } = render(
     <PendingTransactions
       drafts={[]}
       transactions={[]}
-      billingTransactions={[pendingBill]}
+      billingTransactions={[pendingBillDue, pendingBillSwipeOnly]}
       activeBranch="Vijayawada"
       role="staff"
       canAccessBilling={true}
@@ -4693,31 +4713,42 @@ test('PendingTransactions Pending Credit Bill Payments provides Edit option open
     />
   );
 
-  expect(screen.getByText(/PRABHAKARRAO \[6360\]/i)).toBeInTheDocument();
-  const editBtn = screen.getByRole('button', { name: /✏️ Edit/i });
-  const resumeBtn = screen.getByRole('button', { name: /▶ Resume Bill/i });
+  const payDueHeading = screen.getByText(/Pending Bill Payments — Need to Pay Bill Due/i);
+  const swipeLeftHeading = screen.getByText(/Pending Bill Payments — Leftover Money to Swipe/i);
+  expect(payDueHeading).toBeInTheDocument();
+  expect(swipeLeftHeading).toBeInTheDocument();
 
-  fireEvent.click(editBtn);
+  const payDueSection = payDueHeading.closest('.bg-white');
+  const swipeLeftSection = swipeLeftHeading.closest('.bg-white');
+  expect(payDueSection).toHaveTextContent('PRABHAKARRAO [6360]');
+  expect(payDueSection).not.toHaveTextContent('KRUPA [8540]');
+  expect(swipeLeftSection).toHaveTextContent('KRUPA [8540]');
+  expect(swipeLeftSection).not.toHaveTextContent('PRABHAKARRAO [6360]');
+
+  const editBtns = screen.getAllByRole('button', { name: /✏️ Edit/i });
+  const resumeBtns = screen.getAllByRole('button', { name: /▶ Resume Bill/i });
+
+  fireEvent.click(editBtns[0]);
   expect(onResumeSpy).toHaveBeenCalledWith(
-    expect.objectContaining({ targetTab: 'billing', billingItem: pendingBill, action: 'edit' })
+    expect.objectContaining({ targetTab: 'billing', billingItem: pendingBillDue, action: 'edit' })
   );
 
-  fireEvent.click(resumeBtn);
+  fireEvent.click(resumeBtns[0]);
   expect(onResumeSpy).toHaveBeenCalledWith(
-    expect.objectContaining({ targetTab: 'billing', billingItem: pendingBill, action: 'resume' })
+    expect.objectContaining({ targetTab: 'billing', billingItem: pendingBillDue, action: 'resume' })
   );
   unmount();
 
   // Verify BillingManager opens Step 1 when action === 'edit'
   render(
     <BillingManager
-      billingTransactions={[pendingBill]}
+      billingTransactions={[pendingBillDue]}
       activeBranch="Vijayawada"
       role="staff"
       canAccessBilling={true}
       currentUser="G SANDEEP"
       platformCharges={[{ name: 'BANKPAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'QR', charge_percent: 2.0 }] }]}
-      resumeRequest={{ targetTab: 'billing', billingItem: pendingBill, action: 'edit' }}
+      resumeRequest={{ targetTab: 'billing', billingItem: pendingBillDue, action: 'edit' }}
       onClearResumeRequest={jest.fn()}
       reloadData={jest.fn()}
     />

@@ -105,6 +105,83 @@ export default function PendingTransactions({
       .filter(Boolean);
   }, [billingTransactions, showBillingItems]);
 
+  const pendingBillPayDue = useMemo(
+    () => incompleteBills.filter(({ pendingDue }) => pendingDue > 0.01),
+    [incompleteBills]
+  );
+
+  const pendingBillLeftToSwipe = useMemo(
+    () =>
+      incompleteBills.filter(
+        ({ pendingDue, remainingSwipe }) => pendingDue <= 0.01 && remainingSwipe > 0.01
+      ),
+    [incompleteBills]
+  );
+
+  const renderBillPendingTable = (items, emptyText) =>
+    items.length > 0 ? (
+      <div className="overflow-x-auto border border-slate-200 rounded-xl">
+        <table className="w-full text-left text-xs text-slate-700">
+          <thead className="bg-slate-900 text-white uppercase text-[11px]">
+            <tr>
+              <th className="p-3">Date</th>
+              <th className="p-3">Staff</th>
+              <th className="p-3">Customer</th>
+              <th className="p-3 text-right">Bill Due (₹)</th>
+              <th className="p-3 text-right">Pending Due</th>
+              <th className="p-3 text-right">Left to Swipe</th>
+              <th className="p-3 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {items.map(({ bill, pendingDue, remainingSwipe }) => (
+              <tr key={bill.id} className="hover:bg-slate-50">
+                <td className="p-3 font-mono">{bill.date}</td>
+                <td className="p-3 font-bold uppercase">{bill.employee_name || '—'}</td>
+                <td className="p-3 font-semibold">
+                  {bill.customer_name || '—'}
+                  {bill.cc_last_4 ? ` [${bill.cc_last_4}]` : ''}
+                </td>
+                <td className="p-3 text-right font-bold">{formatINR(bill.total_bill_amount)}</td>
+                <td className="p-3 text-right font-extrabold text-amber-700">
+                  {pendingDue > 0.01 ? formatINR(pendingDue) : '✓ Paid'}
+                </td>
+                <td className="p-3 text-right font-extrabold text-purple-700">
+                  {remainingSwipe > 0.01 ? formatINR(remainingSwipe) : '—'}
+                </td>
+                <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onResume &&
+                      onResume({ targetTab: 'billing', billingItem: bill, action: 'edit' })
+                    }
+                    className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 cursor-pointer"
+                  >
+                    ✏️ Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onResume &&
+                      onResume({ targetTab: 'billing', billingItem: bill, action: 'resume' })
+                    }
+                    className="px-3 py-1 rounded-md text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                  >
+                    ▶ Resume Bill
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    ) : (
+      <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
+        {emptyText}
+      </div>
+    );
+
   const handleDiscardDraft = async (draft) => {
     if (!draft?.draft_key) return;
     if (!window.confirm('Discard this saved draft entry?')) return;
@@ -316,81 +393,39 @@ export default function PendingTransactions({
         )}
       </div>
 
-      {/* Section 3: Pending Credit Bill Payments (if authorized) */}
+      {/* Section 3A & 3B: Pending Credit Bill Payments separated into Pay Bill Due vs Leftover Money to Swipe */}
       {showBillingItems && (
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
-          <div className="border-b border-slate-100 pb-3">
-            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <span>🧾 Pending Credit Bill Payments</span>
-              <span className="text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
-                {incompleteBills.length}
-              </span>
-            </h4>
+        <>
+          <div className="bg-white rounded-xl shadow-sm border border-amber-200 p-4 sm:p-6 space-y-4">
+            <div className="border-b border-slate-100 pb-3">
+              <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <span>🧾 Pending Bill Payments — Need to Pay Bill Due</span>
+                <span className="text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                  {pendingBillPayDue.length}
+                </span>
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Bill is not paid fully yet. Open and pay the remaining bill due.
+              </p>
+            </div>
+            {renderBillPendingTable(pendingBillPayDue, 'No bills waiting for bill due payment.')}
           </div>
 
-          {incompleteBills.length > 0 ? (
-            <div className="overflow-x-auto border border-slate-200 rounded-xl">
-              <table className="w-full text-left text-xs text-slate-700">
-                <thead className="bg-slate-900 text-white uppercase text-[11px]">
-                  <tr>
-                    <th className="p-3">Date</th>
-                    <th className="p-3">Staff</th>
-                    <th className="p-3">Customer</th>
-                    <th className="p-3 text-right">Bill Due (₹)</th>
-                    <th className="p-3 text-right">Pending Due</th>
-                    <th className="p-3 text-right">Left to Swipe</th>
-                    <th className="p-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {incompleteBills.map(({ bill, pendingDue, remainingSwipe }) => (
-                    <tr key={bill.id} className="hover:bg-slate-50">
-                      <td className="p-3 font-mono">{bill.date}</td>
-                      <td className="p-3 font-bold uppercase">{bill.employee_name || '—'}</td>
-                      <td className="p-3 font-semibold">
-                        {bill.customer_name || '—'}
-                        {bill.cc_last_4 ? ` [${bill.cc_last_4}]` : ''}
-                      </td>
-                      <td className="p-3 text-right font-bold">{formatINR(bill.total_bill_amount)}</td>
-                      <td className="p-3 text-right font-extrabold text-amber-700">
-                        {pendingDue > 0.01 ? formatINR(pendingDue) : '—'}
-                      </td>
-                      <td className="p-3 text-right font-extrabold text-purple-700">
-                        {remainingSwipe > 0.01 ? formatINR(remainingSwipe) : '—'}
-                      </td>
-                      <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onResume &&
-                            onResume({ targetTab: 'billing', billingItem: bill, action: 'edit' })
-                          }
-                          className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 cursor-pointer"
-                        >
-                          ✏️ Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onResume &&
-                            onResume({ targetTab: 'billing', billingItem: bill, action: 'resume' })
-                          }
-                          className="px-3 py-1 rounded-md text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-                        >
-                          ▶ Resume Bill
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="bg-white rounded-xl shadow-sm border border-purple-200 p-4 sm:p-6 space-y-4">
+            <div className="border-b border-slate-100 pb-3">
+              <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <span>💳 Pending Bill Payments — Leftover Money to Swipe</span>
+                <span className="text-xs font-bold bg-purple-50 text-purple-800 border border-purple-200 px-2 py-0.5 rounded-full">
+                  {pendingBillLeftToSwipe.length}
+                </span>
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Bill is already paid. Swipe the remaining money from the customer&apos;s card.
+              </p>
             </div>
-          ) : (
-            <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
-              No pending Credit Bill Payment cases.
-            </div>
-          )}
-        </div>
+            {renderBillPendingTable(pendingBillLeftToSwipe, 'No bills with leftover money to swipe.')}
+          </div>
+        </>
       )}
 
       {/* Section 4: Saved Draft Entries */}
