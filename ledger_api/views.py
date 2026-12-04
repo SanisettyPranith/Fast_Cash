@@ -27,6 +27,7 @@ from .models import (
     AttendanceRecord,
     Expense,
     CardToCardPayment,
+    CompanyBankAccount,
     WalletLedgerEntry,
     CustomerDebtCharge,
     CustomerDebtPayment,
@@ -44,6 +45,7 @@ from .serializers import (
     AttendanceRecordSerializer,
     ExpenseSerializer,
     CardToCardPaymentSerializer,
+    CompanyBankAccountSerializer,
     WalletLedgerEntrySerializer,
     CustomerDebtChargeSerializer,
     CustomerDebtPaymentSerializer,
@@ -2126,48 +2128,18 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
             raise PermissionDenied('Only Administrators can delete attendance records.')
         instance.delete()
 
-    @action(detail=False, methods=['post'], url_path='check-in')
-    def check_in(self, request):
-        role, user_branch, username = get_requester_info(request)
-        emp = resolve_logged_in_employee(username)
-
-        requested_emp_id = request.data.get('employee_id')
-        if role == 'admin' and requested_emp_id:
-            emp = Directory.objects.filter(id=requested_emp_id).first()
-
-        if not emp:
-            raise PermissionDenied('Employee profile not found for self check-in.')
-
-        if role != 'admin' and requested_emp_id and str(requested_emp_id) != str(emp.id):
-            raise PermissionDenied('Proxy check-in blocked: you can only mark your own attendance.')
-
-        raw_status = str(request.data.get('status') or 'PRESENT').strip().upper().replace(' ', '_')
-        if raw_status not in ('PRESENT', 'HALF_DAY'):
-            return Response(
-                {'detail': 'Self check-in only permits Present or Half Day status.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        today = datetime.date.today()
-        existing_today = AttendanceRecord.objects.filter(employee=emp, date=today).first()
-        if existing_today and role != 'admin':
-            return Response(
-                {'detail': f"Today's attendance is already marked as {existing_today.get_status_display()}. Contact Admin for corrections."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
+    def _verify_anti_proxy(self, request, emp, role, user_branch, action_label='check-in'):
         device_id = str(request.data.get('device_id') or request.headers.get('X-Device-Id') or '').strip()
         if role != 'admin' and not device_id:
-            return Response(
-                {'detail': 'Trusted Device ID missing. Enable browser storage and retry.'},
-                status=status.HTTP_400_BAD_REQUEST,
+            raise ValidationError(
+                {'detail': 'Trusted Device ID missing. Enable browser storage and retry.'}
             )
 
         # Anti-Proxy 1: Trusted Device Binding
         if role != 'admin':
             if emp.trusted_device_id and emp.trusted_device_id != device_id:
                 raise PermissionDenied(
-                    'Unrecognized device! Proxy attendance from another phone/browser is blocked. Contact Administrator to reset your bound device.'
+                    f'Unrecognized device! Proxy {action_label} from another phone/browser is blocked. Contact Administrator to reset your bound device.'
                 )
             if not emp.trusted_device_id:
                 emp.trusted_device_id = device_id
@@ -2231,28 +2203,71 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
                     location_note = f"IP logged ({client_ip or 'unknown'}) • Configure branch GPS/IP for strict lock"
         else:
             location_verified = True
-            location_note = 'Admin check-in'
+            location_note = f'Admin {action_label}'
 
-        # Anti-Proxy 3: Live Camera Selfie Check-In
+        # Anti-Proxy 3: Live Camera Selfie
         selfie_file = request.FILES.get('selfie_photo')
         if not selfie_file:
-            selfie_file = _decode_selfie_data(request.data.get('selfie_data'), f"emp_{emp.id}")
+            prefix = f"emp_{emp.id}_{action_label.replace('-', '_')}"
+            selfie_file = _decode_selfie_data(request.data.get('selfie_data'), prefix)
 
         if role != 'admin' and cfg and cfg.require_selfie and not selfie_file:
+            raise ValidationError(
+                {'detail': f'Live camera selfie snapshot is required for branch attendance {action_label}.'}
+            )
+
+        return {
+            'branch_name': branch_name,
+            'device_id': device_id,
+            'client_ip': client_ip,
+            'lat': lat,
+            'lng': lng,
+            'location_verified': location_verified,
+            'location_note': location_note,
+            'selfie_file': selfie_file,
+        }
+
+    @action(detail=False, methods=['post'], url_path='check-in')
+    def check_in(self, request):
+        role, user_branch, username = get_requester_info(request)
+        emp = resolve_logged_in_employee(username)
+
+        requested_emp_id = request.data.get('employee_id')
+        if role == 'admin' and requested_emp_id:
+            emp = Directory.objects.filter(id=requested_emp_id).first()
+
+        if not emp:
+            raise PermissionDenied('Employee profile not found for self check-in.')
+
+        if role != 'admin' and requested_emp_id and str(requested_emp_id) != str(emp.id):
+            raise PermissionDenied('Proxy check-in blocked: you can only mark your own attendance.')
+
+        raw_status = str(request.data.get('status') or 'PRESENT').strip().upper().replace(' ', '_')
+        if raw_status not in ('PRESENT', 'HALF_DAY'):
             return Response(
-                {'detail': 'Live camera selfie snapshot is required for branch attendance check-in.'},
+                {'detail': 'Self check-in only permits Present or Half Day status.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        today = datetime.date.today()
+        existing_today = AttendanceRecord.objects.filter(employee=emp, date=today).first()
+        if existing_today and role != 'admin':
+            return Response(
+                {'detail': f"Today's attendance is already marked as {existing_today.get_status_display()}. Contact Admin for corrections."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        meta = self._verify_anti_proxy(request, emp, role, user_branch, action_label='check-in')
+
         defaults = {
-            'branch': branch_name,
+            'branch': meta['branch_name'],
             'status': raw_status,
-            'device_id': device_id,
-            'ip_address': client_ip,
-            'latitude': lat,
-            'longitude': lng,
-            'location_verified': location_verified,
-            'location_note': location_note,
+            'device_id': meta['device_id'],
+            'ip_address': meta['client_ip'],
+            'latitude': meta['lat'],
+            'longitude': meta['lng'],
+            'location_verified': meta['location_verified'],
+            'location_note': meta['location_note'],
             'marked_by': emp.name if role != 'admin' else 'Administrator',
             'remarks': str(request.data.get('remarks') or '').strip(),
         }
@@ -2261,13 +2276,60 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
             date=today,
             defaults=defaults,
         )
-        if selfie_file:
-            record.selfie_photo = selfie_file
+        if meta['selfie_file']:
+            record.selfie_photo = meta['selfie_file']
             record.save(update_fields=['selfie_photo'])
 
         return Response(
             AttendanceRecordSerializer(record, context={'request': request}).data,
             status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=False, methods=['post'], url_path='check-out')
+    def check_out(self, request):
+        role, user_branch, username = get_requester_info(request)
+        emp = resolve_logged_in_employee(username)
+
+        requested_emp_id = request.data.get('employee_id')
+        if role == 'admin' and requested_emp_id:
+            emp = Directory.objects.filter(id=requested_emp_id).first()
+
+        if not emp:
+            raise PermissionDenied('Employee profile not found for check-out attendance.')
+
+        if role != 'admin' and requested_emp_id and str(requested_emp_id) != str(emp.id):
+            raise PermissionDenied('Proxy check-out blocked: you can only mark your own out-time attendance.')
+
+        today = datetime.date.today()
+        record = AttendanceRecord.objects.filter(employee=emp, date=today).first()
+        if not record:
+            return Response(
+                {'detail': 'Please mark your Check-In attendance first before marking Out / Logout attendance.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if record.check_out_time and role != 'admin':
+            return Response(
+                {'detail': "Today's Out / Logout attendance is already recorded. Contact Admin for corrections."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        meta = self._verify_anti_proxy(request, emp, role, user_branch, action_label='check-out')
+
+        record.check_out_time = timezone.now()
+        record.check_out_latitude = meta['lat']
+        record.check_out_longitude = meta['lng']
+        record.check_out_ip = meta['client_ip']
+        record.check_out_location_verified = meta['location_verified']
+        record.check_out_location_note = meta['location_note']
+        record.check_out_remarks = str(request.data.get('remarks') or '').strip()
+        if meta['selfie_file']:
+            record.check_out_selfie_photo = meta['selfie_file']
+        record.save()
+
+        return Response(
+            AttendanceRecordSerializer(record, context={'request': request}).data,
+            status=status.HTTP_200_OK,
         )
 
     @action(detail=False, methods=['post'], url_path='admin-mark')
@@ -2905,9 +2967,35 @@ def gateway_wallets_view(request):
     }, status=status.HTTP_200_OK)
 
 
+class CompanyBankAccountViewSet(viewsets.ModelViewSet):
+    serializer_class = CompanyBankAccountSerializer
+
+    def get_queryset(self):
+        role, user_branch, _ = get_requester_info(self.request)
+        qs = CompanyBankAccount.objects.all().order_by('bank_name', 'account_holder_name', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if role == 'staff' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param:
+            qs = qs.filter(branch__iexact=branch_param)
+        return qs
+
+    def perform_create(self, serializer):
+        role, user_branch, username = get_requester_info(self.request)
+        branch_val = (
+            user_branch
+            if role == 'staff' and user_branch
+            else (self.request.data.get('branch') or user_branch or 'Vijayawada')
+        ).strip()
+        serializer.save(
+            branch=branch_val,
+            created_by=str(self.request.data.get('created_by') or username or role or '').strip(),
+        )
+
+
 @api_view(['POST'])
 def gateway_wallet_topup_view(request):
-    """Add or deduct balance in a Website Wallet (separated by wallet_scope: SWIPE or BILLING)."""
+    """Add money or transfer balance from a Website Wallet to a saved Bank Account."""
     role, user_branch, username = get_requester_info(request)
     branch_val = (user_branch if role == 'staff' and user_branch else (request.data.get('branch') or user_branch or 'Vijayawada')).strip()
     wallet_scope = str(request.data.get('wallet_scope') or 'SWIPE').strip().upper()
@@ -2926,13 +3014,41 @@ def gateway_wallet_topup_view(request):
     if amt <= Decimal('0.00'):
         return Response({'detail': 'Amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
 
+    bank_acc = None
+    acc_no = str(request.data.get('account_no') or '').strip()
+    ifsc = str(request.data.get('ifsc_code') or '').strip().upper()
+    holder = str(request.data.get('account_holder_name') or '').strip().upper()
+    bank_nm = str(request.data.get('bank_name') or '').strip().upper()
+
+    bank_account_id = request.data.get('bank_account_id') or request.data.get('bank_account')
+    if bank_account_id:
+        bank_acc = CompanyBankAccount.objects.filter(id=bank_account_id).first()
+        if not bank_acc:
+            return Response({'detail': 'Selected bank account was not found.'}, status=status.HTTP_400_BAD_REQUEST)
+        acc_no = bank_acc.account_no
+        ifsc = bank_acc.ifsc_code
+        holder = bank_acc.account_holder_name
+        bank_nm = bank_acc.bank_name
+
+    default_note = 'Money Added to Wallet'
+    if entry_type == 'DEDUCT':
+        if bank_nm and acc_no:
+            default_note = f"Transferred to {bank_nm} (****{acc_no[-4:]})"
+        else:
+            default_note = 'Transferred to Bank Account'
+
     entry = WalletLedgerEntry.objects.create(
         branch=branch_val,
         wallet_scope=wallet_scope,
         gateway=gateway,
         entry_type=entry_type,
         amount=amt,
-        note=note or ('Money Added to Wallet' if entry_type == 'ADD' else 'Money Removed from Wallet'),
+        bank_account=bank_acc,
+        account_no=acc_no if entry_type == 'DEDUCT' else '',
+        ifsc_code=ifsc if entry_type == 'DEDUCT' else '',
+        account_holder_name=holder if entry_type == 'DEDUCT' else '',
+        bank_name=bank_nm if entry_type == 'DEDUCT' else '',
+        note=note or default_note,
         created_by=str(request.data.get('created_by') or username or role or '').strip(),
         date=date_val,
     )
@@ -2947,12 +3063,18 @@ class WalletLedgerEntryViewSet(viewsets.ModelViewSet):
         qs = WalletLedgerEntry.objects.all().order_by('-date', '-id')
         branch_param = (self.request.query_params.get('branch') or '').strip()
         scope_param = (self.request.query_params.get('wallet_scope') or '').strip().upper()
+        entry_type_param = (self.request.query_params.get('entry_type') or '').strip().upper()
+        date_param = (self.request.query_params.get('date') or '').strip()
         if role == 'staff' and user_branch:
             qs = qs.filter(branch__iexact=user_branch)
         elif branch_param:
             qs = qs.filter(branch__iexact=branch_param)
         if scope_param in ('SWIPE', 'BILLING', 'CASH', 'QR'):
             qs = qs.filter(wallet_scope=scope_param)
+        if entry_type_param in ('ADD', 'DEDUCT'):
+            qs = qs.filter(entry_type=entry_type_param)
+        if date_param:
+            qs = qs.filter(date=date_param)
         return qs
 
 

@@ -90,6 +90,7 @@ export const getMyNetworkIp = () => API.get('branch-config/my-network/');
 
 export const getAttendanceRecords = (params) => API.get('attendance/', { params });
 export const selfCheckInAttendance = (data) => API.post('attendance/check-in/', data);
+export const selfCheckOutAttendance = (data) => API.post('attendance/check-out/', data);
 export const adminMarkAttendance = (data) => API.post('attendance/admin-mark/', data);
 export const getAttendanceSummary = (params) => API.get('attendance/summary/', { params });
 
@@ -100,6 +101,12 @@ export const setExpenseStatus = (id, status) => API.post(`expenses/${id}/set-sta
 
 export const getGatewayWallets = (params) => API.get('gateway-wallets/', { params });
 export const topUpGatewayWallet = (data) => API.post('gateway-wallets/topup/', data);
+export const getWalletLedger = (params) => API.get('wallet-ledger/', { params });
+
+export const getBankAccounts = (params) => API.get('bank-accounts/', { params });
+export const createBankAccount = (data) => API.post('bank-accounts/', data);
+export const updateBankAccount = (id, data) => API.patch(`bank-accounts/${id}/`, data);
+export const deleteBankAccount = (id) => API.delete(`bank-accounts/${id}/`);
 
 export const getCardToCardPayments = (params) => API.get('card-to-card/', { params });
 export const createCardToCardPayment = (data) => API.post('card-to-card/', data);

@@ -6,6 +6,7 @@ import {
   getMyNetworkIp,
   getAttendanceRecords,
   selfCheckInAttendance,
+  selfCheckOutAttendance,
   adminMarkAttendance,
   getAttendanceSummary,
   resetEmployeeDevice,
@@ -64,12 +65,14 @@ export default function AttendanceManager({
   const [loading, setLoading] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // Self Check-in state (Staff & Team Lead)
+  // Self Check-in & Check-out (Out / Logout Time) state (Staff & Team Lead)
   const [checkInStatus, setCheckInStatus] = useState('PRESENT');
   const [checkInRemarks, setCheckInRemarks] = useState('');
+  const [checkOutRemarks, setCheckOutRemarks] = useState('');
   const [gpsCoords, setGpsCoords] = useState({ lat: null, lng: null, accuracy: null, error: '' });
   const [capturingGps, setCapturingGps] = useState(false);
   const [submittingCheckIn, setSubmittingCheckIn] = useState(false);
+  const [submittingCheckOut, setSubmittingCheckOut] = useState(false);
   const [checkInFeedback, setCheckInFeedback] = useState({ type: '', text: '' });
 
   // Live Camera Selfie state
@@ -302,6 +305,35 @@ export default function AttendanceManager({
     return null;
   }, [gpsCoords, activeConfig]);
 
+  const formatClockTime = (raw) => {
+    if (!raw) return '';
+    try {
+      const d = new Date(raw);
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
+  };
+
+  const buildAntiProxyFormData = (remarksVal) => {
+    const formData = new FormData();
+    formData.append('device_id', deviceId);
+    if (gpsCoords.lat !== null && gpsCoords.lng !== null) {
+      formData.append('latitude', String(gpsCoords.lat));
+      formData.append('longitude', String(gpsCoords.lng));
+    }
+    if (String(remarksVal || '').trim()) {
+      formData.append('remarks', String(remarksVal).trim());
+    }
+    if (selfieFile) {
+      formData.append('selfie_photo', selfieFile);
+    } else if (selfieDataUrl) {
+      formData.append('selfie_data', selfieDataUrl);
+    }
+    return formData;
+  };
+
   const handleSelfCheckIn = async (e) => {
     e.preventDefault();
     setCheckInFeedback({ type: '', text: '' });
@@ -316,21 +348,8 @@ export default function AttendanceManager({
 
     setSubmittingCheckIn(true);
     try {
-      const formData = new FormData();
+      const formData = buildAntiProxyFormData(checkInRemarks);
       formData.append('status', checkInStatus);
-      formData.append('device_id', deviceId);
-      if (gpsCoords.lat !== null && gpsCoords.lng !== null) {
-        formData.append('latitude', String(gpsCoords.lat));
-        formData.append('longitude', String(gpsCoords.lng));
-      }
-      if (checkInRemarks.trim()) {
-        formData.append('remarks', checkInRemarks.trim());
-      }
-      if (selfieFile) {
-        formData.append('selfie_photo', selfieFile);
-      } else if (selfieDataUrl) {
-        formData.append('selfie_data', selfieDataUrl);
-      }
 
       const res = await selfCheckInAttendance(formData);
       setCheckInFeedback({
@@ -350,6 +369,43 @@ export default function AttendanceManager({
       setCheckInFeedback({ type: 'error', text: msg });
     } finally {
       setSubmittingCheckIn(false);
+    }
+  };
+
+  const handleSelfCheckOut = async (e) => {
+    e.preventDefault();
+    setCheckInFeedback({ type: '', text: '' });
+
+    if (activeConfig?.require_selfie && !selfieFile && !selfieDataUrl) {
+      setCheckInFeedback({
+        type: 'error',
+        text: 'Live Camera Selfie Snapshot is required for Out / Logout attendance.',
+      });
+      return;
+    }
+
+    setSubmittingCheckOut(true);
+    try {
+      const formData = buildAntiProxyFormData(checkOutRemarks);
+      const res = await selfCheckOutAttendance(formData);
+      const outTimeTxt = formatClockTime(res.data?.check_out_time);
+      setCheckInFeedback({
+        type: 'success',
+        text: `🏠 Out / Logout attendance recorded${outTimeTxt ? ` at ${outTimeTxt}` : ''}. Have a safe trip home!`,
+      });
+      setSelfieDataUrl('');
+      setSelfieFile(null);
+      setCheckOutRemarks('');
+      setRefreshTick((t) => t + 1);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      const msg =
+        err.response?.data?.detail ||
+        err.message ||
+        'Out / Logout attendance rejected by anti-proxy validation.';
+      setCheckInFeedback({ type: 'error', text: msg });
+    } finally {
+      setSubmittingCheckOut(false);
     }
   };
 
@@ -475,13 +531,25 @@ export default function AttendanceManager({
                 </p>
               </div>
               {todayOwnRecord ? (
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
-                    STATUS_BADGE[todayOwnRecord.status] || 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  }`}
-                >
-                  ✓ Today Marked: {STATUS_LABELS[todayOwnRecord.status] || todayOwnRecord.status}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
+                      STATUS_BADGE[todayOwnRecord.status] || 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}
+                  >
+                    ✓ Today Marked: {STATUS_LABELS[todayOwnRecord.status] || todayOwnRecord.status}
+                    {todayOwnRecord.check_in_time ? ` (In: ${formatClockTime(todayOwnRecord.check_in_time)})` : ''}
+                  </span>
+                  {todayOwnRecord.check_out_time ? (
+                    <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                      🏠 Out: {formatClockTime(todayOwnRecord.check_out_time)}
+                    </span>
+                  ) : (
+                    <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                      ⏳ Out / Logout Pending
+                    </span>
+                  )}
+                </div>
               ) : (
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
                   ⏳ Not Checked In Yet
@@ -690,6 +758,62 @@ export default function AttendanceManager({
                   {submittingCheckIn ? 'Verifying & Marking...' : '🛡️ Check In Now'}
                 </button>
               </form>
+            )}
+
+            {todayOwnRecord && !todayOwnRecord.check_out_time && (
+              <form
+                onSubmit={handleSelfCheckOut}
+                data-testid="attendance-checkout-form"
+                className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3.5 flex flex-wrap items-end gap-3"
+              >
+                <div className="w-full flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-indigo-200/70">
+                  <span className="text-xs font-extrabold text-indigo-950">
+                    🏠 Leaving for Home? Mark Out / Logout Attendance
+                  </span>
+                  {todayOwnRecord.check_in_time && (
+                    <span className="text-[11px] font-bold text-emerald-700 bg-white border border-emerald-200 px-2 py-0.5 rounded-md">
+                      Checked In: {formatClockTime(todayOwnRecord.check_in_time)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-[220px]">
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Going-Home / Logout Note (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    aria-label="Logout Note"
+                    value={checkOutRemarks}
+                    onChange={(e) => setCheckOutRemarks(e.target.value)}
+                    placeholder="e.g. Shift completed, closing branch"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submittingCheckOut}
+                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold shadow-sm transition disabled:opacity-50 cursor-pointer"
+                >
+                  {submittingCheckOut ? 'Recording Out Time...' : '🏠 Mark Out / Logout Attendance'}
+                </button>
+              </form>
+            )}
+
+            {todayOwnRecord && todayOwnRecord.check_out_time && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 text-xs font-bold text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  ✓ Today&apos;s shift completed — In Time:{' '}
+                  <strong>{formatClockTime(todayOwnRecord.check_in_time) || '—'}</strong> • Out / Logout Time:{' '}
+                  <strong>{formatClockTime(todayOwnRecord.check_out_time)}</strong>
+                </span>
+                {todayOwnRecord.check_out_remarks && (
+                  <span className="text-emerald-700 font-medium">
+                    Note: {todayOwnRecord.check_out_remarks}
+                  </span>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1030,7 +1154,7 @@ export default function AttendanceManager({
           <table className="w-full text-left text-xs text-slate-700 border-collapse mobile-compact-table">
             <thead className="bg-slate-900 text-white uppercase text-[11px]">
               <tr>
-                <th className="p-3">Date</th>
+                <th className="p-3">Date &amp; In / Out Time</th>
                 <th className="p-3">Employee</th>
                 <th className="p-3">Status</th>
                 <th className="p-3">Anti-Proxy Device &amp; IP</th>
@@ -1043,11 +1167,20 @@ export default function AttendanceManager({
               {records.length > 0 ? (
                 records.map((rec) => (
                   <tr key={rec.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-semibold text-slate-800">
+                    <td className="p-3 font-semibold text-slate-800 whitespace-nowrap">
                       <div>{rec.date}</div>
                       {rec.check_in_time && (
-                        <div className="text-[10px] text-slate-400">
-                          {new Date(rec.check_in_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        <div className="text-[10px] text-emerald-700 font-bold">
+                          In: {formatClockTime(rec.check_in_time)}
+                        </div>
+                      )}
+                      {rec.check_out_time ? (
+                        <div className="text-[10px] text-indigo-700 font-bold">
+                          Out: {formatClockTime(rec.check_out_time)}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-amber-600 font-semibold">
+                          Out: Pending
                         </div>
                       )}
                     </td>
@@ -1081,15 +1214,28 @@ export default function AttendanceManager({
                         {rec.location_note || (rec.location_verified ? 'Verified' : 'Logged')}
                       </span>
                     </td>
-                    <td className="p-3 text-center">
-                      {rec.selfie_url ? (
-                        <button
-                          type="button"
-                          onClick={() => setPreviewSelfieUrl(resolveMediaUrl(rec.selfie_url))}
-                          className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 text-[11px] font-bold cursor-pointer"
-                        >
-                          <span>🖼️ View Selfie</span>
-                        </button>
+                    <td className="p-3 text-center space-y-1">
+                      {rec.selfie_url || rec.check_out_selfie_url ? (
+                        <div className="flex flex-col items-center gap-1">
+                          {rec.selfie_url && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewSelfieUrl(resolveMediaUrl(rec.selfie_url))}
+                              className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 text-[11px] font-bold cursor-pointer"
+                            >
+                              <span>🖼️ In Selfie</span>
+                            </button>
+                          )}
+                          {rec.check_out_selfie_url && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewSelfieUrl(resolveMediaUrl(rec.check_out_selfie_url))}
+                              className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-bold cursor-pointer"
+                            >
+                              <span>🖼️ Out Selfie</span>
+                            </button>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}

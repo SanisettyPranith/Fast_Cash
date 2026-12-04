@@ -9,6 +9,7 @@ from .models import (
     AttendanceRecord,
     Expense,
     CardToCardPayment,
+    CompanyBankAccount,
     WalletLedgerEntry,
     CustomerDebtCharge,
     CustomerDebtPayment,
@@ -217,6 +218,7 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
     employee_username = serializers.CharField(source='employee.username', read_only=True)
     employee_category = serializers.CharField(source='employee.category', read_only=True)
     selfie_url = serializers.SerializerMethodField()
+    check_out_selfie_url = serializers.SerializerMethodField()
 
     class Meta:
         model = AttendanceRecord
@@ -226,6 +228,13 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
         if not obj.selfie_photo:
             return None
         url = obj.selfie_photo.url
+        request = self.context.get('request') if self.context else None
+        return request.build_absolute_uri(url) if request else url
+
+    def get_check_out_selfie_url(self, obj):
+        if not obj.check_out_selfie_photo:
+            return None
+        url = obj.check_out_selfie_photo.url
         request = self.context.get('request') if self.context else None
         return request.build_absolute_uri(url) if request else url
 
@@ -269,6 +278,36 @@ class CardToCardPaymentSerializer(serializers.ModelSerializer):
             data.pop('platform_charge', None)
             data.pop('profit_made', None)
         return data
+
+
+class CompanyBankAccountSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CompanyBankAccount
+        fields = '__all__'
+
+    def validate_account_no(self, value):
+        clean = str(value or '').strip()
+        if not clean:
+            raise serializers.ValidationError("Account number is required.")
+        return clean
+
+    def validate_ifsc_code(self, value):
+        clean = str(value or '').strip().upper()
+        if not clean:
+            raise serializers.ValidationError("IFSC code is required.")
+        return clean
+
+    def validate_account_holder_name(self, value):
+        clean = str(value or '').strip().upper()
+        if not clean:
+            raise serializers.ValidationError("Account holder name is required.")
+        return clean
+
+    def validate_bank_name(self, value):
+        clean = str(value or '').strip().upper()
+        if not clean:
+            raise serializers.ValidationError("Bank name is required.")
+        return clean
 
 
 class WalletLedgerEntrySerializer(serializers.ModelSerializer):

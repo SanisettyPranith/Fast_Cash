@@ -17,6 +17,7 @@ import RegistrationManager from './components/RegistrationManager';
 import PendingTransactions from './components/PendingTransactions';
 import CashManager from './components/CashManager';
 import QrManager from './components/QrManager';
+import WalletToAccountManager from './components/WalletToAccountManager';
 import { 
   getTransactions, 
   getDirectory, 
@@ -38,9 +39,9 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'registration', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
+    return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
   }
-  const staffTabs = ['transactions', 'pending', 'cash', 'qr', 'card-to-card', 'registration', 'attendance', 'debts'];
+  const staffTabs = ['transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'debts'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -648,6 +649,15 @@ export default function App() {
               resumeRequest={resumeRequest?.targetTab === 'card-to-card' ? resumeRequest : null}
               onClearResumeRequest={() => setResumeRequest(null)}
               onDraftsChanged={refreshLocalDrafts}
+            />
+          )}
+          {currentTab === 'wallet-to-account' && (
+            <WalletToAccountManager
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              platformCharges={platformCharges}
+              reloadData={loadData}
             />
           )}
           {currentTab === 'registration' && (

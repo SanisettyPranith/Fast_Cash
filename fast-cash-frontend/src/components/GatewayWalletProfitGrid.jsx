@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { getGatewayWallets, topUpGatewayWallet } from '../api';
+import { getGatewayWallets, topUpGatewayWallet, getBankAccounts } from '../api';
 
 const EMPTY_LIST = [];
 
@@ -288,12 +288,14 @@ export default function GatewayWalletProfitGrid({
   const [serverWallets, setServerWallets] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // Super-simple "+ Add Money to Website Wallet" modal state
+  // Super-simple "+ Add Money to Website Wallet" / "Transfer to Account" modal state
   const [showTopUpModal, setShowTopUpModal] = useState(false);
   const [topUpGateway, setTopUpGateway] = useState('BANKPAY');
   const [topUpType, setTopUpType] = useState('ADD');
   const [topUpAmount, setTopUpAmount] = useState('');
   const [topUpNote, setTopUpNote] = useState('');
+  const [bankAccounts, setBankAccounts] = useState([]);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
   const [topUpSaving, setTopUpSaving] = useState(false);
   const [topUpError, setTopUpError] = useState('');
 
@@ -403,6 +405,30 @@ export default function GatewayWalletProfitGrid({
     [wallets]
   );
 
+  useEffect(() => {
+    if (!showTopUpModal) return;
+    let cancelled = false;
+    getBankAccounts({ branch: activeBranch || 'Vijayawada' })
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.data) ? res.data : [];
+        setBankAccounts(list);
+        if (list.length > 0) {
+          setSelectedAccountId((prev) =>
+            prev && list.some((a) => String(a.id) === String(prev)) ? prev : String(list[0].id)
+          );
+        } else {
+          setSelectedAccountId('');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBankAccounts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showTopUpModal, activeBranch]);
+
   const openTopUpFor = (gwName) => {
     setTopUpGateway(gwName || (wallets[0]?.gateway || 'BANKPAY'));
     setTopUpType('ADD');
@@ -419,10 +445,18 @@ export default function GatewayWalletProfitGrid({
       setTopUpError('Please enter a valid amount greater than ₹0.');
       return;
     }
+    const selectedAcc =
+      topUpType === 'DEDUCT'
+        ? bankAccounts.find((a) => String(a.id) === String(selectedAccountId)) || null
+        : null;
+    if (topUpType === 'DEDUCT' && !selectedAcc) {
+      setTopUpError('Please select a destination bank account (add accounts in Wallet to Account page first).');
+      return;
+    }
     setTopUpSaving(true);
     setTopUpError('');
     try {
-      await topUpGatewayWallet({
+      const payload = {
         branch: activeBranch || 'Vijayawada',
         wallet_scope: walletScope,
         gateway: topUpGateway,
@@ -430,7 +464,15 @@ export default function GatewayWalletProfitGrid({
         amount: numAmt,
         note: topUpNote.trim(),
         date: selectedDate || new Date().toISOString().split('T')[0],
-      });
+      };
+      if (topUpType === 'DEDUCT' && selectedAcc) {
+        payload.bank_account_id = selectedAcc.id;
+        payload.account_no = selectedAcc.account_no;
+        payload.ifsc_code = selectedAcc.ifsc_code;
+        payload.account_holder_name = selectedAcc.account_holder_name;
+        payload.bank_name = selectedAcc.bank_name;
+      }
+      await topUpGatewayWallet(payload);
       setShowTopUpModal(false);
       setRefreshTick((t) => t + 1);
     } catch (err) {
@@ -589,9 +631,36 @@ export default function GatewayWalletProfitGrid({
                       : 'bg-white text-slate-600 border-slate-300'
                   }`}
                 >
-                  − Remove Money (Out)
+                  ↗ Transfer to Account
                 </button>
               </div>
+
+              {topUpType === 'DEDUCT' && (
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                    Transfer to Bank Account *
+                  </label>
+                  {bankAccounts.length > 0 ? (
+                    <select
+                      aria-label="Destination Bank Account"
+                      value={selectedAccountId}
+                      onChange={(e) => setSelectedAccountId(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-white focus:ring-2 focus:ring-indigo-500"
+                    >
+                      {bankAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.bank_name} • {acc.account_no} — {acc.account_holder_name} ({acc.ifsc_code})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-3 py-2 text-xs font-semibold">
+                      No bank accounts found. Add your bank accounts on the <strong>Wallet to Account</strong> page in the sidebar first.
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold uppercase text-slate-600 mb-1">

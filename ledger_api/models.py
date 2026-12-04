@@ -223,6 +223,14 @@ class AttendanceRecord(models.Model):
     location_note = models.CharField(max_length=255, blank=True, default='')
     selfie_photo = models.FileField(upload_to='attendance_selfies/', blank=True, null=True)
     check_in_time = models.DateTimeField(auto_now_add=True)
+    check_out_time = models.DateTimeField(null=True, blank=True)
+    check_out_latitude = models.FloatField(null=True, blank=True)
+    check_out_longitude = models.FloatField(null=True, blank=True)
+    check_out_ip = models.CharField(max_length=64, blank=True, default='')
+    check_out_location_verified = models.BooleanField(default=False)
+    check_out_location_note = models.CharField(max_length=255, blank=True, default='')
+    check_out_selfie_photo = models.FileField(upload_to='attendance_selfies/', blank=True, null=True)
+    check_out_remarks = models.CharField(max_length=255, blank=True, default='')
     updated_at = models.DateTimeField(auto_now=True)
     marked_by = models.CharField(max_length=150, blank=True, default='')
     remarks = models.CharField(max_length=255, blank=True, default='')
@@ -307,10 +315,28 @@ class CardToCardPayment(models.Model):
         return f"[{self.branch}] C2C: {self.source_card_last4} -> {self.target_card_last4} (₹{self.principal_amount})"
 
 
+class CompanyBankAccount(models.Model):
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    account_no = models.CharField(max_length=64)
+    ifsc_code = models.CharField(max_length=32)
+    account_holder_name = models.CharField(max_length=150)
+    bank_name = models.CharField(max_length=150)
+    is_active = models.BooleanField(default=True)
+    created_by = models.CharField(max_length=150, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['bank_name', 'account_holder_name', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.bank_name} ({self.account_no}) - {self.account_holder_name}"
+
+
 class WalletLedgerEntry(models.Model):
     ENTRY_TYPE_CHOICES = [
         ('ADD', 'Add Money'),
-        ('DEDUCT', 'Deduct Money'),
+        ('DEDUCT', 'Transfer to Account'),
     ]
     WALLET_SCOPE_CHOICES = [
         ('SWIPE', 'Swipe & Card-to-Card'),
@@ -323,6 +349,17 @@ class WalletLedgerEntry(models.Model):
     gateway = models.CharField(max_length=100)
     entry_type = models.CharField(max_length=20, choices=ENTRY_TYPE_CHOICES, default='ADD')
     amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    bank_account = models.ForeignKey(
+        CompanyBankAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='wallet_transfers',
+    )
+    account_no = models.CharField(max_length=64, blank=True, default='')
+    ifsc_code = models.CharField(max_length=32, blank=True, default='')
+    account_holder_name = models.CharField(max_length=150, blank=True, default='')
+    bank_name = models.CharField(max_length=150, blank=True, default='')
     note = models.CharField(max_length=255, blank=True, default='')
     created_by = models.CharField(max_length=150, blank=True, default='')
     date = models.DateField(default=datetime.date.today)

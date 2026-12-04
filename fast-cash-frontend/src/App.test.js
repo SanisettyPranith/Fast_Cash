@@ -4951,6 +4951,181 @@ test('Staff can view previous days via calendar date picker and PendingTransacti
   expect(billSwipeCard).toHaveTextContent('₹90,000.00');
 });
 
+test('Wallet to Account dropdown & page, Sidebar Received Money accordion, and Attendance Out/Logout check-out work end-to-end', async () => {
+  const API = require('./api').default;
+  const Sidebar = require('./components/Sidebar').default;
+  const GatewayWalletProfitGrid = require('./components/GatewayWalletProfitGrid').default;
+  const WalletToAccountManager = require('./components/WalletToAccountManager').default;
+  const AttendanceManager = require('./components/AttendanceManager').default;
+  const todayStr = new Date().toISOString().split('T')[0];
+
+  // 1. Sidebar groups Cash, QR, Debts under Received Money dropdown and includes Wallet to Account
+  const setTabMock = jest.fn();
+  const { unmount: unmountSidebar } = render(
+    <Sidebar
+      role="staff"
+      user="Nithin"
+      currentTab="transactions"
+      setCurrentTab={setTabMock}
+      currentSheet="Vijayawada"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+  const groupBtn = screen.getByRole('button', { name: /Received Money/i });
+  expect(groupBtn).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByText('Cash')).toBeInTheDocument();
+  expect(screen.getByText('QR')).toBeInTheDocument();
+  expect(screen.getByText('Debts')).toBeInTheDocument();
+  expect(screen.getByText('Wallet to Account')).toBeInTheDocument();
+
+  // Clicking Received Money toggles dropdown closed
+  fireEvent.click(groupBtn);
+  expect(groupBtn).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByText('Cash')).not.toBeInTheDocument();
+  unmountSidebar();
+
+  // 2. GatewayWalletProfitGrid shows "Transfer to Account" + Destination Bank Account dropdown, and WalletToAccountManager manages accounts
+  const sampleAccounts = [
+    {
+      id: 1,
+      branch: 'Vijayawada',
+      bank_name: 'HDFC BANK',
+      account_no: '50100123456789',
+      ifsc_code: 'HDFC0001234',
+      account_holder_name: 'FAST CASH',
+    },
+    {
+      id: 2,
+      branch: 'Vijayawada',
+      bank_name: 'ICICI BANK',
+      account_no: '000901234567',
+      ifsc_code: 'ICIC0000009',
+      account_holder_name: 'MAIN ACC',
+    },
+  ];
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (String(url).includes('bank-accounts')) {
+      return Promise.resolve({ data: sampleAccounts });
+    }
+    if (String(url).includes('wallet-ledger')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 10,
+            date: todayStr,
+            wallet_scope: 'SWIPE',
+            gateway: 'BANKPAY',
+            entry_type: 'DEDUCT',
+            amount: '15000.00',
+            bank_name: 'HDFC BANK',
+            account_no: '50100123456789',
+            ifsc_code: 'HDFC0001234',
+            account_holder_name: 'FAST CASH',
+            created_by: 'Admin',
+            note: 'Settlement',
+          },
+        ],
+      });
+    }
+    if (String(url).includes('gateway-wallets')) {
+      return Promise.resolve({ data: { wallets: [{ gateway: 'BANKPAY', total_balance: 32729.69 }] } });
+    }
+    if (String(url).includes('attendance/')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 50,
+            employee: 7,
+            employee_name: 'Nithin',
+            branch: 'Vijayawada',
+            date: todayStr,
+            status: 'PRESENT',
+            check_in_time: `${todayStr}T09:00:00Z`,
+            check_out_time: null,
+          },
+        ],
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+  const postSpy = jest.spyOn(API, 'post').mockResolvedValue({
+    data: {
+      id: 50,
+      employee: 7,
+      date: todayStr,
+      status: 'PRESENT',
+      check_in_time: `${todayStr}T09:00:00Z`,
+      check_out_time: `${todayStr}T18:30:00Z`,
+    },
+  });
+
+  try {
+    const { unmount: unmountGrid } = render(
+      <GatewayWalletProfitGrid
+        transactions={[]}
+        activeBranch="Vijayawada"
+        role="admin"
+        walletScope="SWIPE"
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Wallet Money/i }));
+    const transferBtn = screen.getByRole('button', { name: /Transfer to Account/i });
+    expect(transferBtn).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Remove Money/i })).not.toBeInTheDocument();
+
+    fireEvent.click(transferBtn);
+    const accSelect = await screen.findByLabelText(/Destination Bank Account/i);
+    expect(accSelect).toHaveTextContent('HDFC BANK • 50100123456789 — FAST CASH (HDFC0001234)');
+    expect(accSelect).toHaveTextContent('ICICI BANK • 000901234567 — MAIN ACC (ICIC0000009)');
+
+    fireEvent.change(accSelect, { target: { value: '2' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 30000/i), { target: { value: '12000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Wallet Balance/i }));
+
+    await waitFor(() =>
+      expect(postSpy).toHaveBeenCalledWith(
+        'gateway-wallets/topup/',
+        expect.objectContaining({
+          entry_type: 'DEDUCT',
+          amount: 12000,
+          bank_account_id: 2,
+          bank_name: 'ICICI BANK',
+        })
+      )
+    );
+    unmountGrid();
+
+    // 3. WalletToAccountManager renders saved accounts & transfer history
+    const { unmount: unmountW2A } = render(
+      <WalletToAccountManager activeBranch="Vijayawada" role="admin" currentUser="Admin" />
+    );
+    expect(await screen.findByTestId('bank-account-card-1')).toHaveTextContent('50100123456789');
+    expect(screen.getByTestId('bank-account-card-2')).toHaveTextContent('ICIC0000009');
+    expect(screen.getAllByText(/₹15,000\.00/i).length).toBeGreaterThanOrEqual(1);
+    unmountW2A();
+
+    // 4. AttendanceManager shows Out / Logout Attendance form when checked in without check_out_time
+    render(
+      <AttendanceManager
+        activeBranch="Vijayawada"
+        role="staff"
+        currentUser="Nithin"
+        directory={[{ id: 7, name: 'Nithin', username: 'nithin', branch: 'Vijayawada', category: 'Staff' }]}
+        reloadData={jest.fn()}
+      />
+    );
+    expect(await screen.findByTestId('attendance-checkout-form')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Logout Note/i), { target: { value: 'Closing shift' } });
+    fireEvent.click(screen.getByRole('button', { name: /Mark Out \/ Logout Attendance/i }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith('attendance/check-out/', expect.any(FormData)));
+  } finally {
+    getSpy.mockRestore();
+    postSpy.mockRestore();
+  }
+});
+
 
 
 

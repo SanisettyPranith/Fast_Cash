@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
+
+const RECEIVED_MONEY_TABS = new Set(['cash', 'qr', 'debts']);
 
 export default function Sidebar({
   role,
@@ -17,24 +19,37 @@ export default function Sidebar({
   const isAdmin = role === 'admin';
   const isAdminOrLead = role === 'admin' || role === 'team_lead';
   const showBillingTab = isAdminOrLead || Boolean(canAccessBilling);
+  const [receivedMoneyOpen, setReceivedMoneyOpen] = useState(true);
+
+  useEffect(() => {
+    if (RECEIVED_MONEY_TABS.has(currentTab)) {
+      setReceivedMoneyOpen(true);
+    }
+  }, [currentTab]);
+
+  const receivedMoneyItems = [
+    { id: 'cash', label: 'Cash', icon: '💵' },
+    { id: 'qr', label: 'QR', icon: '📱' },
+    { id: 'debts', label: 'Debts', icon: '📒' },
+  ];
+
   const menuItems = [
     ...(isAdmin ? [
       { id: 'dashboard', label: 'Dashboard', icon: '📊' },
     ] : []),
     { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
     { id: 'pending', label: 'Pending Transactions', icon: '⏳' },
-    { id: 'cash', label: 'Cash', icon: '💵' },
-    { id: 'qr', label: 'QR', icon: '📱' },
     ...(showBillingTab ? [
       { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
     ] : []),
     { id: 'card-to-card', label: 'Card to Card Payment', icon: '🔄' },
+    { id: 'wallet-to-account', label: 'Wallet to Account', icon: '🏦' },
+    { id: 'received-money-group', isGroup: true },
     { id: 'registration', label: 'Registration', icon: '🆔' },
     { id: 'attendance', label: 'Attendance', icon: '🗓️' },
     ...(isAdminOrLead ? [
       { id: 'expenses', label: 'Expenses', icon: '💸' },
     ] : []),
-    { id: 'debts', label: 'Debts', icon: '📒' },
     ...(isAdmin ? [
       { id: 'clients', label: 'Employee Management', icon: '👥' },
       { id: 'employee-details', label: 'Employee Details', icon: '🪪' },
@@ -119,38 +134,95 @@ export default function Sidebar({
 
           {/* Navigation Tabs */}
           <nav className="px-3 space-y-1">
-            {menuItems.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => handleNavClick(item.id)}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition duration-150 ${
-                  currentTab === item.id 
-                    ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30' 
-                    : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
-                }`}
-              >
-                <span className="flex items-center space-x-3">
-                  <span className="text-base">{item.icon}</span>
-                  <span>{item.label}</span>
-                </span>
-                {item.id === 'billing' && pendingApprovalsCount > 0 && isAdminOrLead && (
-                  <span
-                    title={`${pendingApprovalsCount} pending approval request(s)`}
-                    className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950 animate-pulse"
-                  >
-                    {pendingApprovalsCount}
+            {menuItems.map((item) => {
+              if (item.isGroup) {
+                const groupActive = RECEIVED_MONEY_TABS.has(currentTab);
+                return (
+                  <div key={item.id} className="pt-0.5 pb-0.5">
+                    <button
+                      type="button"
+                      aria-expanded={receivedMoneyOpen}
+                      onClick={() => setReceivedMoneyOpen((prev) => !prev)}
+                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition duration-150 cursor-pointer ${
+                        groupActive && !receivedMoneyOpen
+                          ? 'bg-indigo-600/80 text-white'
+                          : groupActive
+                            ? 'bg-slate-800/90 text-white'
+                            : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                      }`}
+                    >
+                      <span className="flex items-center space-x-3">
+                        <span className="text-base">💰</span>
+                        <span>Received Money</span>
+                      </span>
+                      <svg
+                        className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
+                          receivedMoneyOpen ? 'rotate-180' : ''
+                        }`}
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+
+                    {receivedMoneyOpen && (
+                      <div className="mt-1 ml-5 pl-3 border-l border-slate-700/80 space-y-1">
+                        {receivedMoneyItems.map((sub) => (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            onClick={() => handleNavClick(sub.id)}
+                            className={`w-full flex items-center space-x-2.5 px-3 py-2 rounded-xl text-sm font-semibold transition duration-150 cursor-pointer ${
+                              currentTab === sub.id
+                                ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30'
+                                : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
+                            }`}
+                          >
+                            <span className="text-base">{sub.icon}</span>
+                            <span>{sub.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleNavClick(item.id)}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition duration-150 ${
+                    currentTab === item.id 
+                      ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30' 
+                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
+                  }`}
+                >
+                  <span className="flex items-center space-x-3">
+                    <span className="text-base">{item.icon}</span>
+                    <span>{item.label}</span>
                   </span>
-                )}
-                {item.id === 'pending' && pendingTransactionsCount > 0 && (
-                  <span
-                    title={`${pendingTransactionsCount} pending transaction(s)`}
-                    className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950"
-                  >
-                    {pendingTransactionsCount}
-                  </span>
-                )}
-              </button>
-            ))}
+                  {item.id === 'billing' && pendingApprovalsCount > 0 && isAdminOrLead && (
+                    <span
+                      title={`${pendingApprovalsCount} pending approval request(s)`}
+                      className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950 animate-pulse"
+                    >
+                      {pendingApprovalsCount}
+                    </span>
+                  )}
+                  {item.id === 'pending' && pendingTransactionsCount > 0 && (
+                    <span
+                      title={`${pendingTransactionsCount} pending transaction(s)`}
+                      className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950"
+                    >
+                      {pendingTransactionsCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
         </div>
 

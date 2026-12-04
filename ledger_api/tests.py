@@ -2291,6 +2291,94 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(qr_wallet.data['total_balance'], 7000.0)
         self.assertEqual(len(qr_wallet.data['debt_qr_payments']), 1)
 
+    def test_bank_accounts_wallet_to_account_transfer_and_attendance_checkout(self):
+        # 1. Create two destination bank accounts and transfer money from BANKPAY Wallet
+        acc1 = self.client.post('/api/bank-accounts/', {
+            'branch': 'Vijayawada',
+            'bank_name': 'HDFC BANK',
+            'account_no': '50100123456789',
+            'ifsc_code': 'HDFC0001234',
+            'account_holder_name': 'FAST CASH ENTERPRISES',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(acc1.status_code, status.HTTP_201_CREATED)
+
+        acc2 = self.client.post('/api/bank-accounts/', {
+            'branch': 'Vijayawada',
+            'bank_name': 'ICICI BANK',
+            'account_no': '000901234567',
+            'ifsc_code': 'ICIC0000009',
+            'account_holder_name': 'MAIN ACCOUNT',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(acc2.status_code, status.HTTP_201_CREATED)
+
+        list_acc = self.client.get('/api/bank-accounts/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(list_acc.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(list_acc.data), 2)
+
+        # Top up 50,000 then transfer 18,000 to acc1
+        self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'wallet_scope': 'SWIPE',
+            'gateway': 'BANKPAY',
+            'entry_type': 'ADD',
+            'amount': '50000.00',
+        }, format='json', **self.admin_headers)
+        tr_res = self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'wallet_scope': 'SWIPE',
+            'gateway': 'BANKPAY',
+            'entry_type': 'DEDUCT',
+            'amount': '18000.00',
+            'bank_account_id': acc1.data['id'],
+        }, format='json', **self.admin_headers)
+        self.assertEqual(tr_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(tr_res.data['bank_name'], 'HDFC BANK')
+        self.assertEqual(tr_res.data['account_no'], '50100123456789')
+        self.assertEqual(tr_res.data['ifsc_code'], 'HDFC0001234')
+
+        ledger_res = self.client.get('/api/wallet-ledger/?branch=Vijayawada&entry_type=DEDUCT', **self.admin_headers)
+        self.assertEqual(ledger_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(ledger_res.data), 1)
+        self.assertEqual(float(ledger_res.data[0]['amount']), 18000.0)
+
+        # 2. Staff Attendance Check-Out (Out / Logout Time) requires Check-In first, enforces anti-proxy, and prevents duplicate check-out
+        Directory.objects.create(
+            name='Checkout Staff',
+            username='checkout_staff',
+            password='pw',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='20000.00',
+        )
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'checkout_staff',
+            'HTTP_X_DEVICE_ID': 'dev-checkout-1',
+        }
+        # Reject check-out before check-in
+        early_out = self.client.post('/api/attendance/check-out/', {'device_id': 'dev-checkout-1'}, format='json', **staff_headers)
+        self.assertEqual(early_out.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Check-in succeeds
+        in_res = self.client.post('/api/attendance/check-in/', {'status': 'PRESENT', 'device_id': 'dev-checkout-1'}, format='json', **staff_headers)
+        self.assertEqual(in_res.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(in_res.data['check_out_time'])
+
+        # Proxy device check-out blocked
+        bad_out = self.client.post('/api/attendance/check-out/', {'device_id': 'other-dev'}, format='json', HTTP_X_USER_ROLE='staff', HTTP_X_USER_BRANCH='Vijayawada', HTTP_X_USER_NAME='checkout_staff', HTTP_X_DEVICE_ID='other-dev')
+        self.assertEqual(bad_out.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Valid check-out records check_out_time
+        out_res = self.client.post('/api/attendance/check-out/', {'device_id': 'dev-checkout-1', 'remarks': 'Going home'}, format='json', **staff_headers)
+        self.assertEqual(out_res.status_code, status.HTTP_200_OK)
+        self.assertIsNotNone(out_res.data['check_out_time'])
+        self.assertEqual(out_res.data['check_out_remarks'], 'Going home')
+
+        # Duplicate check-out blocked for staff
+        dup_out = self.client.post('/api/attendance/check-out/', {'device_id': 'dev-checkout-1'}, format='json', **staff_headers)
+        self.assertEqual(dup_out.status_code, status.HTTP_400_BAD_REQUEST)
+
 
 
 

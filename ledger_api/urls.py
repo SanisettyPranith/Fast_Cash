@@ -10,6 +10,7 @@ from .views import (
     AttendanceRecordViewSet,
     ExpenseViewSet,
     CardToCardPaymentViewSet,
+    CompanyBankAccountViewSet,
     WalletLedgerEntryViewSet,
     CustomerDebtChargeViewSet,
     CustomerDebtPaymentViewSet,
@@ -36,6 +37,7 @@ router.register(r'branch-config', BranchOfficeConfigViewSet, basename='branch-co
 router.register(r'attendance', AttendanceRecordViewSet, basename='attendance')
 router.register(r'expenses', ExpenseViewSet, basename='expense')
 router.register(r'card-to-card', CardToCardPaymentViewSet, basename='card-to-card')
+router.register(r'bank-accounts', CompanyBankAccountViewSet, basename='bank-account')
 router.register(r'wallet-ledger', WalletLedgerEntryViewSet, basename='wallet-ledger')
 router.register(r'debt-charges', CustomerDebtChargeViewSet, basename='debt-charge')
 router.register(r'debt-payments', CustomerDebtPaymentViewSet, basename='debt-payment')
