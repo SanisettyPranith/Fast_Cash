@@ -39,7 +39,15 @@ export default function CardToCardPayment({
   const [walletBalances, setWalletBalances] = useState([]);
   const [activeDraftKey, setActiveDraftKey] = useState('');
   const [selectedYear, setSelectedYear] = useState('ALL');
-  const [selectedDate, setSelectedDate] = useState('');
+  const [selectedDate, setSelectedDate] = useState(() => (isAdmin ? '' : todayStr));
+  const prevIsAdminRef = useRef(isAdmin);
+  useEffect(() => {
+    if (prevIsAdminRef.current !== isAdmin) {
+      prevIsAdminRef.current = isAdmin;
+      setSelectedDate(isAdmin ? '' : todayStr);
+      setSelectedYear('ALL');
+    }
+  }, [isAdmin, todayStr]);
   const [searchQuery, setSearchQuery] = useState('');
 
   const staffOptions = useMemo(() => {
@@ -721,7 +729,7 @@ export default function CardToCardPayment({
     return (cardToCardPayments || []).filter((item) => {
       const d = String(item.date || '').slice(0, 10);
       if (!isAdmin) {
-        if (d !== todayStr) return false;
+        if (selectedDate && d !== selectedDate) return false;
         if (activeUserClean) {
           const staffClean = String(item.staff_name || '').trim().toLowerCase();
           if (staffClean !== activeUserClean && staffClean.replace(/\s+/g, '') !== activeUserCompact) {
@@ -740,7 +748,7 @@ export default function CardToCardPayment({
       }
       return true;
     });
-  }, [cardToCardPayments, isAdmin, todayStr, selectedDate, selectedYear, searchQuery, currentUser]);
+  }, [cardToCardPayments, isAdmin, selectedDate, selectedYear, searchQuery, currentUser]);
 
   const stats = useMemo(() => {
     const principal = filteredRecords.reduce((a, r) => a + (Number(r.principal_amount) || 0), 0);
@@ -847,9 +855,43 @@ export default function CardToCardPayment({
               )}
             </>
           ) : (
-            <span className="text-xs font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-lg">
-              📅 Today&apos;s Card to Card Payments ({todayStr})
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center space-x-1.5 bg-white border border-indigo-200 rounded-lg px-2.5 py-1 shadow-sm">
+                <span className="text-xs font-bold uppercase text-indigo-900">📅 Date:</span>
+                <input
+                  type="date"
+                  aria-label="Filter C2C by Date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
+                />
+                {selectedDate !== todayStr && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(todayStr)}
+                    className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
+                  >
+                    Today
+                  </button>
+                )}
+                {selectedDate && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate('')}
+                    className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded cursor-pointer"
+                  >
+                    ✕ All Dates
+                  </button>
+                )}
+              </div>
+              <span className="text-xs font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-lg">
+                {selectedDate === todayStr
+                  ? `Today's Card to Card Payments (${selectedDate})`
+                  : selectedDate
+                    ? `Card to Card Payments (${selectedDate})`
+                    : 'All Dates Card to Card Payments'}
+              </span>
+            </div>
           )}
         </div>
 
@@ -875,7 +917,7 @@ export default function CardToCardPayment({
               <th className="p-3 text-right">Principal (₹)</th>
               <th className="p-3 text-right">Cust %</th>
               <th className="p-3 text-right">Net Transfer (₹)</th>
-              {isAdmin && <th className="p-3 text-right">Our %</th>}
+              <th className="p-3 text-right">Our %</th>
               {isAdmin && <th className="p-3 text-right">Profit (₹)</th>}
               <th className="p-3 text-center">Actions</th>
             </tr>
@@ -915,11 +957,11 @@ export default function CardToCardPayment({
                       </div>
                     )}
                   </td>
-                  {isAdmin && (
-                    <td className="p-3 text-right text-slate-600">
-                      {Number(rec.our_charge_rate || 0).toFixed(2)}%
-                    </td>
-                  )}
+                  <td className="p-3 text-right text-slate-600">
+                    {rec.our_charge_rate !== undefined && rec.our_charge_rate !== null
+                      ? `${Number(rec.our_charge_rate || 0).toFixed(2)}%`
+                      : '—'}
+                  </td>
                   {isAdmin && (
                     <td className="p-3 text-right font-extrabold text-emerald-700">
                       {formatINR(rec.profit_made)}
@@ -957,7 +999,7 @@ export default function CardToCardPayment({
               ))
             ) : (
               <tr>
-                <td colSpan={isAdmin ? 11 : 9} className="p-8 text-center text-slate-400">
+                <td colSpan={isAdmin ? 11 : 10} className="p-8 text-center text-slate-400">
                   No Card to Card Payment records found.
                 </td>
               </tr>
@@ -1099,7 +1141,9 @@ export default function CardToCardPayment({
                         className="px-3 py-2 bg-white border border-indigo-300 rounded-lg text-xs font-bold text-indigo-900 disabled:bg-slate-100"
                       >
                         {subGatewayOptions.map((s) => (
-                          <option key={s.name} value={s.name}>{s.name}</option>
+                          <option key={s.name} value={s.name}>
+                            {s.name} ({Number(s.charge_percent).toFixed(2)}%)
+                          </option>
                         ))}
                       </select>
                     ) : (
@@ -1208,7 +1252,24 @@ export default function CardToCardPayment({
                   />
                 </div>
 
-                <div className="bg-blue-50 border border-blue-200 rounded-xl p-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Our Charges (%)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={ourChargeRate}
+                    onChange={(e) => {
+                      if (isAdmin) setOurChargeRate(e.target.value);
+                    }}
+                    readOnly={!isAdmin}
+                    placeholder="Auto from sub-gateway"
+                    className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold ${
+                      !isAdmin ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : ''
+                    }`}
+                  />
+                </div>
+
+                <div className="md:col-span-2 bg-blue-50 border border-blue-200 rounded-xl p-3">
                   <span className="text-[11px] font-extrabold uppercase text-blue-900 block">
                     Customer Amount (Auto After Charges)
                   </span>

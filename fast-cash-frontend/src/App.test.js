@@ -953,7 +953,7 @@ test('restricts staff from downloading CSV in BillingManager and TransactionsTab
   expect(screen.getAllByRole('button', { name: /Download.*CSV/i }).length).toBeGreaterThan(0);
 });
 
-test('restricts Team Lead to only see today\'s transactions and not previous data', () => {
+test('defaults Team Lead to today and allows viewing previous days via Calendar Date picker', () => {
   const todayStr = new Date().toISOString().split('T')[0];
   const sampleTransactions = [
     {
@@ -985,11 +985,14 @@ test('restricts Team Lead to only see today\'s transactions and not previous dat
     />
   );
 
-  // Today's transaction must be visible, past must be hidden
+  // Today's transaction must be visible by default, past hidden until date is picked
   expect(screen.getByText('Today Customer')).toBeInTheDocument();
   expect(screen.queryByText('Past Customer')).not.toBeInTheDocument();
   expect(screen.queryByText(/Filter by Month:/i)).not.toBeInTheDocument();
-  expect(screen.getByText(/Team Lead View: Today's Records Only/i)).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText(/Filter by Date/i), { target: { value: '2025-01-01' } });
+  expect(screen.getByText('Past Customer')).toBeInTheDocument();
+  expect(screen.queryByText('Today Customer')).not.toBeInTheDocument();
 
   // Also verify in BillingManager
   const sampleBilling = [
@@ -1028,7 +1031,10 @@ test('restricts Team Lead to only see today\'s transactions and not previous dat
 
   expect(screen.getByText('Today Bill Case')).toBeInTheDocument();
   expect(screen.queryByText('Past Bill Case')).not.toBeInTheDocument();
-  expect(screen.getByText(/Team Lead Scoped: Today Only/i)).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText(/Filter by Date/i), { target: { value: '2025-01-01' } });
+  expect(screen.getByText('Past Bill Case')).toBeInTheDocument();
+  expect(screen.queryByText('Today Bill Case')).not.toBeInTheDocument();
 });
 
 test('allows Admin to create Team Lead in ClientsManager with Role dropdown and displays Team Lead badge', () => {
@@ -2132,7 +2138,7 @@ test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin an
   expect(screen.getByPlaceholderText(/e\.g\. 0\.80/i).value).toBe('2.4');
   fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
 
-  // 2. Staff view: Our Chrg (%), Profit (₹), and modal profit/our-charges fields are hidden
+  // 2. Staff view: sees Our Chrg (%) and sub-gateway % (read-only), while Profit remains hidden
   rerender(
     <TransactionsTable
       transactions={sampleTransactions}
@@ -2143,20 +2149,26 @@ test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin an
     />
   );
 
-  expect(screen.queryByText('Our Chrg (%)')).not.toBeInTheDocument();
+  expect(screen.getByText('Our Chrg (%)')).toBeInTheDocument();
   expect(screen.queryByText('Profit (₹)')).not.toBeInTheDocument();
   expect(screen.queryByText(/Net Profit:/i)).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
   expect(screen.getByLabelText(/^Gateway/i)).toBeInTheDocument();
-  expect(screen.getByLabelText(/Sub-Gateway/i)).toBeInTheDocument();
+  const staffSubSelect = screen.getByLabelText(/Sub-Gateway/i);
+  expect(staffSubSelect).toBeInTheDocument();
+  expect(staffSubSelect).toHaveTextContent('N TRAVEL (1.56%)');
+  expect(staffSubSelect).toHaveTextContent('E PAY BUSINESS (2.40%)');
   expect(screen.getByTestId('save-swipe-to-wallet-btn')).toHaveTextContent(/^Save$/i);
   expect(screen.queryByLabelText(/Payment Method/i)).not.toBeInTheDocument();
-  expect(screen.queryByPlaceholderText(/e\.g\. 0\.80/i)).not.toBeInTheDocument();
+  const staffOurChargeInput = screen.getByPlaceholderText(/e\.g\. 0\.80/i);
+  expect(staffOurChargeInput).toBeInTheDocument();
+  expect(staffOurChargeInput).toHaveAttribute('readonly');
+  expect(staffOurChargeInput.value).toBe('1.56');
   expect(screen.queryByText(/Profit Made/i)).not.toBeInTheDocument();
 });
 
-test('BillingManager hides PG Charges and Profit from Staff while showing Gateway and Sub-Gateway controls', () => {
+test('BillingManager hides PG Charges and Profit from Staff while showing Our % and Sub-Gateway percentages', () => {
   const sampleCharges = [
     {
       id: 1,
@@ -2181,7 +2193,7 @@ test('BillingManager hides PG Charges and Profit from Staff while showing Gatewa
       total_profit: '80.00',
       bill_splits: [],
       swipe_splits: [
-        { id: 1, amount: 10000, gateway: 'N1 PAY', sub_gateway: 'N TRAVEL', payment_method: 'IMPS', cust_rate: 2.56 },
+        { id: 1, amount: 10000, gateway: 'N1 PAY', sub_gateway: 'N TRAVEL', payment_method: 'BANK TRANSFER', cust_rate: 2.56, orig_rate: 1.56 },
       ],
     },
   ];
@@ -2203,9 +2215,11 @@ test('BillingManager hides PG Charges and Profit from Staff while showing Gatewa
 
   fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
   expect(screen.getByLabelText(/Swipe Gateway/i)).toBeInTheDocument();
-  expect(screen.getByLabelText(/Swipe Sub-Gateway/i)).toBeInTheDocument();
-  expect(screen.queryByText('Our %')).not.toBeInTheDocument();
-  expect(screen.queryByText(/Our \/ PG/i)).not.toBeInTheDocument();
+  const billingSubSelect = screen.getByLabelText(/Swipe Sub-Gateway/i);
+  expect(billingSubSelect).toBeInTheDocument();
+  expect(billingSubSelect).toHaveTextContent('N TRAVEL (1.56%)');
+  expect(screen.getByText('Our %')).toBeInTheDocument();
+  expect(screen.getByText(/Our \/ PG/i)).toBeInTheDocument();
 });
 
 test('BillingManager 0-previous-bills approval flow: Staff sends approval request, Team Lead approves, Staff continues', async () => {
@@ -4402,7 +4416,7 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
       onReload={jest.fn()}
     />
   );
-  expect(screen.getByText(/Pending in Multiple Swipes/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/Pending in Multiple Swipes/i).length).toBeGreaterThanOrEqual(1);
   expect(screen.getByText(/Karthik \[5544\]/i)).toBeInTheDocument();
   expect(screen.getByText(/₹1,50,000\.00 \(3 splits\)/i)).toBeInTheDocument();
   expect(screen.queryByText(/power[- ]?cut/i)).not.toBeInTheDocument();
@@ -4417,7 +4431,7 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
   });
   unmountPending();
 
-  // 3. TransactionsTable: Multiple Swipes limit guard + completing splits unlocks Payout with Bank Account Details & Cash
+  // 3. TransactionsTable: Multiple Swipes limit guard + completing splits unlocks Payout without Customer Bank Account Details
   const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
   const getApiSpy = jest.spyOn(API, 'get').mockImplementation((url, cfg) => {
     if (String(url).includes('gateway-wallets') && cfg?.params?.wallet_scope === 'CASH') {
@@ -4442,7 +4456,7 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
   const alertSpy = jest.spyOn(window, 'alert').mockImplementation(() => {});
 
   try {
-    const { unmount: unmountTx } = render(
+    const { container, unmount: unmountTx } = render(
       <TransactionsTable
         transactions={[]}
         billingTransactions={[]}
@@ -4476,7 +4490,7 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
     expect(screen.getByText(/Pending in Multiple Swipes/i)).toBeInTheDocument();
     expect(screen.queryByText(/How Are You Paying the Customer\?/i)).not.toBeInTheDocument();
 
-    // Complete remaining 50,000 split & Update Splits -> Payout section unlocks with Customer Amount & Account Details
+    // Complete remaining 50,000 split & Update Splits -> Payout section unlocks without Customer Bank Account Details
     fireEvent.change(screen.getByLabelText(/Multiple Swipe Split Amount/i), { target: { value: '50000' } });
     fireEvent.click(screen.getByRole('button', { name: /\+ Add Split/i }));
     fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
@@ -4485,21 +4499,21 @@ test('Single vs Multiple Swipes enforces limit, routes incomplete swipes to Pend
     expect(await screen.findByText(/How Are You Paying the Customer\?/i)).toBeInTheDocument();
     expect(screen.getByText(/Customer Amount \(Auto\): ₹194000\.00/i)).toBeInTheDocument();
 
-    // Bank Transfer Account Details
-    fireEvent.change(screen.getByLabelText(/Account No\./i), { target: { value: '123456789012' } });
-    fireEvent.change(screen.getByLabelText(/IFSC/i), { target: { value: 'HDFC0001234' } });
-    fireEvent.change(screen.getByLabelText(/^Bank Name$/i), { target: { value: 'HDFC BANK' } });
-    fireEvent.change(screen.getByLabelText(/Account Holder Name/i), { target: { value: 'KARTHIK R' } });
+    // Customer Bank Account Details removed & Payment Method suggestions keep only BANK TRANSFER & CASH
+    expect(screen.queryByText(/Customer Bank Account Details/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Account No\./i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/IFSC/i)).not.toBeInTheDocument();
+    const datalistOpts = Array.from(container.querySelectorAll('#swipe-payment-method-options option')).map((o) => o.value);
+    expect(datalistOpts).toEqual(['BANK TRANSFER', 'CASH']);
+
     fireEvent.click(screen.getByRole('button', { name: /Confirm Payout & Finish/i }));
 
     await waitFor(() => expect(patchAxiosSpy).toHaveBeenCalledTimes(2));
     expect(patchAxiosSpy.mock.calls[1][1].payout_splits[0]).toEqual(
       expect.objectContaining({
         gateway: 'BANKPAY',
-        account_no: '123456789012',
-        ifsc: 'HDFC0001234',
-        bank_name: 'HDFC BANK',
-        account_holder_name: 'KARTHIK R',
+        payment_method: 'BANK TRANSFER',
+        amount: 194000,
       })
     );
     unmountTx();
@@ -4862,6 +4876,79 @@ test('Sidebar includes QR tab and QrManager tracks Central QR inflows, bill char
     getSpy.mockRestore();
     getApiSpy.mockRestore();
   }
+});
+
+test('Staff can view previous days via calendar date picker and PendingTransactions shows separate Bill Due Pay & Bill Swipe cards at top', () => {
+  const PendingTransactions = require('./components/PendingTransactions').default;
+  const todayStr = new Date().toISOString().split('T')[0];
+
+  // 1. Staff views today by default and selects previous date in calendar in TransactionsTable
+  const { unmount: unmountTx } = render(
+    <TransactionsTable
+      transactions={[
+        { id: 1, date: todayStr, client_name: 'NITHIN', customer_name: 'Staff Today Cust', amount: '10000.00', branch: 'Vijayawada' },
+        { id: 2, date: '2026-11-20', client_name: 'NITHIN', customer_name: 'Staff Prev Cust', amount: '20000.00', branch: 'Vijayawada' },
+      ]}
+      currentSheet="Vijayawada"
+      role="staff"
+      currentUser="NITHIN"
+      reloadData={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText('Staff Today Cust')).toBeInTheDocument();
+  expect(screen.queryByText('Staff Prev Cust')).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText(/Filter by Date/i), { target: { value: '2026-11-20' } });
+  expect(screen.getByText('Staff Prev Cust')).toBeInTheDocument();
+  expect(screen.queryByText('Staff Today Cust')).not.toBeInTheDocument();
+  unmountTx();
+
+  // 2. PendingTransactions shows separate summary cards at top for Bill Due Pay & Bill Swipe
+  render(
+    <PendingTransactions
+      drafts={[]}
+      transactions={[]}
+      billingTransactions={[
+        {
+          id: 901,
+          date: '2026-12-03',
+          employee_name: 'G SANDEEP',
+          customer_name: 'BILL DUE CUST',
+          total_bill_amount: '100000.00',
+          total_paid_amount: '75000.00',
+          pending_amount: '25000.00',
+          total_swipe_amount: '40000.00',
+          bill_splits: [{ id: 1, amount: 75000, gateway: 'BANKPAY' }],
+          swipe_splits: [{ id: 1, amount: 40000, gateway: 'BANKPAY', cust_rate: 2 }],
+        },
+        {
+          id: 902,
+          date: '2026-12-03',
+          employee_name: 'G SANDEEP',
+          customer_name: 'BILL SWIPE CUST',
+          total_bill_amount: '30000.00',
+          total_paid_amount: '30000.00',
+          pending_amount: '0.00',
+          total_swipe_amount: '0.00',
+          bill_splits: [{ id: 2, amount: 30000, gateway: 'BANKPAY' }],
+          swipe_splits: [],
+        },
+      ]}
+      activeBranch="Vijayawada"
+      role="staff"
+      canAccessBilling={true}
+      onResume={jest.fn()}
+      onReload={jest.fn()}
+    />
+  );
+
+  const summaryGrid = screen.getByTestId('pending-summary-cards-grid');
+  expect(summaryGrid).toBeInTheDocument();
+  const billDueCard = screen.getByTestId('pending-bill-due-card');
+  const billSwipeCard = screen.getByTestId('pending-bill-swipe-card');
+  expect(billDueCard).toHaveTextContent('₹25,000.00');
+  expect(billSwipeCard).toHaveTextContent('₹90,000.00');
 });
 
 

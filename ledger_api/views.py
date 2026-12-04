@@ -666,9 +666,8 @@ class TransactionViewSet(viewsets.ModelViewSet):
         queryset = Transaction.objects.all().order_by('-date', '-id')
         role, user_branch, username = get_requester_info(self.request)
 
-        # Scoping for Staff & Team Lead: Today only & own transactions when username is provided
+        # Scoping for Staff & Team Lead: branch-locked (for staff) & own transactions across dates
         if role in ['staff', 'team_lead']:
-            queryset = queryset.filter(date=datetime.date.today())
             if role == 'staff':
                 assigned_branch = user_branch or self.request.query_params.get('branch')
                 if assigned_branch:
@@ -678,6 +677,15 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 if branch:
                     queryset = queryset.filter(branch__iexact=branch)
             queryset = filter_queryset_by_user_field(queryset, 'client_name', username)
+            month = self.request.query_params.get('month')
+            if month:
+                queryset = queryset.filter(date__month=month)
+            year = self.request.query_params.get('year')
+            if year:
+                queryset = queryset.filter(date__year=year)
+            date_param = self.request.query_params.get('date')
+            if date_param:
+                queryset = queryset.filter(date=date_param)
             return queryset
 
         # Admin / general requester: full historical and month/year filtering
@@ -1251,9 +1259,8 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
         if role == 'staff' and not resolve_user_billing_access(role, username):
             return BillingTransaction.objects.none()
 
-        # Scoping for Staff & Team Lead: Today only & own transactions when username is provided
+        # Scoping for Staff & Team Lead: branch-locked (for staff) & own transactions across dates
         if role in ['staff', 'team_lead']:
-            queryset = queryset.filter(date=datetime.date.today())
             if role == 'staff':
                 assigned_branch = user_branch or self.request.query_params.get('branch')
                 if assigned_branch:
@@ -1263,6 +1270,15 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 if branch:
                     queryset = queryset.filter(branch__iexact=branch)
             queryset = filter_queryset_by_user_field(queryset, 'employee_name', username)
+            month = self.request.query_params.get('month')
+            if month:
+                queryset = queryset.filter(date__month=month)
+            year = self.request.query_params.get('year')
+            if year:
+                queryset = queryset.filter(date__year=year)
+            date_param = self.request.query_params.get('date')
+            if date_param:
+                queryset = queryset.filter(date=date_param)
             status_param = self.request.query_params.get('status')
             if status_param:
                 queryset = queryset.filter(bill_status__iexact=status_param)
@@ -2332,10 +2348,21 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         role, user_branch, _ = get_requester_info(self.request)
 
         if role in ('staff', 'team_lead'):
-            qs = qs.filter(expense_date=datetime.date.today())
             branch = user_branch if role == 'staff' else (self.request.query_params.get('branch') or user_branch)
             if branch:
                 qs = qs.filter(branch__iexact=branch)
+            year = self.request.query_params.get('year')
+            if year:
+                qs = qs.filter(expense_date__year=year)
+            month = self.request.query_params.get('month')
+            if month:
+                qs = qs.filter(expense_date__month=month)
+            date_param = self.request.query_params.get('date')
+            if date_param:
+                qs = qs.filter(expense_date=date_param)
+            status_param = self.request.query_params.get('status')
+            if status_param:
+                qs = qs.filter(status__iexact=status_param)
             return qs
 
         branch = self.request.query_params.get('branch')
@@ -3179,11 +3206,16 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         qs = CardToCardPayment.objects.all().order_by('-date', '-id')
         role, user_branch, username = get_requester_info(self.request)
         if role in ('staff', 'team_lead'):
-            qs = qs.filter(date=datetime.date.today())
             branch = user_branch if role == 'staff' else self.request.query_params.get('branch')
             if branch:
                 qs = qs.filter(branch__iexact=branch)
             qs = filter_queryset_by_user_field(qs, 'staff_name', username)
+            year = self.request.query_params.get('year')
+            if year:
+                qs = qs.filter(date__year=year)
+            date_param = self.request.query_params.get('date')
+            if date_param:
+                qs = qs.filter(date=date_param)
             return qs
 
         branch = self.request.query_params.get('branch')
@@ -3533,7 +3565,6 @@ class PendingTransactionDraftViewSet(viewsets.ModelViewSet):
         branch_param = (self.request.query_params.get('branch') or '').strip()
 
         if role in ('staff', 'team_lead'):
-            qs = qs.filter(date=datetime.date.today())
             assigned_branch = user_branch if role == 'staff' else (branch_param or user_branch)
             if assigned_branch:
                 qs = qs.filter(branch__iexact=assigned_branch)
@@ -3543,6 +3574,9 @@ class PendingTransactionDraftViewSet(viewsets.ModelViewSet):
                 for tok in tokens:
                     user_q |= models.Q(username__iexact=tok) | models.Q(staff_name__iexact=tok)
                 qs = qs.filter(user_q)
+            date_param = self.request.query_params.get('date')
+            if date_param:
+                qs = qs.filter(date=date_param)
             return qs
 
         if branch_param:

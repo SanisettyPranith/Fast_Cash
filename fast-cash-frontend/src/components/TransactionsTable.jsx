@@ -38,9 +38,17 @@ export default function TransactionsTable({
   const [uploading, setUploading] = useState(false);
 
   // Calendar Date & Year Filter State
-  const [selectedYear, setSelectedYear] = useState('ALL');
-  const [selectedDate, setSelectedDate] = useState('');
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const [selectedYear, setSelectedYear] = useState('ALL');
+  const [selectedDate, setSelectedDate] = useState(() => (role === 'admin' ? '' : todayStr));
+  const prevRoleRef = useRef(role);
+  useEffect(() => {
+    if (prevRoleRef.current !== role) {
+      prevRoleRef.current = role;
+      setSelectedDate(role === 'admin' ? '' : todayStr);
+      setSelectedYear('ALL');
+    }
+  }, [role, todayStr]);
   const [entryDate, setEntryDate] = useState(todayStr);
 
   // Dynamic staff members based strictly on staff created in Staff Manager for this branch + current logged-in user
@@ -79,7 +87,7 @@ export default function TransactionsTable({
     return Array.from(years).sort().reverse();
   }, [transactions]);
 
-  // Filtered transactions based on role (Staff & Team Lead: Today only & own entries; Admin: calendar date or selected year)
+  // Filtered transactions based on role (Staff & Team Lead: calendar date + own entries; Admin: calendar date or selected year)
   const filteredTransactions = useMemo(() => {
     const activeUserClean = String(currentUser || '').trim().toLowerCase();
     const activeUserCompact = activeUserClean.replace(/\s+/g, '');
@@ -87,7 +95,7 @@ export default function TransactionsTable({
     const loginUserCompact = loginUserClean.replace(/\s+/g, '');
     if (role === 'staff' || role === 'team_lead') {
       return (transactions || []).filter((tx) => {
-        if (tx.date !== todayStr) return false;
+        if (selectedDate && tx.date !== selectedDate) return false;
         if (activeUserClean || loginUserClean) {
           const txOwner = String(tx.client_name || '').trim().toLowerCase();
           const txOwnerCompact = txOwner.replace(/\s+/g, '');
@@ -108,7 +116,7 @@ export default function TransactionsTable({
       if (selectedYear !== 'ALL' && y !== selectedYear) return false;
       return true;
     });
-  }, [transactions, selectedDate, selectedYear, role, todayStr, currentUser, loginUsername]);
+  }, [transactions, selectedDate, selectedYear, role, currentUser, loginUsername]);
 
   // Stats for the currently selected month / view
   const monthStats = useMemo(() => {
@@ -160,30 +168,18 @@ export default function TransactionsTable({
   const [payoutMode, setPayoutMode] = useState('full'); // 'full' | 'partial'
   const [payoutCategory, setPayoutCategory] = useState('BANK_TRANSFER'); // 'BANK_TRANSFER' | 'CASH'
   const [fullPayoutGateway, setFullPayoutGateway] = useState('');
-  const [payoutAccountNo, setPayoutAccountNo] = useState('');
-  const [payoutIfsc, setPayoutIfsc] = useState('');
-  const [payoutBankName, setPayoutBankName] = useState('');
-  const [payoutHolderName, setPayoutHolderName] = useState('');
   const [payoutSplits, setPayoutSplits] = useState([]);
   const [splitDraftCategory, setSplitDraftCategory] = useState('BANK_TRANSFER');
   const [splitDraftGateway, setSplitDraftGateway] = useState('BANKPAY');
-  const [splitDraftMethod, setSplitDraftMethod] = useState('IMPS');
+  const [splitDraftMethod, setSplitDraftMethod] = useState('BANK TRANSFER');
   const [splitDraftAmount, setSplitDraftAmount] = useState('');
-  const [splitDraftAccountNo, setSplitDraftAccountNo] = useState('');
-  const [splitDraftIfsc, setSplitDraftIfsc] = useState('');
-  const [splitDraftBankName, setSplitDraftBankName] = useState('');
-  const [splitDraftHolderName, setSplitDraftHolderName] = useState('');
 
   // Pending Payout Quick-Pay Modal State
   const [pendingModalTx, setPendingModalTx] = useState(null);
   const [pendingPayCategory, setPendingPayCategory] = useState('BANK_TRANSFER');
   const [pendingPayGateway, setPendingPayGateway] = useState('N1 PAY');
-  const [pendingPayMethod, setPendingPayMethod] = useState('IMPS');
+  const [pendingPayMethod, setPendingPayMethod] = useState('BANK TRANSFER');
   const [pendingPayAmount, setPendingPayAmount] = useState('');
-  const [pendingPayAccountNo, setPendingPayAccountNo] = useState('');
-  const [pendingPayIfsc, setPendingPayIfsc] = useState('');
-  const [pendingPayBankName, setPendingPayBankName] = useState('');
-  const [pendingPayHolderName, setPendingPayHolderName] = useState('');
   const [pendingPaySaving, setPendingPaySaving] = useState(false);
   const [pendingPayError, setPendingPayError] = useState('');
 
@@ -700,19 +696,13 @@ export default function TransactionsTable({
       : String(splitDraftGateway || paymentMode || 'BANKPAY').trim().toUpperCase();
     const pm = isCashPart
       ? 'CASH'
-      : String(splitDraftMethod || payoutDest || 'IMPS').trim().toUpperCase();
+      : String(splitDraftMethod || payoutDest || 'BANK TRANSFER').trim().toUpperCase();
     const partEntry = {
       gateway: gw,
       payment_method: pm,
       amount: Number(amt.toFixed(2)),
       date: todayStr,
     };
-    if (!isCashPart) {
-      if (splitDraftAccountNo.trim()) partEntry.account_no = splitDraftAccountNo.trim();
-      if (splitDraftIfsc.trim()) partEntry.ifsc = splitDraftIfsc.trim().toUpperCase();
-      if (splitDraftBankName.trim()) partEntry.bank_name = splitDraftBankName.trim().toUpperCase();
-      if (splitDraftHolderName.trim()) partEntry.account_holder_name = splitDraftHolderName.trim();
-    }
     setPayoutSplits((prev) => [...prev, partEntry]);
     if (!payoutDest && pm) {
       setPayoutDest(pm);
@@ -811,19 +801,11 @@ export default function TransactionsTable({
     setPayoutMode('full');
     setPayoutCategory('BANK_TRANSFER');
     setFullPayoutGateway('');
-    setPayoutAccountNo('');
-    setPayoutIfsc('');
-    setPayoutBankName('');
-    setPayoutHolderName('');
     setPayoutSplits([]);
     setSplitDraftCategory('BANK_TRANSFER');
     setSplitDraftGateway(defaultGw || 'BANKPAY');
-    setSplitDraftMethod('IMPS');
+    setSplitDraftMethod('BANK TRANSFER');
     setSplitDraftAmount('');
-    setSplitDraftAccountNo('');
-    setSplitDraftIfsc('');
-    setSplitDraftBankName('');
-    setSplitDraftHolderName('');
     setEntryDate(todayStr);
     setClientName((currentUser || '').trim() || branchStaffOptions[0] || '');
     autoFilledRef.current = {
@@ -913,10 +895,6 @@ export default function TransactionsTable({
           : 'BANK_TRANSFER'
       );
       setFullPayoutGateway(firstSplit?.gateway || tx.payment_mode || '');
-      setPayoutAccountNo(firstSplit?.account_no || '');
-      setPayoutIfsc(firstSplit?.ifsc || '');
-      setPayoutBankName(firstSplit?.bank_name || '');
-      setPayoutHolderName(firstSplit?.account_holder_name || '');
     }
 
     setShowModal(true);
@@ -962,7 +940,7 @@ export default function TransactionsTable({
       setFullPayoutGateway(f.fullPayoutGateway || '');
       setPayoutSplits(Array.isArray(f.payoutSplits) ? f.payoutSplits : []);
       setSplitDraftGateway(f.splitDraftGateway || f.paymentMode || 'BANKPAY');
-      setSplitDraftMethod(f.splitDraftMethod || 'IMPS');
+      setSplitDraftMethod(f.splitDraftMethod || 'BANK TRANSFER');
       setSplitDraftAmount(f.splitDraftAmount || '');
       setSavedSwipeTxId(f.savedSwipeTxId || null);
       setWalletCreditSummary(f.walletCreditSummary || null);
@@ -1100,12 +1078,8 @@ export default function TransactionsTable({
     setPendingModalTx(tx);
     setPendingPayCategory('BANK_TRANSFER');
     setPendingPayGateway(defaultGw);
-    setPendingPayMethod(tx.payout_dest || 'IMPS');
+    setPendingPayMethod(tx.payout_dest || 'BANK TRANSFER');
     setPendingPayAmount(rem > 0 ? rem.toFixed(2) : '');
-    setPendingPayAccountNo('');
-    setPendingPayIfsc('');
-    setPendingPayBankName('');
-    setPendingPayHolderName('');
     setPendingPayError('');
   };
 
@@ -1127,12 +1101,6 @@ export default function TransactionsTable({
         amount: amt,
         date: todayStr || new Date().toISOString().split('T')[0],
       };
-      if (!isCashPending) {
-        if (pendingPayAccountNo.trim()) pendingPayload.account_no = pendingPayAccountNo.trim();
-        if (pendingPayIfsc.trim()) pendingPayload.ifsc = pendingPayIfsc.trim().toUpperCase();
-        if (pendingPayBankName.trim()) pendingPayload.bank_name = pendingPayBankName.trim().toUpperCase();
-        if (pendingPayHolderName.trim()) pendingPayload.account_holder_name = pendingPayHolderName.trim();
-      }
       await addTransactionPayout(pendingModalTx.id, pendingPayload);
       setPendingModalTx(null);
       if (reloadData) await reloadData();
@@ -1470,14 +1438,10 @@ export default function TransactionsTable({
         if (custAmtNum > 0) {
           const fullSplit = {
             gateway: chosenGw,
-            payment_method: String(payoutDest || 'IMPS').trim().toUpperCase(),
+            payment_method: String(payoutDest || 'BANK TRANSFER').trim().toUpperCase(),
             amount: Number(custAmtNum.toFixed(2)),
             date: todayStr || new Date().toISOString().split('T')[0],
           };
-          if (payoutAccountNo.trim()) fullSplit.account_no = payoutAccountNo.trim();
-          if (payoutIfsc.trim()) fullSplit.ifsc = payoutIfsc.trim().toUpperCase();
-          if (payoutBankName.trim()) fullSplit.bank_name = payoutBankName.trim().toUpperCase();
-          if (payoutHolderName.trim()) fullSplit.account_holder_name = payoutHolderName.trim();
           finalPayoutSplits = [fullSplit];
         }
       }
@@ -1492,16 +1456,10 @@ export default function TransactionsTable({
             : String(splitDraftGateway || paymentMode || 'BANKPAY').trim().toUpperCase(),
           payment_method: isCashDraft
             ? 'CASH'
-            : String(splitDraftMethod || payoutDest || 'IMPS').trim().toUpperCase(),
+            : String(splitDraftMethod || payoutDest || 'BANK TRANSFER').trim().toUpperCase(),
           amount: Number(draftAmt.toFixed(2)),
           date: todayStr || new Date().toISOString().split('T')[0],
         };
-        if (!isCashDraft) {
-          if (splitDraftAccountNo.trim()) draftSplit.account_no = splitDraftAccountNo.trim();
-          if (splitDraftIfsc.trim()) draftSplit.ifsc = splitDraftIfsc.trim().toUpperCase();
-          if (splitDraftBankName.trim()) draftSplit.bank_name = splitDraftBankName.trim().toUpperCase();
-          if (splitDraftHolderName.trim()) draftSplit.account_holder_name = splitDraftHolderName.trim();
-        }
         finalPayoutSplits.push(draftSplit);
       }
     }
@@ -1919,33 +1877,63 @@ export default function TransactionsTable({
           </div>
         </div>
       ) : (
-        /* Staff Today-Only Banner */
+        /* Staff & Team Lead Calendar Date Filter Bar */
         <div className="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center space-x-2">
-            <span className="font-bold text-indigo-900 flex items-center space-x-1.5">
-              <span>📅</span>
-              <span>Today&apos;s Ledger Entries ({new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}):</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center space-x-1.5 bg-white border border-indigo-200 rounded-lg px-2.5 py-1 shadow-sm">
+              <span className="text-xs font-bold uppercase tracking-wider text-indigo-900 flex items-center space-x-1">
+                <span>📅</span>
+                <span>Calendar Date:</span>
+              </span>
+              <input
+                type="date"
+                aria-label="Filter by Date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
+              />
+              {selectedDate !== todayStr && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayStr)}
+                  className="ml-1 text-[11px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
+                  title="Jump to today's entries"
+                >
+                  Today
+                </button>
+              )}
+              {selectedDate && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate('')}
+                  className="ml-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
+                  title="Show all dates"
+                >
+                  ✕ All Dates
+                </button>
+              )}
+            </div>
+            <span className="font-bold text-indigo-900">
+              {selectedDate === todayStr
+                ? `Today's Ledger Entries (${selectedDate})`
+                : selectedDate
+                  ? `Ledger Entries (${selectedDate})`
+                  : 'All Dates Ledger Entries'}
             </span>
             <span className="font-bold text-indigo-700 bg-white border border-indigo-200 px-2.5 py-0.5 rounded-md shadow-sm">
               {monthStats.count} {monthStats.count === 1 ? 'Record' : 'Records'}
             </span>
             <span className="text-slate-600">• Volume: <strong className="text-slate-900">₹{monthStats.volume.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-            {isAdmin && (
-              <span className="text-slate-600">• Net Profit: <strong className="text-emerald-700 font-bold">₹{monthStats.profit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-            )}
           </div>
 
           <div className="flex items-center space-x-2">
-            <span className="text-[11px] font-semibold text-indigo-600 bg-white border border-indigo-200/80 px-2.5 py-1 rounded-lg">
-              {role === 'team_lead' ? "🔒 Team Lead View: Today's Records Only" : "🔒 Staff View: Today's Records Only"}
-            </span>
             {role === 'team_lead' && filteredTransactions.length > 0 && (
               <button
                 onClick={handleDownloadCSV}
                 className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-100/80 border border-indigo-200/70 px-2.5 py-1 rounded-lg transition"
               >
                 <span>📥</span>
-                <span>Download Today&apos;s CSV</span>
+                <span>Download CSV</span>
               </button>
             )}
           </div>
@@ -1964,7 +1952,7 @@ export default function TransactionsTable({
               <th className="p-3">Gateway / Sub-Gateway</th>
               <th className="p-3">Principal</th>
               <th className="p-3">Cust Chrg (%)</th>
-              {isAdmin && <th className="p-3">Our Chrg (%)</th>}
+              <th className="p-3">Our Chrg (%)</th>
               {isAdmin && <th className="p-3">Profit (₹)</th>}
               <th className="p-3">Bank / Network</th>
               <th className="p-3">Payment Method</th>
@@ -2076,9 +2064,7 @@ export default function TransactionsTable({
                     ₹{Number(tx.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
                   <td className="p-3">{tx.rate !== undefined && tx.rate !== null && tx.rate !== '' ? `${tx.rate}%` : '—'}</td>
-                  {isAdmin && (
-                    <td className="p-3">{tx.original_charges !== undefined && tx.original_charges !== null && tx.original_charges !== '' ? `${tx.original_charges}%` : '—'}</td>
-                  )}
+                  <td className="p-3">{tx.original_charges !== undefined && tx.original_charges !== null && tx.original_charges !== '' ? `${tx.original_charges}%` : '—'}</td>
                   {isAdmin && (
                     <td className="p-3 font-bold text-emerald-600">
                       ₹{Number(tx.profit_made || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -2127,7 +2113,7 @@ export default function TransactionsTable({
               ))
             ) : (
               <tr>
-                <td colSpan={isAdmin ? 13 : 11} className="text-center py-12 text-slate-400">
+                <td colSpan={isAdmin ? 13 : 12} className="text-center py-12 text-slate-400">
                   <p className="font-semibold text-slate-600">
                     No ledger entries found for {selectedDate ? selectedDate : `${selectedYear !== 'ALL' ? selectedYear + ' ' : ''}${currentSheet}`}.
                   </p>
@@ -2471,24 +2457,27 @@ export default function TransactionsTable({
                   />
                 </div>
 
-                {/* Our Charges (%) - Admin Only */}
-                {isAdmin && (
-                  <div>
-                    <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                      Our / Original Charges (%)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={originalChargesRate}
-                      onChange={(e) => setOriginalChargesRate(e.target.value)}
-                      onWheel={(e) => e.currentTarget.blur()}
-                      placeholder="e.g. 0.80"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      required
-                    />
-                  </div>
-                )}
+                {/* Our Charges (%) - Visible to All Roles (read-only for Staff/Team Lead) */}
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                    Our / Original Charges (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={originalChargesRate}
+                    onChange={(e) => {
+                      if (isAdmin) setOriginalChargesRate(e.target.value);
+                    }}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    readOnly={!isAdmin}
+                    placeholder="e.g. 0.80"
+                    className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                      !isAdmin ? 'bg-slate-100 text-slate-700 font-semibold cursor-not-allowed' : ''
+                    }`}
+                    required={isAdmin}
+                  />
+                </div>
 
                 {/* Gateway (1st Dropdown) & Sub-Gateway (2nd Cascading Dropdown) */}
                 <div>
@@ -2508,14 +2497,13 @@ export default function TransactionsTable({
                       const match = (platformCharges || []).find(
                         (p) => String(p.name).trim().toUpperCase() === String(opt).trim().toUpperCase()
                       );
-                      const feeText =
-                        isAdmin && match
-                          ? match.charge_type === 'percent'
-                            ? ` (${match.charge_value}%)`
-                            : Number(match.charge_value) > 0
-                              ? ` (₹${Number(match.charge_value).toFixed(2)} IMPS)`
-                              : ''
-                          : '';
+                      const feeText = match
+                        ? match.charge_type === 'percent'
+                          ? ` (${match.charge_value}%)`
+                          : Number(match.charge_value) > 0
+                            ? ` (₹${Number(match.charge_value).toFixed(2)} IMPS)`
+                            : ''
+                        : '';
                       return (
                         <option key={opt} value={opt}>
                           {opt}{feeText}
@@ -2541,7 +2529,7 @@ export default function TransactionsTable({
                     {subGatewayOptions.length > 0 ? (
                       subGatewayOptions.map((sub) => (
                         <option key={sub.name} value={sub.name}>
-                          {sub.name}{isAdmin ? ` (${Number(sub.charge_percent).toFixed(2)}%)` : ''}
+                          {sub.name} ({Number(sub.charge_percent).toFixed(2)}%)
                         </option>
                       ))
                     ) : (
@@ -2549,7 +2537,7 @@ export default function TransactionsTable({
                     )}
                   </select>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    {isAdmin
+                    {subGatewayOptions.length > 0
                       ? 'Selecting a sub-gateway auto-fills Our Charges (%).'
                       : `Sub-options available under ${paymentMode}.`}
                   </p>
@@ -2821,7 +2809,7 @@ export default function TransactionsTable({
                         💸 How Are You Paying the Customer?
                       </h4>
                       <p className="text-[11px] text-slate-600">
-                        Select Cash (debits Cash Page) or Bank Transfer (debits Website Wallet &amp; records Bank Account Details).
+                        Select Cash (debits Cash Page) or Bank Transfer (debits Website Wallet).
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2871,7 +2859,7 @@ export default function TransactionsTable({
                             onClick={() => {
                               setPayoutCategory('BANK_TRANSFER');
                               if (String(payoutDest || '').trim().toUpperCase() === 'CASH') {
-                                setPayoutDest('IMPS');
+                                setPayoutDest('BANK TRANSFER');
                               }
                             }}
                             className={`px-3 py-1.5 rounded-md text-xs font-extrabold transition cursor-pointer ${
@@ -2947,81 +2935,13 @@ export default function TransactionsTable({
                                 list="swipe-payment-method-options"
                                 value={payoutDest}
                                 onChange={(e) => setPayoutDest(e.target.value)}
-                                placeholder="e.g. IMPS, NEFT, UPI, Bank Transfer"
+                                placeholder="e.g. BANK TRANSFER, CASH"
                                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium"
                               />
                               <datalist id="swipe-payment-method-options">
-                                <option value="IMPS" />
-                                <option value="NEFT" />
-                                <option value="RTGS" />
-                                <option value="UPI" />
                                 <option value="BANK TRANSFER" />
+                                <option value="CASH" />
                               </datalist>
-                            </div>
-                          </div>
-
-                          {/* Customer Bank Account Details */}
-                          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
-                            <span className="block text-[11px] font-extrabold uppercase text-slate-700">
-                              Customer Bank Account Details
-                            </span>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
-                              <div>
-                                <label htmlFor="payoutAccountNoInput" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                                  Account No.
-                                </label>
-                                <input
-                                  id="payoutAccountNoInput"
-                                  aria-label="Account No."
-                                  type="text"
-                                  value={payoutAccountNo}
-                                  onChange={(e) => setPayoutAccountNo(e.target.value)}
-                                  placeholder="Enter account number"
-                                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono bg-white"
-                                />
-                              </div>
-                              <div>
-                                <label htmlFor="payoutIfscInput" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                                  IFSC
-                                </label>
-                                <input
-                                  id="payoutIfscInput"
-                                  aria-label="IFSC"
-                                  type="text"
-                                  value={payoutIfsc}
-                                  onChange={(e) => setPayoutIfsc(e.target.value.toUpperCase())}
-                                  placeholder="e.g. HDFC0001234"
-                                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono uppercase bg-white"
-                                />
-                              </div>
-                              <div>
-                                <label htmlFor="payoutBankNameInput" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                                  Bank Name
-                                </label>
-                                <input
-                                  id="payoutBankNameInput"
-                                  aria-label="Bank Name"
-                                  type="text"
-                                  value={payoutBankName}
-                                  onChange={(e) => setPayoutBankName(e.target.value.toUpperCase())}
-                                  placeholder="e.g. HDFC BANK"
-                                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs uppercase bg-white"
-                                />
-                              </div>
-                              <div>
-                                <label htmlFor="payoutHolderNameInput" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                                  Account Holder Name
-                                </label>
-                                <input
-                                  id="payoutHolderNameInput"
-                                  aria-label="Account Holder Name"
-                                  type="text"
-                                  value={payoutHolderName}
-                                  onChange={(e) => setPayoutHolderName(e.target.value)}
-                                  placeholder="Account holder name"
-                                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs uppercase bg-white"
-                                />
-                              </div>
                             </div>
                           </div>
                         </div>
@@ -3115,15 +3035,12 @@ export default function TransactionsTable({
                                   setSplitDraftMethod(e.target.value);
                                   setPayoutDest(e.target.value);
                                 }}
-                                placeholder="IMPS / UPI"
+                                placeholder="BANK TRANSFER / CASH"
                                 className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
                               />
                               <datalist id="swipe-payment-method-options">
-                                <option value="IMPS" />
-                                <option value="NEFT" />
-                                <option value="RTGS" />
-                                <option value="UPI" />
                                 <option value="BANK TRANSFER" />
+                                <option value="CASH" />
                               </datalist>
                             </div>
                           </>
@@ -3167,43 +3084,6 @@ export default function TransactionsTable({
                           + Add Payment
                         </button>
                       </div>
-
-                      {splitDraftCategory === 'BANK_TRANSFER' && (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                          <input
-                            type="text"
-                            aria-label="Part Account No."
-                            value={splitDraftAccountNo}
-                            onChange={(e) => setSplitDraftAccountNo(e.target.value)}
-                            placeholder="Account No."
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
-                          />
-                          <input
-                            type="text"
-                            aria-label="Part IFSC"
-                            value={splitDraftIfsc}
-                            onChange={(e) => setSplitDraftIfsc(e.target.value.toUpperCase())}
-                            placeholder="IFSC Code"
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs font-mono uppercase"
-                          />
-                          <input
-                            type="text"
-                            aria-label="Part Bank Name"
-                            value={splitDraftBankName}
-                            onChange={(e) => setSplitDraftBankName(e.target.value.toUpperCase())}
-                            placeholder="Bank Name"
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-                          />
-                          <input
-                            type="text"
-                            aria-label="Part Account Holder Name"
-                            value={splitDraftHolderName}
-                            onChange={(e) => setSplitDraftHolderName(e.target.value)}
-                            placeholder="Account Holder Name"
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-                          />
-                        </div>
-                      )}
 
                       {/* Added Payouts List */}
                       {payoutSplits.length > 0 && (
@@ -3444,40 +3324,13 @@ export default function TransactionsTable({
                       list="swipe-payment-method-options"
                       value={pendingPayMethod}
                       onChange={(e) => setPendingPayMethod(e.target.value)}
-                      placeholder="e.g. IMPS, NEFT, UPI"
+                      placeholder="e.g. BANK TRANSFER, CASH"
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold focus:ring-2 focus:ring-indigo-500"
                     />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={pendingPayAccountNo}
-                      onChange={(e) => setPendingPayAccountNo(e.target.value)}
-                      placeholder="Account No."
-                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
-                    />
-                    <input
-                      type="text"
-                      value={pendingPayIfsc}
-                      onChange={(e) => setPendingPayIfsc(e.target.value.toUpperCase())}
-                      placeholder="IFSC"
-                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono uppercase"
-                    />
-                    <input
-                      type="text"
-                      value={pendingPayBankName}
-                      onChange={(e) => setPendingPayBankName(e.target.value.toUpperCase())}
-                      placeholder="Bank Name"
-                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-                    />
-                    <input
-                      type="text"
-                      value={pendingPayHolderName}
-                      onChange={(e) => setPendingPayHolderName(e.target.value)}
-                      placeholder="Account Holder Name"
-                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs uppercase"
-                    />
+                    <datalist id="swipe-payment-method-options">
+                      <option value="BANK TRANSFER" />
+                      <option value="CASH" />
+                    </datalist>
                   </div>
                 </>
               )}
@@ -3612,7 +3465,7 @@ export default function TransactionsTable({
                     >
                       {modalSubOpts.map((sub) => (
                         <option key={sub.name} value={sub.name}>
-                          {sub.name}{isAdmin ? ` (${Number(sub.charge_percent).toFixed(2)}%)` : ''}
+                          {sub.name} ({Number(sub.charge_percent).toFixed(2)}%)
                         </option>
                       ))}
                     </select>

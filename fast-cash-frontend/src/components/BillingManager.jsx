@@ -52,9 +52,18 @@ export default function BillingManager({
   const isAdmin = role === 'admin';
   const hasBillingAccess = role !== 'staff' || Boolean(canAccessBilling);
   const canApprove = role === 'admin' || role === 'team_lead';
+  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
   // Filters state
   const [selectedYear, setSelectedYear] = useState('ALL');
-  const [selectedDate, setSelectedDate] = useState('');
+  const [selectedDate, setSelectedDate] = useState(() => (role === 'admin' ? '' : todayStr));
+  const prevRoleRef = useRef(role);
+  useEffect(() => {
+    if (prevRoleRef.current !== role) {
+      prevRoleRef.current = role;
+      setSelectedDate(role === 'admin' ? '' : todayStr);
+      setSelectedYear('ALL');
+    }
+  }, [role, todayStr]);
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL, PENDING, COMPLETED
   const [searchQuery, setSearchQuery] = useState('');
   const [walletBalances, setWalletBalances] = useState([]);
@@ -189,8 +198,6 @@ export default function BillingManager({
     return ['CENTRAL QR', 'BANK PAY', 'EASEBUZZ', 'RAZORPAY', 'IMPS', 'NEFT', 'RTGS', 'UPI GATEWAY', 'N1 PAY'];
   }, [platformCharges]);
 
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
-
   // Available years from recorded billing transactions + current year
   const availableYears = useMemo(() => {
     const years = new Set();
@@ -210,9 +217,9 @@ export default function BillingManager({
     const activeUserClean = String(currentUser || '').trim().toLowerCase();
     const activeUserCompact = activeUserClean.replace(/\s+/g, '');
     return (billingTransactions || []).filter((item) => {
-      // Role scoping: Staff & Team Lead strictly restricted to TODAY only & own entries when logged in
+      // Role scoping: Staff & Team Lead filter by calendar date & own entries when logged in
       if (role === 'staff' || role === 'team_lead') {
-        if (item.date !== todayStr) return false;
+        if (selectedDate && item.date !== selectedDate) return false;
         if (activeUserClean) {
           const empClean = String(item.employee_name || '').trim().toLowerCase();
           if (empClean !== activeUserClean && empClean.replace(/\s+/g, '') !== activeUserCompact) {
@@ -257,7 +264,7 @@ export default function BillingManager({
       }
       return true;
     });
-  }, [billingTransactions, selectedDate, selectedYear, statusFilter, searchQuery, role, todayStr, currentUser]);
+  }, [billingTransactions, selectedDate, selectedYear, statusFilter, searchQuery, role, currentUser]);
 
   // Summary Metrics
   const metrics = useMemo(() => {
@@ -851,15 +858,48 @@ export default function BillingManager({
             </div>
           </>
         ) : (
-          /* Staff & Team Lead Today-Only Banner */
+          /* Staff & Team Lead Calendar Date Filter Bar */
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center space-x-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-indigo-900 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-xl flex items-center space-x-1.5">
-                <span>📅</span>
-                <span>Today&apos;s Bills ({new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })})</span>
-              </span>
-              <span className="text-[11px] font-semibold text-slate-500 bg-white border border-slate-200 px-2 py-1 rounded-lg">
-                {role === 'team_lead' ? 'Team Lead Scoped: Today Only' : 'Staff Scoped: Today Only'}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center space-x-1.5 bg-white border border-indigo-200 rounded-lg px-2.5 py-1 shadow-sm">
+                <span className="text-xs font-bold uppercase tracking-wider text-indigo-900 flex items-center space-x-1">
+                  <span>📅</span>
+                  <span>Calendar Date:</span>
+                </span>
+                <input
+                  type="date"
+                  aria-label="Filter by Date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
+                />
+                {selectedDate !== todayStr && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(todayStr)}
+                    className="ml-1 text-[11px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
+                    title="Jump to today's bills"
+                  >
+                    Today
+                  </button>
+                )}
+                {selectedDate && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate('')}
+                    className="ml-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
+                    title="Show all dates"
+                  >
+                    ✕ All Dates
+                  </button>
+                )}
+              </div>
+              <span className="text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-xl">
+                {selectedDate === todayStr
+                  ? `Today's Bills (${selectedDate})`
+                  : selectedDate
+                    ? `Bills (${selectedDate})`
+                    : 'All Dates Bills'}
               </span>
             </div>
 
@@ -2214,7 +2254,7 @@ function EditBillingModal({
   const [newSwipeAmount, setNewSwipeAmount] = useState('');
   const [newSwipeGateway, setNewSwipeGateway] = useState(gatewayOptions[0] || 'N1 PAY');
   const [newSwipeSubGateway, setNewSwipeSubGateway] = useState('');
-  const [newPaymentMethod, setNewPaymentMethod] = useState('IMPS');
+  const [newPaymentMethod, setNewPaymentMethod] = useState('BANK TRANSFER');
   const [newCustRate, setNewCustRate] = useState('2.00');
   const [newOrigRate, setNewOrigRate] = useState('2.35');
 
@@ -3304,7 +3344,7 @@ function EditBillingModal({
                   <th className="p-2.5">Payment Method</th>
                   <th className="p-2.5">Cust %</th>
                   <th className="p-2.5 bg-indigo-50 text-indigo-900">Cust Chrg (₹)</th>
-                  {isAdmin && <th className="p-2.5">Our %</th>}
+                  <th className="p-2.5">Our %</th>
                   {isAdmin && <th className="p-2.5">PG Charges</th>}
                   {isAdmin && <th className="p-2.5">Profit (₹)</th>}
                   <th className="p-2.5 text-right">Action</th>
@@ -3343,7 +3383,7 @@ function EditBillingModal({
                       <td className="p-2.5 font-extrabold text-indigo-800 bg-indigo-50/40">
                         ₹{getSwipeCustCharge(sw).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
-                      {isAdmin && <td className="p-2.5">{sw.orig_rate}%</td>}
+                      <td className="p-2.5">{sw.orig_rate !== undefined && sw.orig_rate !== null ? `${sw.orig_rate}%` : '—'}</td>
                       {isAdmin && <td className="p-2.5 text-rose-600 font-medium">₹{Number(sw.pg_charges || 0).toFixed(2)}</td>}
                       {isAdmin && <td className="p-2.5 font-extrabold text-emerald-700">₹{Number(sw.profit || 0).toFixed(2)}</td>}
                       <td className="p-2.5 text-right">
@@ -3360,7 +3400,7 @@ function EditBillingModal({
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={isAdmin ? 10 : 7} className="p-4 text-center text-slate-400 font-sans">
+                    <td colSpan={isAdmin ? 10 : 8} className="p-4 text-center text-slate-400 font-sans">
                       No card swipe withdrawals recorded yet. Add one below once card limit is restored.
                     </td>
                   </tr>
@@ -3378,7 +3418,7 @@ function EditBillingModal({
               </span>
             </div>
           ) : (
-            <form onSubmit={handleAddSwipeSplit} className={`bg-white p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 ${isAdmin ? 'sm:grid-cols-6' : 'sm:grid-cols-5'} gap-3 items-end font-sans`}>
+            <form onSubmit={handleAddSwipeSplit} className="bg-white p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end font-sans">
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[11px] font-bold uppercase text-slate-700">
@@ -3461,7 +3501,7 @@ function EditBillingModal({
                   {swipeSubGatewayOptions.length > 0 ? (
                     swipeSubGatewayOptions.map((sub) => (
                       <option key={sub.name} value={sub.name}>
-                        {sub.name}{isAdmin ? ` (${Number(sub.charge_percent).toFixed(2)}%)` : ''}
+                        {sub.name} ({Number(sub.charge_percent).toFixed(2)}%)
                       </option>
                     ))
                   ) : (
@@ -3479,14 +3519,10 @@ function EditBillingModal({
                   list="billing-payment-method-options"
                   value={newPaymentMethod}
                   onChange={(e) => setNewPaymentMethod(e.target.value)}
-                  placeholder="IMPS / NEFT / UPI"
+                  placeholder="BANK TRANSFER / CASH"
                   className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-medium"
                 />
                 <datalist id="billing-payment-method-options">
-                  <option value="IMPS" />
-                  <option value="NEFT" />
-                  <option value="RTGS" />
-                  <option value="UPI" />
                   <option value="BANK TRANSFER" />
                   <option value="CASH" />
                 </datalist>
@@ -3508,24 +3544,27 @@ function EditBillingModal({
                 />
               </div>
 
-              {isAdmin && (
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
-                    Our / PG (%)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={newOrigRate}
-                    onChange={(e) => setNewOrigRate(e.target.value)}
-                    onWheel={(e) => e.currentTarget.blur()}
-                    placeholder="2.35"
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
+                  Our / PG (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newOrigRate}
+                  onChange={(e) => {
+                    if (isAdmin) setNewOrigRate(e.target.value);
+                  }}
+                  onWheel={(e) => e.currentTarget.blur()}
+                  readOnly={!isAdmin}
+                  placeholder="2.35"
+                  className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                    !isAdmin ? 'bg-slate-100 text-slate-700 font-semibold cursor-not-allowed' : ''
+                  }`}
+                />
+              </div>
 
-              <div className={isAdmin ? 'sm:col-span-6 flex justify-end' : ''}>
+              <div className="sm:col-span-6 flex justify-end">
                 <button
                   type="submit"
                   className="w-full sm:w-auto px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-bold shadow-sm transition"

@@ -40,7 +40,6 @@ class TransactionSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if _is_restricted_role(self.context):
-            data.pop('original_charges', None)
             data.pop('platform_charge', None)
             data.pop('profit_made', None)
             if isinstance(data.get('swipe_splits'), list):
@@ -48,7 +47,6 @@ class TransactionSerializer(serializers.ModelSerializer):
                 for sw in data['swipe_splits']:
                     if isinstance(sw, dict):
                         s_copy = dict(sw)
-                        s_copy.pop('orig_rate', None)
                         s_copy.pop('pg_charges', None)
                         s_copy.pop('profit', None)
                         sanitized_swipes.append(s_copy)
@@ -133,7 +131,6 @@ class BillingTransactionSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if _is_restricted_role(self.context):
-            data.pop('our_rate', None)
             data.pop('total_pg_charges', None)
             data.pop('total_profit', None)
             if isinstance(data.get('swipe_splits'), list):
@@ -141,8 +138,6 @@ class BillingTransactionSerializer(serializers.ModelSerializer):
                 for sw in data['swipe_splits']:
                     if isinstance(sw, dict):
                         sw_copy = dict(sw)
-                        sw_copy.pop('orig_rate', None)
-                        sw_copy.pop('our_rate', None)
                         sw_copy.pop('pg_charges', None)
                         sw_copy.pop('profit', None)
                         sanitized_swipes.append(sw_copy)
@@ -271,7 +266,6 @@ class CardToCardPaymentSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if _is_restricted_role(self.context):
-            data.pop('our_charge_rate', None)
             data.pop('platform_charge', None)
             data.pop('profit_made', None)
         return data

@@ -214,6 +214,35 @@ export default function PendingTransactions({
     incompleteBills.length +
     drafts.length;
 
+  const pendingSummaryTotals = useMemo(() => {
+    const multiSwipeRemaining = pendingMultipleSwipes.reduce(
+      (acc, item) => acc + (Number(item.remainingSwipe) || 0),
+      0
+    );
+    const customerPayoutPending = pendingCustomerPayouts.reduce(
+      (acc, item) => acc + (Number(item.pendingPayout) || 0),
+      0
+    );
+    const billDuePending = incompleteBills.reduce(
+      (acc, item) => acc + (item.pendingDue > 0.01 ? Number(item.pendingDue) : 0),
+      0
+    );
+    const billDueCount = incompleteBills.filter((item) => item.pendingDue > 0.01).length;
+    const billSwipePending = incompleteBills.reduce(
+      (acc, item) => acc + (item.remainingSwipe > 0.01 ? Number(item.remainingSwipe) : 0),
+      0
+    );
+    const billSwipeCount = incompleteBills.filter((item) => item.remainingSwipe > 0.01).length;
+    return {
+      multiSwipeRemaining,
+      customerPayoutPending,
+      billDuePending,
+      billDueCount,
+      billSwipePending,
+      billSwipeCount,
+    };
+  }, [pendingMultipleSwipes, pendingCustomerPayouts, incompleteBills]);
+
   return (
     <div className="space-y-5">
       {/* Header Banner */}
@@ -241,6 +270,76 @@ export default function PendingTransactions({
         >
           🔄 Refresh Pending List
         </button>
+      </div>
+
+      {/* Top Pending Amount Summary Cards */}
+      <div
+        data-testid="pending-summary-cards-grid"
+        className={`grid grid-cols-1 sm:grid-cols-2 ${showBillingItems ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-3`}
+      >
+        <div
+          data-testid="pending-multi-swipe-card"
+          className="bg-white rounded-xl shadow-sm border border-purple-200 p-4 space-y-1"
+        >
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-purple-800 block">
+            💳 Pending in Multiple Swipes
+          </span>
+          <p className="text-xl sm:text-2xl font-black text-purple-900">
+            {formatINR(pendingSummaryTotals.multiSwipeRemaining)}
+          </p>
+          <p className="text-[11px] font-semibold text-slate-500">
+            {pendingMultipleSwipes.length} {pendingMultipleSwipes.length === 1 ? 'transaction' : 'transactions'} remaining to swipe
+          </p>
+        </div>
+
+        <div
+          data-testid="pending-customer-payout-card"
+          className="bg-white rounded-xl shadow-sm border border-indigo-200 p-4 space-y-1"
+        >
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-800 block">
+            💸 Pending Customer Payouts
+          </span>
+          <p className="text-xl sm:text-2xl font-black text-indigo-900">
+            {formatINR(pendingSummaryTotals.customerPayoutPending)}
+          </p>
+          <p className="text-[11px] font-semibold text-slate-500">
+            {pendingCustomerPayouts.length} {pendingCustomerPayouts.length === 1 ? 'payout' : 'payouts'} pending to customer
+          </p>
+        </div>
+
+        {showBillingItems && (
+          <>
+            <div
+              data-testid="pending-bill-due-card"
+              className="bg-amber-50/70 rounded-xl shadow-sm border-2 border-amber-300 p-4 space-y-1"
+            >
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-900 block">
+                🧾 Pending Amount to Bill Due Pay
+              </span>
+              <p className="text-xl sm:text-2xl font-black text-amber-800">
+                {formatINR(pendingSummaryTotals.billDuePending)}
+              </p>
+              <p className="text-[11px] font-semibold text-amber-800/80">
+                {pendingSummaryTotals.billDueCount} {pendingSummaryTotals.billDueCount === 1 ? 'bill' : 'bills'} waiting due payment
+              </p>
+            </div>
+
+            <div
+              data-testid="pending-bill-swipe-card"
+              className="bg-purple-50/70 rounded-xl shadow-sm border-2 border-purple-300 p-4 space-y-1"
+            >
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-purple-900 block">
+                💳 Pending Amount to Swipe (Bill Payments)
+              </span>
+              <p className="text-xl sm:text-2xl font-black text-purple-800">
+                {formatINR(pendingSummaryTotals.billSwipePending)}
+              </p>
+              <p className="text-[11px] font-semibold text-purple-800/80">
+                {pendingSummaryTotals.billSwipeCount} {pendingSummaryTotals.billSwipeCount === 1 ? 'bill' : 'bills'} left to swipe
+              </p>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Section 1: Pending Multiple Swipes */}

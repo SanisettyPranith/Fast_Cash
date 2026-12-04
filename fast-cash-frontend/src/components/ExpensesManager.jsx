@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createExpense, deleteExpense, setExpenseStatus, resolveMediaUrl } from '../api';
 
 const getCurrentTimeHHMM = () => {
@@ -29,7 +29,14 @@ export default function ExpensesManager({
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   // Filters
-  const [filterDate, setFilterDate] = useState('');
+  const [filterDate, setFilterDate] = useState(() => (isAdmin ? '' : todayStr));
+  const prevIsAdminRef = useRef(isAdmin);
+  useEffect(() => {
+    if (prevIsAdminRef.current !== isAdmin) {
+      prevIsAdminRef.current = isAdmin;
+      setFilterDate(isAdmin ? '' : todayStr);
+    }
+  }, [isAdmin, todayStr]);
   const [searchQuery, setSearchQuery] = useState('');
   const [previewReceipt, setPreviewReceipt] = useState(null);
 
@@ -38,8 +45,7 @@ export default function ExpensesManager({
   const filteredExpenses = useMemo(() => {
     return (expenses || []).filter((exp) => {
       const expDate = String(exp.expense_date || '').slice(0, 10);
-      if (!isAdmin && expDate !== todayStr) return false;
-      if (isAdmin && filterDate && expDate !== filterDate) return false;
+      if (filterDate && expDate !== filterDate) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const hay = `${exp.logged_by || ''} ${exp.remark || ''} ${exp.branch || ''} ${exp.amount || ''}`.toLowerCase();
@@ -47,7 +53,7 @@ export default function ExpensesManager({
       }
       return true;
     });
-  }, [expenses, isAdmin, todayStr, filterDate, searchQuery]);
+  }, [expenses, filterDate, searchQuery]);
 
   const totalAmount = useMemo(() => {
     return filteredExpenses
@@ -343,19 +349,26 @@ export default function ExpensesManager({
               Expense Ledger ({filteredExpenses.length} {filteredExpenses.length === 1 ? 'Entry' : 'Entries'})
             </h4>
             <p className="text-xs text-slate-500">
-              {isAdmin ? 'All recorded expenses across dates' : "Today's expenses for your branch"}
+              {filterDate ? `Recorded expenses for ${filterDate}` : 'All recorded expenses across dates'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            {isAdmin && (
-              <input
-                type="date"
-                aria-label="Filter expenses by date"
-                value={filterDate}
-                onChange={(e) => setFilterDate(e.target.value)}
-                className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
-              />
+            <input
+              type="date"
+              aria-label="Filter expenses by date"
+              value={filterDate}
+              onChange={(e) => setFilterDate(e.target.value)}
+              className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+            />
+            {filterDate && (
+              <button
+                type="button"
+                onClick={() => setFilterDate('')}
+                className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded-lg cursor-pointer"
+              >
+                ✕ All Dates
+              </button>
             )}
             <input
               type="text"

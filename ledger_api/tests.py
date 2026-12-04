@@ -196,7 +196,7 @@ class TransactionAPITests(TestCase):
 
     def test_staff_scoping_today_and_branch_lock(self):
         # Create an old transaction in Vijayawada
-        Transaction.objects.create(
+        old_vja = Transaction.objects.create(
             title='Old Vijayawada',
             branch='Vijayawada',
             amount=1000,
@@ -217,24 +217,29 @@ class TransactionAPITests(TestCase):
             date=datetime.date.today(),
         )
 
-        # Staff user in Vijayawada calls transactions API
+        # Staff user in Vijayawada calls transactions API: sees branch-locked Vijayawada records including past dates
         headers = {
             'HTTP_X_USER_ROLE': 'staff',
             'HTTP_X_USER_BRANCH': 'Vijayawada',
         }
         res = self.client.get('/api/transactions/', **headers)
         self.assertEqual(res.status_code, status.HTTP_200_OK)
-        # Should only contain today's Vijayawada transaction
         returned_ids = [tx['id'] for tx in res.data]
         self.assertIn(today_vja.id, returned_ids)
+        self.assertIn(old_vja.id, returned_ids)
         self.assertNotIn(today_bvp.id, returned_ids)
-        self.assertEqual(len(returned_ids), 1)
+        self.assertEqual(len(returned_ids), 2)
+
+        # Staff can also filter by a specific previous calendar date
+        date_res = self.client.get('/api/transactions/?date=2026-11-01', **headers)
+        self.assertEqual(date_res.status_code, status.HTTP_200_OK)
+        self.assertEqual([tx['id'] for tx in date_res.data], [old_vja.id])
 
         # Staff user is blocked from DirectoryViewSet
         dir_res = self.client.get('/api/directory/', **headers)
         self.assertEqual(dir_res.status_code, status.HTTP_403_FORBIDDEN)
 
-        # Team Lead user is restricted to today only (cannot see previous transactions), but can access Directory
+        # Team Lead user can also access Vijayawada historical and today transactions + Directory
         lead_headers = {
             'HTTP_X_USER_ROLE': 'team_lead',
             'HTTP_X_USER_BRANCH': 'Vijayawada',
@@ -243,8 +248,7 @@ class TransactionAPITests(TestCase):
         self.assertEqual(lead_txn_res.status_code, status.HTTP_200_OK)
         lead_ids = [tx['id'] for tx in lead_txn_res.data]
         self.assertIn(today_vja.id, lead_ids)
-        # Old transaction is NOT accessible for Team Lead
-        self.assertFalse(any(tx['title'] == 'Old Vijayawada' for tx in lead_txn_res.data))
+        self.assertIn(old_vja.id, lead_ids)
 
         lead_dir_res = self.client.get('/api/directory/', **lead_headers)
         self.assertEqual(lead_dir_res.status_code, status.HTTP_200_OK)
@@ -500,17 +504,17 @@ class TransactionAPITests(TestCase):
             'date': datetime.date.today().isoformat(),
         }, format='json', **staff_headers)
         self.assertEqual(swipe_res.status_code, status.HTTP_201_CREATED)
-        # Staff response must NOT expose our charges or profit
-        self.assertNotIn('original_charges', swipe_res.data)
+        # Staff response exposes our charge % (original_charges) while hiding platform fee and profit
+        self.assertEqual(swipe_res.data['original_charges'], '1.56')
         self.assertNotIn('platform_charge', swipe_res.data)
         self.assertNotIn('profit_made', swipe_res.data)
         self.assertEqual(swipe_res.data['sub_gateway'], 'N TRAVEL')
         self.assertEqual(swipe_res.data['source_id'], '9744.00')
 
-        # Staff GET also omits our charges & profit
+        # Staff GET also sees original_charges while omitting profit_made
         staff_list = self.client.get('/api/transactions/', **staff_headers)
         self.assertEqual(staff_list.status_code, status.HTTP_200_OK)
-        self.assertNotIn('original_charges', staff_list.data[0])
+        self.assertEqual(staff_list.data[0]['original_charges'], '1.56')
         self.assertNotIn('profit_made', staff_list.data[0])
 
         # Admin GET sees auto-calculated Our Charge (1.56%), IMPS fee (20.00), and Profit (10000*(2.56-1.56)% - 20 = 80.00)
@@ -917,7 +921,7 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         }, format='json', **staff_headers)
         self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(ok_res.data['customer_payout_amount'], '9750.00')
-        self.assertNotIn('our_charge_rate', ok_res.data)
+        self.assertEqual(ok_res.data['our_charge_rate'], '1.56')
         self.assertNotIn('profit_made', ok_res.data)
 
     def test_wallet_topup_split_payout_and_pay_pending_reduces_wallet_balance(self):
@@ -1261,8 +1265,8 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         tx_id = res1.data['id']
         self.assertEqual(float(res1.data['settled_wallet_amount']), 29400.00)
         self.assertEqual(len(res1.data['swipe_splits']), 1)
-        # Ensure staff cannot inspect profit margins inside swipe_splits
-        self.assertNotIn('orig_rate', res1.data['swipe_splits'][0])
+        # Staff sees our charge % (orig_rate) while profit stays hidden inside swipe_splits
+        self.assertEqual(float(res1.data['swipe_splits'][0]['orig_rate']), 2.0)
         self.assertNotIn('profit', res1.data['swipe_splits'][0])
 
         # 2. Over-swiping beyond 70,000 target (30k + 50k = 80k) must be rejected
@@ -1805,7 +1809,7 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         }, format='json', **staff_headers)
         self.assertEqual(s_res.status_code, status.HTTP_200_OK)
         self.assertEqual(s_res.data['swipe_splits'][0]['settled_amount'], 98000.0)
-        self.assertNotIn('orig_rate', s_res.data['swipe_splits'][0])
+        self.assertEqual(float(s_res.data['swipe_splits'][0]['orig_rate']), 2.0)
         self.assertNotIn('profit', s_res.data['swipe_splits'][0])
 
         wb2 = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=BILLING', **staff_headers)
