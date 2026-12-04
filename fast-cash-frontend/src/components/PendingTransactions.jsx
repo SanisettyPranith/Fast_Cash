@@ -95,10 +95,11 @@ export default function PendingTransactions({
                 return acc + (r > 0 ? amt / (1 + r + r * r) : amt);
               }, 0)
             : Number(bill.total_swipe_amount || 0);
-        const remainingSwipe = Math.max(
+        const rawRemainingSwipe = Math.max(
           0,
           Number(bill.total_bill_amount || 0) - swipedPrincipal
         );
+        const remainingSwipe = bill.include_pending_swipe ? 0 : rawRemainingSwipe;
         if (pendingDue <= 0.01 && remainingSwipe <= 0.01) return null;
         return { bill, pendingDue, remainingSwipe };
       })

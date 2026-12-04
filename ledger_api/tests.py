@@ -2379,6 +2379,36 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         dup_out = self.client.post('/api/attendance/check-out/', {'device_id': 'dev-checkout-1'}, format='json', **staff_headers)
         self.assertEqual(dup_out.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_billing_include_pending_swipe_persists(self):
+        created = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'date': str(datetime.date.today()),
+            'employee_name': 'Nithin',
+            'customer_name': 'Pending Swipe Cust',
+            'customer_phone': '9999988888',
+            'total_bill_amount': '100295.00',
+            'bill_splits': [{'id': 1, 'gateway': 'DIGISEVA', 'amount': 100295, 'date': str(datetime.date.today())}],
+            'swipe_splits': [{'id': 10, 'gateway': 'N1 PAY', 'sub_gateway': 'QR', 'amount': 99995, 'cust_rate': 2.5, 'orig_rate': 0.79}],
+            'total_customer_charges': '2499.87',
+            'charges_payment_mode': 'CASH',
+            'include_pending_swipe': False,
+        }, format='json', **self.admin_headers)
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(created.data['include_pending_swipe'])
+
+        patched = self.client.patch(f"/api/billing/{created.data['id']}/", {
+            'total_customer_charges': '2799.87',
+            'charges_payment_mode': 'CASH',
+            'include_pending_swipe': True,
+        }, format='json', **self.admin_headers)
+        self.assertEqual(patched.status_code, status.HTTP_200_OK)
+        self.assertTrue(patched.data['include_pending_swipe'])
+        self.assertEqual(float(patched.data['total_customer_charges']), 2799.87)
+
+        fetched = self.client.get(f"/api/billing/{created.data['id']}/", **self.admin_headers)
+        self.assertEqual(fetched.status_code, status.HTTP_200_OK)
+        self.assertTrue(fetched.data['include_pending_swipe'])
+
 
 
 

@@ -278,12 +278,16 @@ export default function BillingManager({
       }
       return Number(r.total_swipe_amount) || 0;
     };
+    const getRecordPendingSwipe = (r) => {
+      if (r?.include_pending_swipe) return 0;
+      return Math.max(0, (Number(r.total_bill_amount) || 0) - getRecordSwipedPrincipal(r));
+    };
     const totalPendingSwipe = filteredRecords.reduce(
-      (acc, r) => acc + Math.max(0, (Number(r.total_bill_amount) || 0) - getRecordSwipedPrincipal(r)),
+      (acc, r) => acc + getRecordPendingSwipe(r),
       0
     );
     const pendingSwipeBillsCount = filteredRecords.filter(
-      (r) => Math.max(0, (Number(r.total_bill_amount) || 0) - getRecordSwipedPrincipal(r)) > 0.01
+      (r) => getRecordPendingSwipe(r) > 0.01
     ).length;
     const totalProfit = filteredRecords.reduce((acc, r) => acc + (Number(r.total_profit) || 0), 0);
     return {
@@ -1025,20 +1029,23 @@ export default function BillingManager({
                         const swipedPrincipal = swipeSplits.length > 0
                           ? swipeSplits.reduce((acc, sw) => acc + getSwipePrincipal(sw), 0)
                           : Number(item.total_swipe_amount || 0);
-                        const leftToSwipe = Math.max(
+                        const rawLeftToSwipe = Math.max(
                           0,
                           Number(item.total_bill_amount || 0) - swipedPrincipal
                         );
-                        return leftToSwipe > 0.01 ? (
+                        const settledWithCharges = Boolean(item.include_pending_swipe) && rawLeftToSwipe > 0.01;
+                        return rawLeftToSwipe > 0.01 && !settledWithCharges ? (
                           <div className="mt-1">
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                              ⏳ ₹{leftToSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} Left to Swipe
+                              ⏳ ₹{rawLeftToSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} Left to Swipe
                             </span>
                           </div>
                         ) : (
                           <div className="mt-1">
                             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                              ✓ Fully Swiped
+                              {settledWithCharges
+                                ? `✓ Settled (+₹${rawLeftToSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} in Charges)`
+                                : '✓ Fully Swiped'}
                             </span>
                           </div>
                         );
@@ -2323,6 +2330,9 @@ function EditBillingModal({
     (parseFloat(item.total_bill_amount) || 0) - initialSwipedPrincipalSum
   );
   const [includePendingSwipe, setIncludePendingSwipe] = useState(() => {
+    if (Boolean(item.include_pending_swipe) && initialRemainingSwipeSum > 0.01) {
+      return true;
+    }
     const existing = Number(item.total_customer_charges || 0);
     return (
       initialRemainingSwipeSum > 0.01 &&
@@ -2497,6 +2507,7 @@ function EditBillingModal({
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         total_customer_charges: nextTotal,
         charges_payment_mode: chargesPaymentMode,
+        include_pending_swipe: checked,
       });
       setSaveStatus('✓ Autosaved');
       setTimeout(() => setSaveStatus(''), 3000);
@@ -2519,6 +2530,7 @@ function EditBillingModal({
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         total_customer_charges: amtToSave,
         charges_payment_mode: newMode,
+        include_pending_swipe: Boolean(swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01),
       });
       setSaveStatus('✓ Autosaved');
       setTimeout(() => setSaveStatus(''), 3000);
@@ -2721,6 +2733,7 @@ function EditBillingModal({
         swipe_splits: updated,
         total_customer_charges: nextTotalToCollect,
         charges_payment_mode: nextChargesMode,
+        include_pending_swipe: nextKeepPending,
       });
       if (Array.isArray(patchRes?.data?.swipe_splits)) {
         setSwipeSplits(patchRes.data.swipe_splits);
@@ -2757,6 +2770,7 @@ function EditBillingModal({
         swipe_splits: updated,
         total_customer_charges: nextTotalToCollect,
         charges_payment_mode: chargesPaymentMode,
+        include_pending_swipe: Boolean(swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && nextRemainingSwipe > 0.01),
       });
       setSaveStatus('✓ Autosaved');
       setTimeout(() => setSaveStatus(''), 3000);
@@ -2805,6 +2819,7 @@ function EditBillingModal({
         swipe_splits: swipeSplits,
         total_customer_charges: finalChargesAmt,
         charges_payment_mode: finalChargesMode,
+        include_pending_swipe: Boolean(swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01),
         cc_bank: bank.trim(),
         card_type: cardType,
         cc_variant: variant.trim(),

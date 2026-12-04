@@ -7,6 +7,7 @@ import ChargesManager from './components/ChargesManager';
 import BillingManager from './components/BillingManager';
 import Reports from './components/Reports';
 import EmployeeDetails from './components/EmployeeDetails';
+import PendingTransactions from './components/PendingTransactions';
 
 const getLocalTodayStr = () => {
   const n = new Date();
@@ -5195,6 +5196,97 @@ test('BillingManager Section 3 shows selectable Pending Swipe card, adds pending
     // Unchecking removes the ₹12.00 pending amount back out => 3141.69
     fireEvent.click(screen.getByLabelText(/Include Pending Swipe Amount/i));
     expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3141.69');
+  } finally {
+    patchSpy.mockRestore();
+  }
+});
+
+test('BillingManager Save persists include_pending_swipe and clears Left to Swipe in table, KPI, and PendingTransactions', async () => {
+  const axios = require('axios');
+  const todayStr = new Date().toISOString().split('T')[0];
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: { id: 889 } });
+
+  const baseBill = {
+    id: 889,
+    branch: 'Vijayawada',
+    date: todayStr,
+    employee_name: 'Nithin',
+    customer_name: 'Kiran',
+    customer_phone: '9876500001',
+    total_bill_amount: '100295.00',
+    total_paid_amount: '100295.00',
+    pending_amount: '0.00',
+    bill_splits: [{ id: 1, amount: 100295, gateway: 'DIGISEVA', date: todayStr }],
+    swipe_splits: [
+      { id: 10, amount: 49998, gateway: 'N1 PAY', sub_gateway: 'QR', payment_method: 'IMPS', cust_rate: 2.5 },
+      { id: 11, amount: 49997, gateway: 'N1 PAY', sub_gateway: 'QR', payment_method: 'IMPS', cust_rate: 2.5 },
+    ],
+    total_swipe_amount: '99995.00',
+    total_customer_charges: '2499.87',
+    charges_payment_mode: 'CASH',
+    include_pending_swipe: false,
+    cc_bank: 'AXIS',
+    card_type: 'VISA',
+    cc_variant: 'PULSE',
+    cc_last_4: '6360',
+  };
+
+  try {
+    const { rerender } = render(
+      <BillingManager
+        billingTransactions={[baseBill]}
+        activeBranch="Vijayawada"
+        role="staff"
+        canAccessBilling={true}
+        currentUser="Nithin"
+        platformCharges={[]}
+        reloadData={jest.fn()}
+      />
+    );
+
+    // Before settling via charges, table shows Left to Swipe
+    expect(screen.getByText(/₹300\.00 Left to Swipe/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+    fireEvent.click(screen.getByLabelText(/Include Pending Swipe Amount/i));
+    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('2799.87');
+
+    fireEvent.click(screen.getByRole('button', { name: /Save & Update Billing Case/i }));
+    await waitFor(() => {
+      const saveCall = patchSpy.mock.calls.find(
+        ([url, body]) => url.includes('billing/889/') && Object.prototype.hasOwnProperty.call(body, 'cc_bank')
+      );
+      expect(saveCall).toBeDefined();
+      expect(saveCall[1].include_pending_swipe).toBe(true);
+      expect(saveCall[1].total_customer_charges).toBe(2799.87);
+    });
+
+    // After reload with include_pending_swipe=true, Left to Swipe is cleared in BillingManager and PendingTransactions
+    const savedBill = { ...baseBill, total_customer_charges: '2799.87', include_pending_swipe: true };
+    rerender(
+      <>
+        <BillingManager
+          billingTransactions={[savedBill]}
+          activeBranch="Vijayawada"
+          role="staff"
+          canAccessBilling={true}
+          currentUser="Nithin"
+          platformCharges={[]}
+          reloadData={jest.fn()}
+        />
+        <PendingTransactions
+          transactions={[]}
+          billingTransactions={[savedBill]}
+          activeBranch="Vijayawada"
+          role="staff"
+          canAccessBilling={true}
+        />
+      </>
+    );
+
+    expect(screen.queryByText(/Left to Swipe/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/✓ Settled \(\+₹300\.00 in Charges\)/i)).toBeInTheDocument();
+    expect(screen.getByTestId('pending-bill-swipe-card')).toHaveTextContent('₹0.00');
   } finally {
     patchSpy.mockRestore();
   }
