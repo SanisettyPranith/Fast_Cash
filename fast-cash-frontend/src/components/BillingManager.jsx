@@ -2314,6 +2314,22 @@ function EditBillingModal({
     (acc, s) => acc + getSwipeCustCharge(s),
     0
   );
+  const initialSwipedPrincipalSum = (item.swipe_splits || []).reduce(
+    (acc, s) => acc + getSwipePrincipal(s),
+    0
+  );
+  const initialRemainingSwipeSum = Math.max(
+    0,
+    (parseFloat(item.total_bill_amount) || 0) - initialSwipedPrincipalSum
+  );
+  const [includePendingSwipe, setIncludePendingSwipe] = useState(() => {
+    const existing = Number(item.total_customer_charges || 0);
+    return (
+      initialRemainingSwipeSum > 0.01 &&
+      existing > 0 &&
+      Math.abs(existing - (initialSwipeChargeSum + initialRemainingSwipeSum)) <= 0.05
+    );
+  });
   const [totalCustomerCharges, setTotalCustomerCharges] = useState(() => {
     const existing = Number(item.total_customer_charges || 0);
     if (existing > 0) return existing.toFixed(2);
@@ -2393,6 +2409,15 @@ function EditBillingModal({
     return swipeSplits.reduce((acc, s) => acc + getSwipeCustCharge(s), 0);
   }, [swipeSplits]);
 
+  const effectivePendingSwipe = useMemo(() => {
+    if (swipeMode !== 'WITHOUT_CHARGES' || !includePendingSwipe) return 0;
+    return Number(remainingSwipe.toFixed(2));
+  }, [swipeMode, includePendingSwipe, remainingSwipe]);
+
+  const recommendedTotalCharges = useMemo(() => {
+    return Number((autoCustomerCharges + effectivePendingSwipe).toFixed(2));
+  }, [autoCustomerCharges, effectivePendingSwipe]);
+
   const effectiveWithChargesTotal = useMemo(() => {
     if (swipeSplits.length > 0) {
       return Number(autoCustomerCharges.toFixed(2));
@@ -2455,7 +2480,30 @@ function EditBillingModal({
         setChargesPaymentMode('CASH');
       }
       setNewSwipeAmount('');
-      setTotalCustomerCharges(autoCustomerCharges > 0 ? autoCustomerCharges.toFixed(2) : '');
+      const nextTotal = Number((autoCustomerCharges + (includePendingSwipe ? remainingSwipe : 0)).toFixed(2));
+      setTotalCustomerCharges(nextTotal > 0 ? nextTotal.toFixed(2) : '');
+    }
+  };
+
+  const handleToggleIncludePendingSwipe = async (checked) => {
+    setIncludePendingSwipe(checked);
+    setError('');
+    const nextPending = checked ? Number(remainingSwipe.toFixed(2)) : 0;
+    const nextTotal = Number((autoCustomerCharges + nextPending).toFixed(2));
+    setTotalCustomerCharges(nextTotal > 0 ? nextTotal.toFixed(2) : '');
+    if (!item?.id) return;
+    try {
+      setSaveStatus('Autosaving charges...');
+      await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
+        total_customer_charges: nextTotal,
+        charges_payment_mode: chargesPaymentMode,
+      });
+      setSaveStatus('✓ Autosaved');
+      setTimeout(() => setSaveStatus(''), 3000);
+      if (onReload) onReload();
+    } catch (err) {
+      console.error('Pending swipe charge autosave error:', err);
+      setSaveStatus('Save failed');
     }
   };
 
@@ -2465,7 +2513,7 @@ function EditBillingModal({
     const amtToSave =
       totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))
         ? parseFloat(totalCustomerCharges)
-        : Number(autoCustomerCharges.toFixed(2));
+        : recommendedTotalCharges;
     try {
       setSaveStatus('Autosaving charges status...');
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
@@ -2653,17 +2701,25 @@ function EditBillingModal({
     }
     const updated = [...swipeSplits, newSplit];
     const nextAutoCharges = updated.reduce((acc, s) => acc + getSwipeCustCharge(s), 0);
+    const nextSwipedPrincipal = updated.reduce((acc, s) => acc + getSwipePrincipal(s), 0);
+    const nextRemainingSwipe = Math.max(0, (parseFloat(totalBill) || 0) - nextSwipedPrincipal);
+    const nextKeepPending = !isWithCharges && includePendingSwipe && nextRemainingSwipe > 0.01;
+    const nextPendingAdd = nextKeepPending ? Number(nextRemainingSwipe.toFixed(2)) : 0;
+    const nextTotalToCollect = Number((nextAutoCharges + nextPendingAdd).toFixed(2));
     const nextChargesMode = isWithCharges ? 'WEB_GATEWAY' : chargesPaymentMode;
     setSwipeSplits(updated);
+    if (!isWithCharges && includePendingSwipe && nextRemainingSwipe <= 0.01) {
+      setIncludePendingSwipe(false);
+    }
     setChargesPaymentMode(nextChargesMode);
-    setTotalCustomerCharges(nextAutoCharges.toFixed(2));
+    setTotalCustomerCharges(nextTotalToCollect > 0 ? nextTotalToCollect.toFixed(2) : '');
     setNewSwipeAmount('');
 
     try {
       setSaveStatus('Autosaving swipe...');
       const patchRes = await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         swipe_splits: updated,
-        total_customer_charges: Number(nextAutoCharges.toFixed(2)),
+        total_customer_charges: nextTotalToCollect,
         charges_payment_mode: nextChargesMode,
       });
       if (Array.isArray(patchRes?.data?.swipe_splits)) {
@@ -2687,14 +2743,19 @@ function EditBillingModal({
     setError('');
     const updated = swipeSplits.filter((s) => s.id !== splitId);
     const nextAutoCharges = updated.reduce((acc, s) => acc + getSwipeCustCharge(s), 0);
+    const nextSwipedPrincipal = updated.reduce((acc, s) => acc + getSwipePrincipal(s), 0);
+    const nextRemainingSwipe = Math.max(0, (parseFloat(totalBill) || 0) - nextSwipedPrincipal);
+    const nextPendingAdd =
+      swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe ? Number(nextRemainingSwipe.toFixed(2)) : 0;
+    const nextTotalToCollect = Number((nextAutoCharges + nextPendingAdd).toFixed(2));
     setSwipeSplits(updated);
-    setTotalCustomerCharges(updated.length > 0 ? nextAutoCharges.toFixed(2) : '');
+    setTotalCustomerCharges(nextTotalToCollect > 0 ? nextTotalToCollect.toFixed(2) : '');
 
     try {
       setSaveStatus('Autosaving removal...');
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         swipe_splits: updated,
-        total_customer_charges: Number(nextAutoCharges.toFixed(2)),
+        total_customer_charges: nextTotalToCollect,
         charges_payment_mode: chargesPaymentMode,
       });
       setSaveStatus('✓ Autosaved');
@@ -2733,7 +2794,7 @@ function EditBillingModal({
       const finalChargesAmt =
         totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))
           ? parseFloat(totalCustomerCharges)
-          : Number(autoCustomerCharges.toFixed(2));
+          : recommendedTotalCharges;
       const finalChargesMode = swipeMode === 'WITH_CHARGES' ? 'WEB_GATEWAY' : chargesPaymentMode;
 
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
@@ -3448,7 +3509,7 @@ function EditBillingModal({
                         ? `Auto ₹${maxSwipeWithCharges.toFixed(2)}`
                         : `Max ₹${remainingSwipe.toFixed(2)}`
                     }
-                    className="w-full pl-3 pr-16 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full pl-3 pr-14 py-1.5 border border-slate-300 rounded-lg text-xs sm:text-sm font-mono font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     required
                   />
                   <button
@@ -3593,12 +3654,12 @@ function EditBillingModal({
               Take From Customer: ₹{(
                 totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))
                   ? parseFloat(totalCustomerCharges)
-                  : (swipeMode === 'WITH_CHARGES' ? effectiveWithChargesTotal : autoCustomerCharges)
+                  : (swipeMode === 'WITH_CHARGES' ? effectiveWithChargesTotal : recommendedTotalCharges)
               ).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
           </div>
 
-          {swipeSplits.length > 0 && (
+          {(swipeSplits.length > 0 || (swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01)) && (
             <div className="flex flex-wrap gap-2">
               {swipeSplits.map((sw, idx) => {
                 const splitChrg = getSwipeCustCharge(sw);
@@ -3612,7 +3673,49 @@ function EditBillingModal({
                   </span>
                 );
               })}
+              {swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01 && (
+                <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 border border-amber-300 text-amber-900">
+                  + Pending Swipe: ₹{remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              )}
             </div>
+          )}
+
+          {swipeMode === 'WITHOUT_CHARGES' && remainingSwipe > 0.01 && (
+            <label
+              data-testid="pending-swipe-collect-card"
+              className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border-2 cursor-pointer transition ${
+                includePendingSwipe
+                  ? 'bg-amber-50 border-amber-400 shadow-xs'
+                  : 'bg-white border-purple-200 hover:border-purple-300'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <input
+                  type="checkbox"
+                  aria-label="Include Pending Swipe Amount"
+                  checked={includePendingSwipe}
+                  onChange={(e) => handleToggleIncludePendingSwipe(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                />
+                <div>
+                  <span className="text-xs font-extrabold uppercase tracking-wide text-slate-900 block">
+                    ⏳ Pending Swipe Amount (Collect With Customer Charges)
+                  </span>
+                  <span className="text-[11px] text-slate-600">
+                    {includePendingSwipe
+                      ? `Added ₹${remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })} to Total Charges. Swiping more in Section 2 automatically reduces this amount.`
+                      : 'Check this box to add the remaining un-swiped amount to Total Charges collected from customer.'}
+                  </span>
+                </div>
+              </div>
+              <div className="bg-purple-50 border border-purple-200 px-3 py-1.5 rounded-lg text-right shrink-0">
+                <span className="block text-[9px] font-bold uppercase text-purple-700">Pending Swipe</span>
+                <span className="text-sm font-black text-purple-900">
+                  ₹{remainingSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            </label>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start bg-white p-4 rounded-xl border border-indigo-100">
@@ -3622,14 +3725,14 @@ function EditBillingModal({
                   Total Charges (₹) (Auto-Filled)
                 </label>
                 {swipeMode === 'WITHOUT_CHARGES' &&
-                  autoCustomerCharges > 0 &&
-                  Number(totalCustomerCharges || 0) !== Number(autoCustomerCharges.toFixed(2)) && (
+                  recommendedTotalCharges > 0 &&
+                  Number(totalCustomerCharges || 0) !== recommendedTotalCharges && (
                   <button
                     type="button"
-                    onClick={() => setTotalCustomerCharges(autoCustomerCharges.toFixed(2))}
+                    onClick={() => setTotalCustomerCharges(recommendedTotalCharges.toFixed(2))}
                     className="text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer"
                   >
-                    ↺ Reset to ₹{autoCustomerCharges.toFixed(2)}
+                    ↺ Reset to ₹{recommendedTotalCharges.toFixed(2)}
                   </button>
                 )}
               </div>
@@ -3645,7 +3748,7 @@ function EditBillingModal({
                 placeholder={
                   swipeMode === 'WITH_CHARGES'
                     ? effectiveWithChargesTotal.toFixed(2)
-                    : (autoCustomerCharges > 0 ? autoCustomerCharges.toFixed(2) : '0.00')
+                    : (recommendedTotalCharges > 0 ? recommendedTotalCharges.toFixed(2) : '0.00')
                 }
                 className={`w-full px-3 py-2 border border-indigo-300 rounded-xl text-base font-mono font-extrabold text-indigo-950 focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                   swipeMode === 'WITH_CHARGES' ? 'bg-indigo-50/70 cursor-default' : ''

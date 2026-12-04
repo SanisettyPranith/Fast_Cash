@@ -5126,6 +5126,80 @@ test('Wallet to Account dropdown & page, Sidebar Received Money accordion, and A
   }
 });
 
+test('BillingManager Section 3 shows selectable Pending Swipe card, adds pending amount when checked, and deducts newly swiped amounts automatically', async () => {
+  const axios = require('axios');
+  const todayStr = new Date().toISOString().split('T')[0];
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: { id: 888 } });
+
+  const sampleBill = {
+    id: 888,
+    branch: 'Vijayawada',
+    date: todayStr,
+    employee_name: 'Nithin',
+    customer_name: 'Ramesh',
+    customer_phone: '9876543210',
+    total_bill_amount: '112218.00',
+    total_paid_amount: '112218.00',
+    pending_amount: '0.00',
+    bill_splits: [{ id: 1, amount: 112218, gateway: 'BANKPAY', date: todayStr }],
+    swipe_splits: [
+      { id: 10, amount: 62204, gateway: 'PAYBIJILI 9', sub_gateway: 'STANDARD', payment_method: 'IMPS', cust_rate: 2.8 },
+      { id: 11, amount: 49992, gateway: 'PAYBIJILI 9', sub_gateway: 'STANDARD', payment_method: 'IMPS', cust_rate: 2.8 },
+    ],
+    cc_bank: 'HDFC',
+    card_type: 'VISA',
+    cc_variant: 'MILLENNIA',
+    cc_last_4: '1234',
+    charges_payment_mode: 'CENTRAL_QR',
+  };
+
+  try {
+    render(
+      <BillingManager
+        billingTransactions={[sampleBill]}
+        activeBranch="Vijayawada"
+        role="staff"
+        canAccessBilling={true}
+        currentUser="Nithin"
+        platformCharges={[
+          { name: 'BANKPAY', charge_type: 'flat', charge_value: '0.00', sub_gateways: [{ name: 'QR', charge_percent: 0.85 }] },
+        ]}
+        reloadData={jest.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+
+    // Initially unchecked: Total Charges = 1741.71 + 1399.78 = 3141.49; Pending Swipe card shows ₹22.00
+    expect(screen.getByText(/Take From Customer: ₹3,141\.49/i)).toBeInTheDocument();
+    const pendingCard = screen.getByTestId('pending-swipe-collect-card');
+    expect(pendingCard).toHaveTextContent('₹22.00');
+    const pendingCheckbox = screen.getByLabelText(/Include Pending Swipe Amount/i);
+    expect(pendingCheckbox).not.toBeChecked();
+
+    // Check Pending Swipe box -> adds ₹22.00 => 3163.49
+    fireEvent.click(pendingCheckbox);
+    expect(pendingCheckbox).toBeChecked();
+    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3163.49');
+    expect(screen.getByText(/Take From Customer: ₹3,163\.49/i)).toBeInTheDocument();
+
+    // Swipe ₹10.00 at 2.00% (= ₹0.20 charge) -> pending ₹22.00 drops to ₹12.00 => 3141.69 + 12.00 = 3153.69
+    const swipeAmtInput = screen.getByPlaceholderText(/Max ₹22\.00/i);
+    fireEvent.change(swipeAmtInput, { target: { value: '10' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Swipe Split/i }));
+
+    await waitFor(() => expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3153.69'));
+    expect(screen.getByTestId('pending-swipe-collect-card')).toHaveTextContent('₹12.00');
+    expect(screen.getByText(/Take From Customer: ₹3,153\.69/i)).toBeInTheDocument();
+
+    // Unchecking removes the ₹12.00 pending amount back out => 3141.69
+    fireEvent.click(screen.getByLabelText(/Include Pending Swipe Amount/i));
+    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3141.69');
+  } finally {
+    patchSpy.mockRestore();
+  }
+});
+
 
 
 
