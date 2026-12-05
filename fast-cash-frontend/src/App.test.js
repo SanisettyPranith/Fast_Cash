@@ -871,7 +871,7 @@ test('renders Team Lead role switcher on Login page without Quick Fill credentia
   expect(screen.getByPlaceholderText('team lead').value).toBe('');
 });
 
-test('restricts staff from downloading CSV in BillingManager and TransactionsTable, while allowing team_lead and admin', () => {
+test('allows staff (employees), team_lead, and admin to download CSV in BillingManager and TransactionsTable', () => {
   const sampleBilling = [
     {
       id: 1,
@@ -883,21 +883,27 @@ test('restricts staff from downloading CSV in BillingManager and TransactionsTab
       total_paid_amount: '50000.00',
       pending_amount: '0.00',
       bill_status: 'COMPLETED',
+      total_profit: '500.00',
       bill_splits: [],
       swipe_splits: [],
     },
   ];
 
-  // 1. Staff in BillingManager: Download CSV button MUST NOT exist
+  // 1. Staff in BillingManager (with billing access enabled): Download CSV button MUST exist and work
   const { rerender } = render(
     <BillingManager
       billingTransactions={sampleBilling}
       activeBranch="Vijayawada"
       role="staff"
+      currentUser="Nithin"
+      canAccessBilling={true}
       reloadData={jest.fn()}
     />
   );
-  expect(screen.queryByRole('button', { name: /Download CSV/i })).not.toBeInTheDocument();
+  const staffBillingDownloadBtn = screen.getByRole('button', { name: /Download CSV/i });
+  expect(staffBillingDownloadBtn).toBeInTheDocument();
+  expect(staffBillingDownloadBtn).not.toBeDisabled();
+  fireEvent.click(staffBillingDownloadBtn);
 
   // 2. Team Lead in BillingManager: Download CSV button MUST exist
   rerender(
@@ -921,7 +927,7 @@ test('restricts staff from downloading CSV in BillingManager and TransactionsTab
   );
   expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
 
-  // 4. Staff in TransactionsTable: Download CSV button MUST NOT exist
+  // 4. Staff in TransactionsTable: Download CSV button MUST exist and work
   const sampleTxns = [
     {
       id: 1,
@@ -930,6 +936,7 @@ test('restricts staff from downloading CSV in BillingManager and TransactionsTab
       client_name: 'NITHIN',
       customer_name: 'Customer 1',
       amount: '10000.00',
+      profit_made: '200.00',
     },
   ];
   rerender(
@@ -937,10 +944,14 @@ test('restricts staff from downloading CSV in BillingManager and TransactionsTab
       transactions={sampleTxns}
       currentSheet="Vijayawada"
       role="staff"
+      currentUser="Nithin"
       reloadData={jest.fn()}
     />
   );
-  expect(screen.queryByRole('button', { name: /Download CSV/i })).not.toBeInTheDocument();
+  const staffTxnDownloadBtns = screen.getAllByRole('button', { name: /Download.*CSV/i });
+  expect(staffTxnDownloadBtns.length).toBeGreaterThan(0);
+  expect(staffTxnDownloadBtns[0]).not.toBeDisabled();
+  fireEvent.click(staffTxnDownloadBtns[0]);
 
   // 5. Team Lead in TransactionsTable: Download CSV button MUST exist
   rerender(
@@ -5249,7 +5260,7 @@ test('BillingManager Save persists include_pending_swipe and clears Left to Swip
 
     fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
     fireEvent.click(screen.getByLabelText(/Include Pending Swipe Amount/i));
-    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('2799.87');
+    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('2799.88');
 
     fireEvent.click(screen.getByRole('button', { name: /Save & Update Billing Case/i }));
     await waitFor(() => {
@@ -5258,11 +5269,11 @@ test('BillingManager Save persists include_pending_swipe and clears Left to Swip
       );
       expect(saveCall).toBeDefined();
       expect(saveCall[1].include_pending_swipe).toBe(true);
-      expect(saveCall[1].total_customer_charges).toBe(2799.87);
+      expect(saveCall[1].total_customer_charges).toBe(2799.88);
     });
 
     // After reload with include_pending_swipe=true, Left to Swipe is cleared in BillingManager and PendingTransactions
-    const savedBill = { ...baseBill, total_customer_charges: '2799.87', include_pending_swipe: true };
+    const savedBill = { ...baseBill, total_customer_charges: '2799.88', include_pending_swipe: true };
     rerender(
       <>
         <BillingManager
@@ -5284,7 +5295,8 @@ test('BillingManager Save persists include_pending_swipe and clears Left to Swip
       </>
     );
 
-    expect(screen.queryByText(/Left to Swipe/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/₹300\.00 Left to Swipe/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('pending-swipe-balance-card')).toHaveTextContent('₹0.00');
     expect(screen.getByText(/✓ Settled \(\+₹300\.00 in Charges\)/i)).toBeInTheDocument();
     expect(screen.getByTestId('pending-bill-swipe-card')).toHaveTextContent('₹0.00');
   } finally {

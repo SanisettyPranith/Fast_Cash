@@ -301,12 +301,8 @@ export default function BillingManager({
     };
   }, [filteredRecords]);
 
-  // Export CSV Handler (Restricted to Admin & Team Lead only)
+  // Export CSV Handler (Admin, Team Lead & Staff — non-admin exports omit profit columns and scope to own records)
   const handleExportCSV = () => {
-    if (role !== 'admin' && role !== 'team_lead') {
-      alert('Access Denied: Only Team Leads and Administrators can download CSV records.');
-      return;
-    }
     if (!filteredRecords || filteredRecords.length === 0) {
       alert('No billing records to export.');
       return;
@@ -470,16 +466,14 @@ export default function BillingManager({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto mobile-stack-actions">
-          {(role === 'admin' || role === 'team_lead') && (
-            <button
-              onClick={handleExportCSV}
-              disabled={filteredRecords.length === 0}
-              className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 px-3.5 py-2 rounded-lg text-sm font-semibold shadow-sm transition flex items-center space-x-2 disabled:opacity-50"
-            >
-              <span>📥</span>
-              <span>Download CSV</span>
-            </button>
-          )}
+          <button
+            onClick={handleExportCSV}
+            disabled={filteredRecords.length === 0}
+            className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 px-3.5 py-2 rounded-lg text-sm font-semibold shadow-sm transition flex items-center space-x-2 disabled:opacity-50"
+          >
+            <span>📥</span>
+            <span>Download CSV</span>
+          </button>
           {role === 'admin' && (
             <>
               <button

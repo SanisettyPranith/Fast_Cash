@@ -1546,11 +1546,9 @@ export default function TransactionsTable({
   const [loading, setLoadingState] = useState(false);
 
   const handleDownloadCSV = () => {
-    if (role !== 'admin' && role !== 'team_lead') {
-      alert('Access Denied: Only Team Leads and Administrators can download CSV records.');
-      return;
-    }
-    const dataToExport = filteredTransactions.length > 0 ? filteredTransactions : transactions;
+    const dataToExport = isAdmin
+      ? (filteredTransactions.length > 0 ? filteredTransactions : transactions)
+      : filteredTransactions;
     if (!dataToExport || dataToExport.length === 0) {
       alert('No transactions available to download.');
       return;
@@ -1711,17 +1709,15 @@ export default function TransactionsTable({
           <p className="text-xs sm:text-sm text-slate-500">Active Branch: <strong className="text-indigo-600">{currentSheet}</strong></p>
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto mobile-stack-actions">
-          {(role === 'admin' || role === 'team_lead') && (
-            <button
-              onClick={handleDownloadCSV}
-              disabled={filteredTransactions.length === 0}
-              className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 px-3.5 py-2 rounded-lg text-sm font-semibold shadow-sm transition duration-150 flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              title="Download transactions as CSV"
-            >
-              <span>📥</span>
-              <span>Download CSV</span>
-            </button>
-          )}
+          <button
+            onClick={handleDownloadCSV}
+            disabled={filteredTransactions.length === 0}
+            className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 px-3.5 py-2 rounded-lg text-sm font-semibold shadow-sm transition duration-150 flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Download transactions as CSV"
+          >
+            <span>📥</span>
+            <span>Download CSV</span>
+          </button>
           {role === 'admin' && (
             <>
               <button
@@ -1927,7 +1923,7 @@ export default function TransactionsTable({
           </div>
 
           <div className="flex items-center space-x-2">
-            {role === 'team_lead' && filteredTransactions.length > 0 && (
+            {(role === 'team_lead' || role === 'staff') && filteredTransactions.length > 0 && (
               <button
                 onClick={handleDownloadCSV}
                 className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-100/80 border border-indigo-200/70 px-2.5 py-1 rounded-lg transition"
