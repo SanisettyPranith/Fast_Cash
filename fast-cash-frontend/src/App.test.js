@@ -963,6 +963,64 @@ test('allows staff (employees), team_lead, and admin to download CSV in BillingM
     />
   );
   expect(screen.getAllByRole('button', { name: /Download.*CSV/i }).length).toBeGreaterThan(0);
+
+  // 6. Staff, Team Lead, and Admin in CardToCardPayment: Download CSV button MUST exist and work
+  const CardToCardPayment = require('./components/CardToCardPayment').default;
+  const sampleC2C = [
+    {
+      id: 10,
+      branch: 'Vijayawada',
+      date: new Date().toISOString().split('T')[0],
+      staff_name: 'Nithin',
+      customer_name: 'Customer C2C',
+      customer_phone: '9876543210',
+      source_card_bank: 'HDFC',
+      source_card_network: 'RUPAY',
+      source_card_last4: '1111',
+      target_card_bank: 'ICICI',
+      target_card_network: 'VISA',
+      target_card_last4: '2222',
+      gateway: 'N1 PAY',
+      principal_amount: '25000.00',
+      customer_charge_rate: '2.50',
+      customer_payout_amount: '24375.00',
+      our_charge_rate: '1.20',
+      profit_made: '325.00',
+    },
+  ];
+  rerender(
+    <CardToCardPayment
+      cardToCardPayments={sampleC2C}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="Nithin"
+      reloadData={jest.fn()}
+    />
+  );
+  const staffC2CDownloadBtn = screen.getByRole('button', { name: /Download CSV/i });
+  expect(staffC2CDownloadBtn).toBeInTheDocument();
+  expect(staffC2CDownloadBtn).not.toBeDisabled();
+  fireEvent.click(staffC2CDownloadBtn);
+
+  rerender(
+    <CardToCardPayment
+      cardToCardPayments={sampleC2C}
+      activeBranch="Vijayawada"
+      role="team_lead"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
+
+  rerender(
+    <CardToCardPayment
+      cardToCardPayments={sampleC2C}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.getByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
 });
 
 test('defaults Team Lead to today and allows viewing previous days via Calendar Date picker', () => {

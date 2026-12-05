@@ -726,13 +726,20 @@ export default function CardToCardPayment({
   const filteredRecords = useMemo(() => {
     const activeUserClean = String(currentUser || '').trim().toLowerCase();
     const activeUserCompact = activeUserClean.replace(/\s+/g, '');
+    const loginUserClean = String(loginUsername || '').trim().toLowerCase();
+    const loginUserCompact = loginUserClean.replace(/\s+/g, '');
     return (cardToCardPayments || []).filter((item) => {
       const d = String(item.date || '').slice(0, 10);
       if (!isAdmin) {
         if (selectedDate && d !== selectedDate) return false;
-        if (activeUserClean) {
+        if (activeUserClean || loginUserClean) {
           const staffClean = String(item.staff_name || '').trim().toLowerCase();
-          if (staffClean !== activeUserClean && staffClean.replace(/\s+/g, '') !== activeUserCompact) {
+          const staffCompact = staffClean.replace(/\s+/g, '');
+          const matchesActive =
+            activeUserClean && (staffClean === activeUserClean || staffCompact === activeUserCompact);
+          const matchesLogin =
+            loginUserClean && (staffClean === loginUserClean || staffCompact === loginUserCompact);
+          if (!matchesActive && !matchesLogin) {
             return false;
           }
         }
@@ -748,7 +755,7 @@ export default function CardToCardPayment({
       }
       return true;
     });
-  }, [cardToCardPayments, isAdmin, selectedDate, selectedYear, searchQuery, currentUser]);
+  }, [cardToCardPayments, isAdmin, selectedDate, selectedYear, searchQuery, currentUser, loginUsername]);
 
   const stats = useMemo(() => {
     const principal = filteredRecords.reduce((a, r) => a + (Number(r.principal_amount) || 0), 0);
@@ -756,6 +763,105 @@ export default function CardToCardPayment({
     const profit = filteredRecords.reduce((a, r) => a + (Number(r.profit_made) || 0), 0);
     return { count: filteredRecords.length, principal, payout, profit };
   }, [filteredRecords]);
+
+  // Export CSV Handler (Admin, Team Lead & Staff — non-admin exports omit profit columns and scope to own records)
+  const handleDownloadCSV = () => {
+    if (!filteredRecords || filteredRecords.length === 0) {
+      alert('No Card to Card Payment records available to download.');
+      return;
+    }
+
+    const headers = [
+      'Date',
+      'Staff / Employee',
+      'Customer Name',
+      'Customer Phone',
+      'Source Card Bank',
+      'Source Card Network',
+      'Source Card Last 4',
+      'Target Card Bank',
+      'Target Card Network',
+      'Target Card Last 4',
+      'Gateway',
+      'Sub-Gateway',
+      'Principal Amount (₹)',
+      'Customer Charges (%)',
+      'Net Transfer (₹)',
+      'Pending Transfer (₹)',
+      'Payment Method',
+      'Payout Splits',
+      ...(isAdmin ? ['Our Charges (%)', 'Platform Charge (₹)', 'Net Profit (₹)'] : []),
+      'Card Verified',
+      'Remarks',
+      'Branch',
+    ];
+
+    const escapeCSV = (val) => {
+      if (val === null || val === undefined) return '""';
+      const str = String(val).replace(/"/g, '""');
+      return `"${str}"`;
+    };
+
+    const rows = filteredRecords.map((rec) => [
+      escapeCSV(rec.date || ''),
+      escapeCSV(rec.staff_name || ''),
+      escapeCSV(rec.customer_name || ''),
+      escapeCSV(rec.customer_phone || ''),
+      escapeCSV(rec.source_card_bank || ''),
+      escapeCSV(rec.source_card_network || ''),
+      escapeCSV(rec.source_card_last4 || ''),
+      escapeCSV(rec.target_card_bank || ''),
+      escapeCSV(rec.target_card_network || ''),
+      escapeCSV(rec.target_card_last4 || ''),
+      escapeCSV(rec.gateway || ''),
+      escapeCSV(rec.sub_gateway || ''),
+      escapeCSV(rec.principal_amount || 0),
+      escapeCSV(
+        rec.customer_charge_rate !== undefined && rec.customer_charge_rate !== null
+          ? `${rec.customer_charge_rate}%`
+          : ''
+      ),
+      escapeCSV(rec.customer_payout_amount || 0),
+      escapeCSV(rec.pending_customer_payout || 0),
+      escapeCSV(rec.payment_method || ''),
+      escapeCSV(
+        Array.isArray(rec.payout_splits)
+          ? rec.payout_splits
+              .map((s) => `${s.gateway || ''}${s.payment_method ? ` (${s.payment_method})` : ''}: ₹${s.amount || 0}`)
+              .join('; ')
+          : ''
+      ),
+      ...(isAdmin
+        ? [
+            escapeCSV(
+              rec.our_charge_rate !== undefined && rec.our_charge_rate !== null
+                ? `${rec.our_charge_rate}%`
+                : ''
+            ),
+            escapeCSV(rec.platform_charge || 0),
+            escapeCSV(rec.profit_made || 0),
+          ]
+        : []),
+      escapeCSV(rec.is_verified ? 'VERIFIED' : 'UNVERIFIED'),
+      escapeCSV(rec.remarks || ''),
+      escapeCSV(rec.branch || activeBranch),
+    ]);
+
+    const csvContent = [headers.join(','), ...rows.map((row) => row.join(','))].join('\r\n');
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const filterLabel = selectedDate || (selectedYear === 'ALL' ? 'All_Dates' : selectedYear);
+    link.setAttribute(
+      'download',
+      `FastCash_${activeBranch}_Card_To_Card_${filterLabel}_${new Date().toISOString().split('T')[0]}.csv`
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-6 space-y-4 sm:space-y-6">
@@ -774,13 +880,25 @@ export default function CardToCardPayment({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openNewModal}
-          className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow transition cursor-pointer"
-        >
-          + New Card to Card Payment
-        </button>
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto mobile-stack-actions">
+          <button
+            type="button"
+            onClick={handleDownloadCSV}
+            disabled={filteredRecords.length === 0}
+            title="Download Card to Card payments as CSV"
+            className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 hover:border-slate-400 px-3.5 py-2 rounded-lg text-sm font-semibold shadow-sm transition flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <span>📥</span>
+            <span>Download CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow transition cursor-pointer"
+          >
+            + New Card to Card Payment
+          </button>
+        </div>
       </div>
 
       {/* Shared Swipe + Card-to-Card Website Gateway Wallet Balances */}
