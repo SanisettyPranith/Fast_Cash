@@ -20,6 +20,9 @@ from .views import (
     SalaryPayoutViewSet,
     InternalMessageViewSet,
     AuditLogViewSet,
+    BackdatedEntryApprovalViewSet,
+    EmployeeTargetViewSet,
+    AchievementBonusViewSet,
     login_view,
     my_permissions_view,
     customer_lookup_view,
@@ -31,6 +34,9 @@ from .views import (
     record_debt_payment_view,
     add_debt_charge_view,
     profit_report_view,
+    inactivity_config_view,
+    inactivity_alerts_view,
+    acknowledge_inactivity_alert_view,
 )
 
 router = DefaultRouter()
@@ -53,6 +59,9 @@ router.register(r'cash-shifts', CashShiftCloseViewSet, basename='cash-shift')
 router.register(r'salary-payouts', SalaryPayoutViewSet, basename='salary-payout')
 router.register(r'messages', InternalMessageViewSet, basename='internal-message')
 router.register(r'audit-logs', AuditLogViewSet, basename='audit-log')
+router.register(r'backdate-approvals', BackdatedEntryApprovalViewSet, basename='backdate-approval')
+router.register(r'targets', EmployeeTargetViewSet, basename='employee-target')
+router.register(r'achievement-bonuses', AchievementBonusViewSet, basename='achievement-bonus')
 
 urlpatterns = [
     path('', include(router.urls)),
@@ -67,6 +76,9 @@ urlpatterns = [
     path('debts/record-payment/', record_debt_payment_view, name='debts-record-payment'),
     path('debts/add-charge/', add_debt_charge_view, name='debts-add-charge'),
     path('profit-report/', profit_report_view, name='profit-report'),
+    path('inactivity/config/', inactivity_config_view, name='inactivity-config'),
+    path('inactivity/alerts/', inactivity_alerts_view, name='inactivity-alerts'),
+    path('inactivity/alerts/<int:pk>/acknowledge/', acknowledge_inactivity_alert_view, name='inactivity-alert-acknowledge'),
 ]
 
 

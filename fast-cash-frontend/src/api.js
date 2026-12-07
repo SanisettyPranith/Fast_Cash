@@ -190,4 +190,61 @@ export const resolveInternalMessage = (id) => API.post(`messages/${id}/resolve/`
 export const getAuditLogs = (params) => API.get('audit-logs/', { params });
 export const getProfitReport = (params) => API.get('profit-report/', { params });
 
+export const formatTimestampIST = (isoStr, { timeOnly = false, includeDate = true } = {}) => {
+  if (!isoStr) return '—';
+  try {
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return String(isoStr);
+    if (timeOnly) {
+      return dt.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    }
+    if (!includeDate) {
+      return dt.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      });
+    }
+    return dt.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return String(isoStr);
+  }
+};
+
+export const getInactivityConfig = () => API.get('inactivity/config/');
+export const updateInactivityConfig = (data) => API.patch('inactivity/config/', data);
+export const getInactivityAlerts = (params) => API.get('inactivity/alerts/', { params });
+export const acknowledgeInactivityAlert = (id, data = {}) => API.post(`inactivity/alerts/${id}/acknowledge/`, data);
+
+export const getBackdateApprovals = (params) => API.get('backdate-approvals/', { params });
+export const createBackdateApproval = (data) => API.post('backdate-approvals/', data);
+export const approveBackdateRequest = (id) => API.post(`backdate-approvals/${id}/approve/`);
+export const rejectBackdateRequest = (id, rejection_note = '') => API.post(`backdate-approvals/${id}/reject/`, { rejection_note });
+
+export const getTargets = (params) => API.get('targets/', { params });
+export const createTarget = (data) => API.post('targets/', data);
+export const updateTarget = (id, data) => API.patch(`targets/${id}/`, data);
+export const deleteTarget = (id) => API.delete(`targets/${id}/`);
+export const evaluateAllTargets = (data = {}) => API.post('targets/evaluate-all/', data);
+export const getMyTargetProgress = (params) => API.get('targets/my-progress/', { params });
+
+export const getAchievementBonuses = (params) => API.get('achievement-bonuses/', { params });
+export const createAchievementBonus = (data) => API.post('achievement-bonuses/', data);
+export const syncBonusToSalary = (id) => API.post(`achievement-bonuses/${id}/sync-to-salary/`);
+export const deleteAchievementBonus = (id) => API.delete(`achievement-bonuses/${id}/`);
+
 export default API;

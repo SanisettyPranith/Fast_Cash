@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement } from '../api';
+import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement, formatTimestampIST } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
+import BackdatePermissionBanner from './BackdatePermissionBanner';
 
 const isWithChargesSwipe = (sw) =>
   Boolean(sw?.with_charges) || String(sw?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
@@ -955,7 +956,15 @@ export default function BillingManager({
                       {idx + 1}
                     </td>
                     <td className="p-2.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-700">
-                      {item.date || '—'}
+                      <div>{item.date || '—'}</div>
+                      {item.created_at && (
+                        <div
+                          className="text-[10px] text-slate-400 font-sans mt-0.5"
+                          title={`Created ${formatTimestampIST(item.created_at)} IST`}
+                        >
+                          {formatTimestampIST(item.created_at, { timeOnly: true })}
+                        </div>
+                      )}
                     </td>
                     <td className="p-2.5 border-r border-slate-200 font-bold uppercase text-slate-800">
                       {item.employee_name || '—'}
@@ -1321,6 +1330,9 @@ function AddBillingModal({
   const seed = initialDraft || savedLocalDraft;
 
   const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [unlockBackdate, setUnlockBackdate] = useState(false);
+  const [backdateApprovalId, setBackdateApprovalId] = useState(null);
+  const [teamLeadBackdateReason, setTeamLeadBackdateReason] = useState('');
   const [employee, setEmployee] = useState(() => (currentUser || '').trim() || staffOptions[0] || '');
 
   useEffect(() => {
@@ -1800,28 +1812,36 @@ function AddBillingModal({
         );
         savedCase = response.data;
       } else {
+        const createPayload = {
+          branch: activeBranch,
+          date,
+          employee_name: employee,
+          customer_name: customer.trim(),
+          customer_phone: phone.trim(),
+          bill_category: billCategory || 'CREDIT_CARD',
+          biller_name: billerName.trim(),
+          consumer_id: consumerId.trim(),
+          billing_cycle: billingCycle.trim(),
+          receipt_ref: receiptRef.trim(),
+          total_bill_amount: billAmt,
+          bill_splits: [],
+          swipe_splits: [],
+          cc_bank: bank.trim(),
+          card_type: cardType,
+          cc_variant: variant.trim(),
+          cc_last_4: last4.trim(),
+          remarks,
+        };
+        if (backdateApprovalId) {
+          createPayload.backdate_approval_id = backdateApprovalId;
+        }
+        if (role === 'team_lead' && teamLeadBackdateReason.trim()) {
+          createPayload.backdate_reason = teamLeadBackdateReason.trim();
+          createPayload.team_lead_override = true;
+        }
         const response = await axios.post(
           `${API_BASE_URL}billing/`,
-          {
-            branch: activeBranch,
-            date,
-            employee_name: employee,
-            customer_name: customer.trim(),
-            customer_phone: phone.trim(),
-            bill_category: billCategory || 'CREDIT_CARD',
-            biller_name: billerName.trim(),
-            consumer_id: consumerId.trim(),
-            billing_cycle: billingCycle.trim(),
-            receipt_ref: receiptRef.trim(),
-            total_bill_amount: billAmt,
-            bill_splits: [],
-            swipe_splits: [],
-            cc_bank: bank.trim(),
-            card_type: cardType,
-            cc_variant: variant.trim(),
-            cc_last_4: last4.trim(),
-            remarks,
-          },
+          createPayload,
           { headers: authHeaders }
         );
         savedCase = response.data;
@@ -1900,20 +1920,46 @@ function AddBillingModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Row 1: Date & Staff */}
             <div>
-              <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
-                Date * {(role === 'staff' || role === 'team_lead') && <span className="text-[10px] text-indigo-600 font-bold">(Today Only)</span>}
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-bold uppercase text-slate-700">
+                  Date * {(role === 'staff' || role === 'team_lead') && !unlockBackdate && <span className="text-[10px] text-indigo-600 font-bold">(Today Only)</span>}
+                </label>
+                {(role === 'staff' || role === 'team_lead') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnlockBackdate((v) => {
+                        const next = !v;
+                        if (!next) setDate(new Date().toISOString().split('T')[0]);
+                        return next;
+                      });
+                    }}
+                    className="text-[10px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded cursor-pointer"
+                  >
+                    {unlockBackdate ? 'Lock Today' : 'Backdated Date?'}
+                  </button>
+                )}
+              </div>
               <input
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                disabled={role === 'staff' || role === 'team_lead'}
+                disabled={(role === 'staff' || role === 'team_lead') && !unlockBackdate}
                 className={`w-full px-3 py-2 border border-slate-300 rounded-xl text-sm ${
-                  (role === 'staff' || role === 'team_lead') ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
+                  (role === 'staff' || role === 'team_lead') && !unlockBackdate ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : ''
                 }`}
                 required
               />
             </div>
+            <BackdatePermissionBanner
+              targetDate={date}
+              entryType="BILLING"
+              branch={activeBranch}
+              role={role}
+              summary={`Bill Payment ₹${totalBill || 0} (${customer || 'Customer'})`}
+              onApprovalReady={setBackdateApprovalId}
+              onTeamLeadReasonChange={setTeamLeadBackdateReason}
+            />
 
             <div>
               <label htmlFor="billingStaffSelect" className="block text-xs font-bold uppercase text-slate-700 mb-1">Staff / Employee *</label>

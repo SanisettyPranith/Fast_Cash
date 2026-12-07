@@ -8,6 +8,7 @@ import base64
 import uuid
 import calendar
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 import openpyxl
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, action
@@ -40,6 +41,11 @@ from .models import (
     SalaryPayout,
     InternalMessage,
     AuditLog,
+    InactivityConfig,
+    InactivityAlert,
+    BackdatedEntryApproval,
+    EmployeeTarget,
+    AchievementBonus,
 )
 from .serializers import (
     TransactionSerializer,
@@ -62,6 +68,11 @@ from .serializers import (
     SalaryPayoutSerializer,
     InternalMessageSerializer,
     AuditLogSerializer,
+    InactivityConfigSerializer,
+    InactivityAlertSerializer,
+    BackdatedEntryApprovalSerializer,
+    EmployeeTargetSerializer,
+    AchievementBonusSerializer,
 )
 
 def normalize_col(header):
@@ -295,6 +306,251 @@ def log_audit_event(request, action, entity_type, entity_id='', summary='', bran
         )
     except Exception:
         pass
+
+
+def touch_employee_activity(role, username, activity_dt=None):
+    if role not in ('staff', 'team_lead') or not username:
+        return
+    try:
+        emp = resolve_logged_in_employee(username)
+        if emp:
+            ts = activity_dt or timezone.now()
+            emp.last_activity_at = ts
+            emp.save(update_fields=['last_activity_at'])
+            InactivityAlert.objects.filter(
+                employee=emp,
+                status__in=['ACTIVE', 'ACKNOWLEDGED'],
+            ).update(status='RESOLVED', updated_at=timezone.now())
+    except Exception:
+        pass
+
+
+def enforce_backdated_entry_permission(request, entry_type, target_date, branch='', summary=''):
+    if not target_date:
+        return None
+    if isinstance(target_date, str):
+        parsed = parse_date_str(target_date)
+    else:
+        parsed = target_date
+    today = datetime.date.today()
+    if not parsed or parsed >= today:
+        return None
+
+    role, user_branch, username = get_requester_info(request)
+    if role in ('admin', ''):
+        return None
+
+    branch_val = (branch or user_branch or 'Vijayawada').strip()
+    approval_id = request.data.get('backdate_approval_id')
+    if approval_id:
+        approval = BackdatedEntryApproval.objects.filter(
+            id=approval_id,
+            status='APPROVED',
+            target_date=parsed,
+        ).first()
+        if approval:
+            return approval
+
+    tokens = get_user_identity_tokens(username)
+    user_q = models.Q()
+    for tok in tokens:
+        user_q |= models.Q(requested_username__iexact=tok) | models.Q(requested_by__iexact=tok)
+
+    matching_qs = BackdatedEntryApproval.objects.filter(
+        status='APPROVED',
+        target_date=parsed,
+        entry_type__in=[str(entry_type).upper(), 'ANY'],
+        branch__iexact=branch_val,
+    )
+    if tokens:
+        matching_qs = matching_qs.filter(user_q)
+    approval = matching_qs.order_by('-id').first()
+    if approval:
+        return approval
+
+    if role == 'team_lead' and (request.data.get('backdate_reason') or request.data.get('team_lead_override')):
+        emp = resolve_logged_in_employee(username)
+        actor_name = emp.name if (emp and emp.name) else (username or 'Team Lead')
+        approval = BackdatedEntryApproval.objects.create(
+            branch=branch_val,
+            entry_type=str(entry_type).upper(),
+            target_date=parsed,
+            requested_by=actor_name,
+            requested_username=username or actor_name,
+            requested_role='team_lead',
+            reason=str(request.data.get('backdate_reason') or 'Team Lead backdated entry').strip()[:300],
+            payload_summary=str(summary or '')[:300],
+            status='APPROVED',
+            reviewed_by=actor_name,
+            reviewed_role='team_lead',
+            reviewed_at=timezone.now(),
+        )
+        return approval
+
+    raise PermissionDenied(
+        f'Team Lead permission required: {parsed.isoformat()} is a backdated date. Request approval from a Team Lead before committing.'
+    )
+
+
+def mark_backdate_approval_used(request, approval, entity_type, entity_id):
+    if not approval:
+        return
+    try:
+        approval.status = 'USED'
+        approval.used_entity_id = f"{entity_type}#{entity_id}"
+        approval.save(update_fields=['status', 'used_entity_id', 'updated_at'])
+        log_audit_event(
+            request,
+            'BACKDATE_COMMIT',
+            entity_type,
+            entity_id=entity_id,
+            branch=approval.branch,
+            summary=f"Committed backdated {entity_type}#{entity_id} for {approval.target_date} (requested by {approval.requested_by}, approved by {approval.reviewed_by})",
+            details={
+                'approval_id': approval.id,
+                'target_date': str(approval.target_date),
+                'requested_by': approval.requested_by,
+                'reviewed_by': approval.reviewed_by,
+                'reviewed_role': approval.reviewed_role,
+            },
+        )
+    except Exception:
+        pass
+
+
+def evaluate_target_progress(emp, target):
+    ident = emp.username or emp.name
+    tx_qs = filter_queryset_by_user_field(
+        Transaction.objects.filter(date__gte=target.start_date, date__lte=target.end_date).exclude(
+            settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK']
+        ),
+        'client_name',
+        ident,
+    )
+    bill_qs = filter_queryset_by_user_field(
+        BillingTransaction.objects.filter(date__gte=target.start_date, date__lte=target.end_date).exclude(
+            settlement_status__in=['FAILED', 'REFUNDED']
+        ),
+        'employee_name',
+        ident,
+    )
+    c2c_qs = filter_queryset_by_user_field(
+        CardToCardPayment.objects.filter(date__gte=target.start_date, date__lte=target.end_date).exclude(
+            settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK']
+        ),
+        'staff_name',
+        ident,
+    )
+    if target.branch and target.branch.upper() != 'ALL':
+        tx_qs = tx_qs.filter(branch__iexact=target.branch)
+        bill_qs = bill_qs.filter(branch__iexact=target.branch)
+        c2c_qs = c2c_qs.filter(branch__iexact=target.branch)
+
+    tx_count = tx_qs.count() + bill_qs.count() + c2c_qs.count()
+    total_volume = (
+        sum((float(t.amount or 0) for t in tx_qs), 0.0)
+        + sum(
+            (float(b.total_swipe_amount or 0) if float(b.total_swipe_amount or 0) > 0 else float(b.total_bill_amount or 0) for b in bill_qs),
+            0.0,
+        )
+        + sum((float(c.principal_amount or 0) for c in c2c_qs), 0.0)
+    )
+    total_profit = (
+        sum((float(t.profit_made or 0) for t in tx_qs), 0.0)
+        + sum((float(b.total_profit or 0) for b in bill_qs), 0.0)
+        + sum((float(c.profit_made or 0) for c in c2c_qs), 0.0)
+    )
+
+    if target.metric_type == 'TX_COUNT':
+        current_value = float(tx_count)
+    elif target.metric_type == 'PROFIT':
+        current_value = round(total_profit, 2)
+    else:
+        current_value = round(total_volume, 2)
+
+    target_val = float(target.target_value or 0)
+    progress_pct = round(min(100.0, (current_value / target_val) * 100.0), 2) if target_val > 0 else 0.0
+    target_achieved = target_val > 0 and current_value >= target_val
+
+    tiers_out = []
+    tiers = target.milestone_tiers if isinstance(target.milestone_tiers, list) else []
+    for t in tiers:
+        if not isinstance(t, dict):
+            continue
+        thresh = float(t.get('threshold') or 0)
+        bonus_amt = float(t.get('bonus_amount') or 0)
+        label = str(t.get('label') or f'Milestone {thresh:g}')
+        tiers_out.append({
+            'label': label,
+            'threshold': thresh,
+            'bonus_amount': bonus_amt,
+            'unlocked': thresh > 0 and current_value >= thresh,
+        })
+
+    return {
+        'current_value': current_value,
+        'target_value': target_val,
+        'progress_percent': progress_pct,
+        'target_achieved': target_achieved,
+        'tx_count': tx_count,
+        'volume': round(total_volume, 2),
+        'profit': round(total_profit, 2),
+        'milestone_tiers': tiers_out,
+    }
+
+
+def sync_target_achievements(target, granted_by='System'):
+    if target.employee:
+        emps = [target.employee]
+    else:
+        qs = Directory.objects.exclude(category__iexact='Admin').filter(is_active=True)
+        if target.branch and target.branch.upper() != 'ALL':
+            qs = qs.filter(branch__iexact=target.branch)
+        emps = list(qs)
+
+    created_list = []
+    month_tag = target.end_date.strftime('%Y-%m') if target.end_date else datetime.date.today().strftime('%Y-%m')
+    for emp in emps:
+        prog = evaluate_target_progress(emp, target)
+        if prog['target_achieved'] and float(target.target_bonus_amount or 0) > 0:
+            m_key = f"TARGET:{target.id}:EMP:{emp.id}:MAIN"
+            obj, created = AchievementBonus.objects.get_or_create(
+                milestone_key=m_key,
+                defaults={
+                    'employee': emp,
+                    'target': target,
+                    'branch': emp.branch or target.branch or 'Vijayawada',
+                    'title': f"Target Achieved: {target.title}",
+                    'metric_value_achieved': Decimal(str(prog['current_value'])),
+                    'bonus_amount': Decimal(str(target.target_bonus_amount)),
+                    'month': month_tag,
+                    'status': 'EARNED',
+                    'granted_by': granted_by,
+                },
+            )
+            if created:
+                created_list.append(obj)
+
+        for idx, tier in enumerate(prog['milestone_tiers']):
+            if tier['unlocked'] and tier['bonus_amount'] > 0:
+                m_key = f"TARGET:{target.id}:EMP:{emp.id}:TIER:{idx}:{tier['threshold']:g}"
+                obj, created = AchievementBonus.objects.get_or_create(
+                    milestone_key=m_key,
+                    defaults={
+                        'employee': emp,
+                        'target': target,
+                        'branch': emp.branch or target.branch or 'Vijayawada',
+                        'title': f"{target.title} — {tier['label']}",
+                        'metric_value_achieved': Decimal(str(prog['current_value'])),
+                        'bonus_amount': Decimal(str(tier['bonus_amount'])),
+                        'month': month_tag,
+                        'status': 'EARNED',
+                        'granted_by': granted_by,
+                    },
+                )
+                if created:
+                    created_list.append(obj)
+    return created_list
 
 
 def get_user_identity_tokens(username):
@@ -659,10 +915,19 @@ class TransactionViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         role, _, username = get_requester_info(self.request)
         vd = dict(serializer.validated_data)
+        tx_target_date = vd.get('date') or datetime.date.today()
+        backdate_approval = enforce_backdated_entry_permission(
+            self.request,
+            'SWIPE',
+            tx_target_date,
+            branch=vd.get('branch') or '',
+            summary=f"Credit Swipe ₹{vd.get('amount') or 0} for {vd.get('customer_name') or vd.get('title') or ''}",
+        )
         if role in ('staff', 'team_lead') and username and not vd.get('client_name'):
             emp = resolve_logged_in_employee(username)
             vd['client_name'] = emp.name if (emp and emp.name) else username
         enriched = self._enrich_transaction_data(vd, role)
+        enriched['created_by_role'] = role or 'staff'
         cust_amt = parse_decimal_safe(enriched.get('source_id')) or (
             Decimal(str(enriched.get('amount') or 0))
             - (Decimal(str(enriched.get('amount') or 0)) * (Decimal(str(enriched.get('rate') or 0)) / Decimal('100')))
@@ -682,6 +947,8 @@ class TransactionViewSet(viewsets.ModelViewSet):
             if methods:
                 enriched['payout_dest'] = ', '.join(dict.fromkeys(methods))
         tx = serializer.save(**enriched)
+        mark_backdate_approval_used(self.request, backdate_approval, 'Transaction', tx.id)
+        touch_employee_activity(role, username or tx.client_name, tx.created_at)
         log_audit_event(
             self.request,
             'CREATE',
@@ -730,6 +997,15 @@ class TransactionViewSet(viewsets.ModelViewSet):
         role, _, username = get_requester_info(self.request)
         instance = serializer.instance
         req_data = self.request.data
+        upd_approval = None
+        if 'date' in req_data:
+            upd_approval = enforce_backdated_entry_permission(
+                self.request,
+                'SWIPE',
+                serializer.validated_data.get('date'),
+                branch=instance.branch,
+                summary=f"Backdate Credit Swipe #{instance.id}",
+            )
         updating_swipe_splits = 'swipe_splits' in req_data
         swipe_edit_keys = {
             'amount', 'original_charges', 'platform_charge',
@@ -798,6 +1074,8 @@ class TransactionViewSet(viewsets.ModelViewSet):
             tx = serializer.save(**save_kwargs)
         else:
             tx = serializer.save()
+        mark_backdate_approval_used(self.request, upd_approval, 'Transaction', tx.id)
+        touch_employee_activity(role, username or tx.client_name, tx.updated_at)
         log_audit_event(
             self.request,
             'UPDATE',
@@ -1317,6 +1595,14 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         self._ensure_billing_access(self.request)
         role, user_branch, username = get_requester_info(self.request)
+        bill_target_date = serializer.validated_data.get('date') or datetime.date.today()
+        backdate_approval = enforce_backdated_entry_permission(
+            self.request,
+            'BILLING',
+            bill_target_date,
+            branch=serializer.validated_data.get('branch') or user_branch or '',
+            summary=f"Bill Payment ₹{serializer.validated_data.get('total_bill_amount') or 0} ({serializer.validated_data.get('bill_category') or 'CREDIT_CARD'})",
+        )
         if role == 'staff':
             vd = serializer.validated_data
             cust_phone = ''.join(c for c in str(vd.get('customer_phone') or '') if c.isdigit())
@@ -1347,7 +1633,7 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                     'Access Restricted: Customer has 0 previous bills. Request approval from Team Lead or Admin first.'
                 )
 
-        extra_kwargs = {}
+        extra_kwargs = {'created_by_role': role or 'staff'}
         if role in ('staff', 'team_lead') and username and not serializer.validated_data.get('employee_name'):
             emp = resolve_logged_in_employee(username)
             extra_kwargs['employee_name'] = emp.name if (emp and emp.name) else username
@@ -1371,6 +1657,8 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
             if clean_p and not serializer.validated_data.get('payout_gateway'):
                 extra_kwargs['payout_gateway'] = clean_p[0]['gateway']
         obj = serializer.save(**extra_kwargs)
+        mark_backdate_approval_used(self.request, backdate_approval, 'BillingTransaction', obj.id)
+        touch_employee_activity(role, username or obj.employee_name, obj.created_at)
         explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
         self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
         log_audit_event(
@@ -1387,6 +1675,15 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
         self._ensure_billing_access(self.request)
         role, _, username = get_requester_info(self.request)
         instance = serializer.instance
+        upd_approval = None
+        if 'date' in self.request.data:
+            upd_approval = enforce_backdated_entry_permission(
+                self.request,
+                'BILLING',
+                serializer.validated_data.get('date'),
+                branch=instance.branch,
+                summary=f"Backdate Bill Payment #{instance.id}",
+            )
         extra_kwargs = {}
         swipes = serializer.validated_data.get('swipe_splits')
         if swipes is not None:
@@ -1416,6 +1713,8 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
             if clean_p and 'payout_gateway' not in self.request.data:
                 extra_kwargs['payout_gateway'] = clean_p[0]['gateway']
         obj = serializer.save(**extra_kwargs)
+        mark_backdate_approval_used(self.request, upd_approval, 'BillingTransaction', obj.id)
+        touch_employee_activity(role, username or obj.employee_name, obj.updated_at)
         explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
         self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
         log_audit_event(
@@ -2630,6 +2929,7 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
         if meta['selfie_file']:
             record.selfie_photo = meta['selfie_file']
             record.save(update_fields=['selfie_photo'])
+        touch_employee_activity(role, emp.username or emp.name, record.check_in_time)
 
         return Response(
             AttendanceRecordSerializer(record, context={'request': request}).data,
@@ -2677,6 +2977,7 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
         if meta['selfie_file']:
             record.check_out_selfie_photo = meta['selfie_file']
         record.save()
+        touch_employee_activity(role, emp.username or emp.name, record.check_out_time)
 
         return Response(
             AttendanceRecordSerializer(record, context={'request': request}).data,
@@ -2814,6 +3115,15 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         else:
             branch_val = serializer.validated_data.get('branch') or user_branch or 'Vijayawada'
 
+        exp_date = serializer.validated_data.get('expense_date') or parse_date_str(self.request.data.get('date')) or datetime.date.today()
+        backdate_approval = enforce_backdated_entry_permission(
+            self.request,
+            'EXPENSE',
+            exp_date,
+            branch=branch_val,
+            summary=f"Expense ₹{serializer.validated_data.get('amount') or 0}",
+        )
+
         expense_time = serializer.validated_data.get('expense_time') or timezone.localtime().time().replace(microsecond=0)
         expense_status = serializer.validated_data.get('status') if role == 'admin' else 'PENDING'
         category_val = str(serializer.validated_data.get('category') or 'LOCAL_OPS').strip().upper()
@@ -2829,6 +3139,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             expense_time=expense_time,
             status=expense_status or ('APPROVED' if role == 'admin' else 'PENDING'),
         )
+        mark_backdate_approval_used(self.request, backdate_approval, 'Expense', exp.id)
+        touch_employee_activity(role, username or resolved_user, exp.created_at)
         log_audit_event(
             self.request,
             'CREATE',
@@ -3468,6 +3780,13 @@ def gateway_wallet_topup_view(request):
     amt = parse_decimal_safe(request.data.get('amount')).quantize(Decimal('0.01'))
     note = str(request.data.get('note') or '').strip()
     date_val = parse_date_str(request.data.get('date')) or datetime.date.today()
+    backdate_approval = enforce_backdated_entry_permission(
+        request,
+        'WALLET',
+        date_val,
+        branch=branch_val,
+        summary=f"Wallet {wallet_scope} {entry_type} ₹{amt}",
+    )
 
     if not gateway:
         return Response({'detail': 'Please select a Website Wallet.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -3524,6 +3843,8 @@ def gateway_wallet_topup_view(request):
         created_by=str(request.data.get('created_by') or username or role or '').strip(),
         date=date_val,
     )
+    mark_backdate_approval_used(request, backdate_approval, 'WalletLedgerEntry', entry.id)
+    touch_employee_activity(role, username, entry.created_at)
     log_audit_event(request, entry_type, f'WalletLedger:{wallet_scope}', entity_id=entry.id, branch=branch_val, summary=f"{gateway} {entry_type} ₹{amt}")
     return Response(WalletLedgerEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
 
@@ -3664,10 +3985,19 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         role, _, username = get_requester_info(self.request)
         vd = dict(serializer.validated_data)
+        c2c_date = vd.get('date') or datetime.date.today()
+        backdate_approval = enforce_backdated_entry_permission(
+            self.request,
+            'C2C',
+            c2c_date,
+            branch=vd.get('branch') or '',
+            summary=f"Card-to-Card ₹{vd.get('principal_amount') or 0}",
+        )
         if role in ('staff', 'team_lead') and username and not vd.get('staff_name'):
             emp = resolve_logged_in_employee(username)
             vd['staff_name'] = emp.name if (emp and emp.name) else username
         enriched = self._enrich_data(vd, role)
+        enriched['created_by_role'] = role or 'staff'
 
         explicit_splits_provided = 'payout_splits' in self.request.data
         raw_splits = serializer.validated_data.get('payout_splits') if explicit_splits_provided else []
@@ -3687,6 +4017,8 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         enriched['total_customer_paid'] = total_paid
         enriched['pending_customer_payout'] = pending
         c2c = serializer.save(**enriched)
+        mark_backdate_approval_used(self.request, backdate_approval, 'CardToCardPayment', c2c.id)
+        touch_employee_activity(role, username or c2c.staff_name, c2c.created_at)
         log_audit_event(self.request, 'CREATE', 'CardToCardPayment', entity_id=c2c.id, branch=c2c.branch, summary=f"Created C2C ₹{c2c.principal_amount}")
 
     def perform_destroy(self, instance):
@@ -3729,6 +4061,15 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         role, _, username = get_requester_info(self.request)
         instance = serializer.instance
         req_data = self.request.data
+        upd_approval = None
+        if 'date' in req_data:
+            upd_approval = enforce_backdated_entry_permission(
+                self.request,
+                'C2C',
+                serializer.validated_data.get('date'),
+                branch=instance.branch,
+                summary=f"Backdate Card-to-Card #{instance.id}",
+            )
         swipe_edit_keys = {
             'principal_amount', 'gateway', 'sub_gateway', 'our_charge_rate', 'platform_charge',
         }
@@ -3804,6 +4145,8 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
                 enriched['pending_customer_payout'] = max(Decimal('0.00'), (payout_amt - existing_paid).quantize(Decimal('0.01')))
 
         c2c = serializer.save(**enriched)
+        mark_backdate_approval_used(self.request, upd_approval, 'CardToCardPayment', c2c.id)
+        touch_employee_activity(role, username or c2c.staff_name, c2c.updated_at)
         log_audit_event(self.request, 'UPDATE', 'CardToCardPayment', entity_id=c2c.id, branch=c2c.branch, summary=f"Updated C2C #{c2c.id}")
 
     @action(detail=True, methods=['post'], url_path='add-payout')
@@ -4018,6 +4361,13 @@ def record_debt_payment_view(request):
     if amount_paid <= Decimal('0.00'):
         return Response({'detail': 'Amount received must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
 
+    backdate_approval = enforce_backdated_entry_permission(
+        request,
+        'ANY',
+        payment_date,
+        branch=branch_val,
+        summary=f"Debt payment ₹{amount_paid} ({customer_name or customer_phone})",
+    )
     payment = CustomerDebtPayment.objects.create(
         branch=branch_val,
         customer_name=customer_name or 'Customer',
@@ -4030,6 +4380,8 @@ def record_debt_payment_view(request):
         qr_account_details=qr_account_details,
         remark=remark,
     )
+    mark_backdate_approval_used(request, backdate_approval, 'CustomerDebtPayment', payment.id)
+    touch_employee_activity(role, staff_name, payment.created_at)
     return Response(CustomerDebtPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
 
@@ -4051,6 +4403,13 @@ def add_debt_charge_view(request):
     if amount <= Decimal('0.00'):
         return Response({'detail': 'Debt amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
 
+    backdate_approval = enforce_backdated_entry_permission(
+        request,
+        'ANY',
+        date_val,
+        branch=branch_val,
+        summary=f"Debt charge ₹{amount} ({customer_name or customer_phone})",
+    )
     charge = CustomerDebtCharge.objects.create(
         branch=branch_val,
         staff_name=staff_name,
@@ -4061,6 +4420,8 @@ def add_debt_charge_view(request):
         date=date_val,
         note=note,
     )
+    mark_backdate_approval_used(request, backdate_approval, 'CustomerDebtCharge', charge.id)
+    touch_employee_activity(role, staff_name, charge.created_at)
     return Response(CustomerDebtChargeSerializer(charge).data, status=status.HTTP_201_CREATED)
 
 
@@ -4659,6 +5020,532 @@ def profit_report_view(request):
         'total_salaries_payable': round(total_salaries_payable, 2),
         'net_profit': net_profit,
     }, status=status.HTTP_200_OK)
+
+
+def _sync_bonus_into_salary_payout(bonus_obj):
+    if not bonus_obj or bonus_obj.status == 'PAID' or not bonus_obj.employee:
+        return None
+    month_val = str(bonus_obj.month or datetime.date.today().strftime('%Y-%m')).strip()
+    payout_obj, _ = SalaryPayout.objects.get_or_create(
+        employee=bonus_obj.employee,
+        month=month_val,
+        defaults={
+            'branch': bonus_obj.branch or bonus_obj.employee.branch or 'Vijayawada',
+            'base_earned': Decimal('0.00'),
+        },
+    )
+    payout_obj.bonus_amount = (Decimal(str(payout_obj.bonus_amount or 0)) + Decimal(str(bonus_obj.bonus_amount or 0))).quantize(Decimal('0.01'))
+    payout_obj.save()
+    bonus_obj.status = 'PAID'
+    bonus_obj.save(update_fields=['status'])
+    return payout_obj
+
+
+def _get_inactivity_config(branch='ALL'):
+    cfg, _ = InactivityConfig.objects.get_or_create(
+        branch=branch or 'ALL',
+        defaults={
+            'threshold_minutes': 180,
+            'work_start_hour': 9,
+            'work_end_hour': 21,
+        },
+    )
+    return cfg
+
+
+def _evaluate_inactivity_alerts(branch_filter='', force_evaluate=False):
+    cfg = _get_inactivity_config('ALL')
+    ist = ZoneInfo('Asia/Kolkata')
+    now_dt = timezone.now()
+    local_now = now_dt.astimezone(ist)
+    in_work_window = (cfg.work_start_hour <= local_now.hour < cfg.work_end_hour)
+    if not force_evaluate and not in_work_window:
+        return cfg
+
+    threshold_mins = max(15, int(cfg.threshold_minutes or 180))
+    emps = Directory.objects.filter(is_active=True).exclude(category__iexact='Admin')
+    if branch_filter and branch_filter.upper() != 'ALL':
+        emps = emps.filter(branch__iexact=branch_filter)
+
+    today_date = local_now.date()
+    day_start = local_now.replace(hour=min(23, max(0, int(cfg.work_start_hour or 9))), minute=0, second=0, microsecond=0)
+
+    for emp in emps:
+        today_att = AttendanceRecord.objects.filter(employee=emp, date=today_date).first()
+        ref_ts = None
+        episode_key = ''
+        if emp.last_activity_at:
+            local_act = emp.last_activity_at.astimezone(ist)
+            if local_act.date() == today_date or force_evaluate:
+                ref_ts = emp.last_activity_at
+                episode_key = f"{emp.id}:{ref_ts.isoformat()}"
+            elif local_now >= day_start:
+                ref_ts = day_start
+                episode_key = f"{emp.id}:{today_date.isoformat()}:SHIFT_START"
+        elif today_att and today_att.check_in_time:
+            ref_ts = today_att.check_in_time
+            episode_key = f"{emp.id}:{ref_ts.isoformat()}"
+
+        if not ref_ts:
+            continue
+
+        idle_minutes = int(max(0, (now_dt - ref_ts).total_seconds() // 60))
+        if idle_minutes < threshold_mins:
+            continue
+
+        alert, created = InactivityAlert.objects.get_or_create(
+            episode_key=episode_key,
+            defaults={
+                'employee': emp,
+                'branch': emp.branch or 'Vijayawada',
+                'last_activity_at': ref_ts,
+                'idle_minutes': idle_minutes,
+                'threshold_minutes': threshold_mins,
+                'status': 'ACTIVE',
+            },
+        )
+        if not created and alert.status == 'ACTIVE' and alert.idle_minutes != idle_minutes:
+            alert.idle_minutes = idle_minutes
+            alert.save(update_fields=['idle_minutes', 'updated_at'])
+
+    return cfg
+
+
+@api_view(['GET', 'POST', 'PATCH'])
+def inactivity_config_view(request):
+    role, _, username = get_requester_info(request)
+    if role == 'staff':
+        raise PermissionDenied('Only Administrators can view or modify inactivity alert settings.')
+    cfg = _get_inactivity_config('ALL')
+    if request.method in ('POST', 'PATCH'):
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can update inactivity threshold settings.')
+        serializer = InactivityConfigSerializer(cfg, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        thresh = serializer.validated_data.get('threshold_minutes', cfg.threshold_minutes)
+        if thresh is not None and (int(thresh) < 15 or int(thresh) > 720):
+            return Response({'detail': 'Threshold must be between 15 and 720 minutes.'}, status=status.HTTP_400_BAD_REQUEST)
+        start_hr = serializer.validated_data.get('work_start_hour', cfg.work_start_hour)
+        end_hr = serializer.validated_data.get('work_end_hour', cfg.work_end_hour)
+        if int(start_hr) < 0 or int(start_hr) > 23 or int(end_hr) < 1 or int(end_hr) > 24 or int(start_hr) >= int(end_hr):
+            return Response({'detail': 'Invalid active work hours window.'}, status=status.HTTP_400_BAD_REQUEST)
+        cfg = serializer.save()
+        log_audit_event(
+            request,
+            'UPDATE',
+            'InactivityConfig',
+            entity_id=cfg.id,
+            summary=f"Updated inactivity threshold to {cfg.threshold_minutes} mins ({cfg.work_start_hour}:00-{cfg.work_end_hour}:00)",
+        )
+    return Response(InactivityConfigSerializer(cfg).data, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+def inactivity_alerts_view(request):
+    role, user_branch, _ = get_requester_info(request)
+    if role not in ('admin', ''):
+        raise PermissionDenied('Inactivity notifications are restricted to Administrators.')
+
+    branch_param = str(request.query_params.get('branch') or '').strip()
+    status_param = str(request.query_params.get('status') or '').strip().upper()
+    force_eval = str(request.query_params.get('force_evaluate') or '').strip().lower() in ('1', 'true', 'yes')
+    skip_eval = str(request.query_params.get('evaluate') or '1').strip().lower() in ('0', 'false', 'no')
+
+    cfg = _get_inactivity_config('ALL') if skip_eval else _evaluate_inactivity_alerts(branch_filter=branch_param, force_evaluate=force_eval)
+
+    qs = InactivityAlert.objects.select_related('employee').all().order_by('-created_at', '-id')
+    if branch_param and branch_param.upper() != 'ALL':
+        qs = qs.filter(branch__iexact=branch_param)
+    elif user_branch and role == 'staff':
+        qs = qs.filter(branch__iexact=user_branch)
+
+    if status_param and status_param != 'ALL':
+        qs = qs.filter(status__iexact=status_param)
+    elif status_param != 'ALL':
+        qs = qs.filter(status__in=['ACTIVE', 'ACKNOWLEDGED'])
+
+    active_qs = InactivityAlert.objects.filter(status='ACTIVE')
+    if branch_param and branch_param.upper() != 'ALL':
+        active_qs = active_qs.filter(branch__iexact=branch_param)
+
+    return Response({
+        'config': InactivityConfigSerializer(cfg).data,
+        'active_count': active_qs.count(),
+        'alerts': InactivityAlertSerializer(qs[:100], many=True, context={'request': request}).data,
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+def acknowledge_inactivity_alert_view(request, pk):
+    role, _, username = get_requester_info(request)
+    if role not in ('admin', ''):
+        raise PermissionDenied('Only Administrators can acknowledge inactivity notifications.')
+    alert = InactivityAlert.objects.select_related('employee').filter(id=pk).first()
+    if not alert:
+        return Response({'detail': 'Alert not found.'}, status=status.HTTP_404_NOT_FOUND)
+    alert.status = 'ACKNOWLEDGED'
+    alert.acknowledged_by = username or 'Administrator'
+    alert.acknowledged_at = timezone.now()
+    alert.save(update_fields=['status', 'acknowledged_by', 'acknowledged_at', 'updated_at'])
+    emp_name = alert.employee.name if alert.employee else f"Employee #{alert.employee_id}"
+    log_audit_event(
+        request,
+        'ACKNOWLEDGE',
+        'InactivityAlert',
+        entity_id=alert.id,
+        branch=alert.branch,
+        summary=f"Acknowledged inactivity alert for {emp_name} ({alert.idle_minutes} mins idle)",
+    )
+    return Response(InactivityAlertSerializer(alert, context={'request': request}).data, status=status.HTTP_200_OK)
+
+
+class BackdatedEntryApprovalViewSet(viewsets.ModelViewSet):
+    serializer_class = BackdatedEntryApprovalSerializer
+
+    def get_queryset(self):
+        role, user_branch, username = get_requester_info(self.request)
+        qs = BackdatedEntryApproval.objects.all().order_by('-created_at', '-id')
+        branch_param = str(self.request.query_params.get('branch') or '').strip()
+        status_param = str(self.request.query_params.get('status') or '').strip().upper()
+        entry_type_param = str(self.request.query_params.get('entry_type') or '').strip().upper()
+
+        if role == 'staff':
+            tokens = get_user_identity_tokens(username)
+            if tokens:
+                q_obj = models.Q()
+                for tok in tokens:
+                    q_obj |= models.Q(requested_username__iexact=tok) | models.Q(requested_by__iexact=tok)
+                qs = qs.filter(q_obj)
+            else:
+                return BackdatedEntryApproval.objects.none()
+        elif role == 'team_lead' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param and branch_param.upper() != 'ALL':
+            qs = qs.filter(branch__iexact=branch_param)
+
+        if status_param and status_param != 'ALL':
+            qs = qs.filter(status__iexact=status_param)
+        if entry_type_param and entry_type_param != 'ALL':
+            qs = qs.filter(entry_type__iexact=entry_type_param)
+        return qs
+
+    def perform_create(self, serializer):
+        role, user_branch, username = get_requester_info(self.request)
+        emp = resolve_logged_in_employee(username)
+        actor_name = emp.name if (emp and emp.name) else (username or 'Staff')
+        branch_val = (user_branch if role == 'staff' and user_branch else (serializer.validated_data.get('branch') or user_branch or 'Vijayawada')).strip()
+        target_date = serializer.validated_data.get('target_date')
+        if target_date and target_date >= datetime.date.today():
+            raise ValidationError({'target_date': 'Backdate permission is only needed for dates earlier than today.'})
+
+        obj = serializer.save(
+            branch=branch_val,
+            requested_by=actor_name,
+            requested_username=username or actor_name,
+            requested_role=role or 'staff',
+            status='PENDING',
+        )
+        log_audit_event(
+            self.request,
+            'BACKDATE_REQUEST',
+            'BackdatedEntryApproval',
+            entity_id=obj.id,
+            branch=obj.branch,
+            summary=f"{obj.requested_by} requested Team Lead permission for backdated {obj.entry_type} on {obj.target_date}",
+            details={'reason': obj.reason, 'entry_type': obj.entry_type, 'target_date': str(obj.target_date)},
+        )
+
+    @action(detail=True, methods=['post'], url_path='approve')
+    def approve(self, request, pk=None):
+        role, user_branch, username = get_requester_info(request)
+        if role not in ('team_lead', 'admin', ''):
+            raise PermissionDenied('Only a Team Lead or Administrator can approve backdated entries.')
+        approval = self.get_object()
+        if role == 'team_lead' and user_branch and approval.branch.lower() != user_branch.lower():
+            raise PermissionDenied('You can only approve backdated requests for your assigned branch.')
+        emp = resolve_logged_in_employee(username)
+        reviewer = emp.name if (emp and emp.name) else (username or ('Team Lead' if role == 'team_lead' else 'Administrator'))
+        approval.status = 'APPROVED'
+        approval.reviewed_by = reviewer
+        approval.reviewed_role = role or 'admin'
+        approval.reviewed_at = timezone.now()
+        approval.save(update_fields=['status', 'reviewed_by', 'reviewed_role', 'reviewed_at', 'updated_at'])
+        log_audit_event(
+            request,
+            'BACKDATE_APPROVE',
+            'BackdatedEntryApproval',
+            entity_id=approval.id,
+            branch=approval.branch,
+            summary=f"{reviewer} ({approval.reviewed_role}) approved backdated {approval.entry_type} for {approval.target_date}",
+        )
+        return Response(BackdatedEntryApprovalSerializer(approval, context={'request': request}).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='reject')
+    def reject(self, request, pk=None):
+        role, user_branch, username = get_requester_info(request)
+        if role not in ('team_lead', 'admin', ''):
+            raise PermissionDenied('Only a Team Lead or Administrator can reject backdated requests.')
+        approval = self.get_object()
+        if role == 'team_lead' and user_branch and approval.branch.lower() != user_branch.lower():
+            raise PermissionDenied('You can only reject backdated requests for your assigned branch.')
+        emp = resolve_logged_in_employee(username)
+        reviewer = emp.name if (emp and emp.name) else (username or ('Team Lead' if role == 'team_lead' else 'Administrator'))
+        approval.status = 'REJECTED'
+        approval.reviewed_by = reviewer
+        approval.reviewed_role = role or 'admin'
+        approval.review_note = str(request.data.get('rejection_note') or request.data.get('review_note') or request.data.get('note') or '').strip()
+        approval.reviewed_at = timezone.now()
+        approval.save(update_fields=['status', 'reviewed_by', 'reviewed_role', 'review_note', 'reviewed_at', 'updated_at'])
+        log_audit_event(
+            request,
+            'BACKDATE_REJECT',
+            'BackdatedEntryApproval',
+            entity_id=approval.id,
+            branch=approval.branch,
+            summary=f"{reviewer} rejected backdated {approval.entry_type} for {approval.target_date}",
+        )
+        return Response(BackdatedEntryApprovalSerializer(approval, context={'request': request}).data, status=status.HTTP_200_OK)
+
+
+class EmployeeTargetViewSet(viewsets.ModelViewSet):
+    serializer_class = EmployeeTargetSerializer
+
+    def get_queryset(self):
+        role, user_branch, username = get_requester_info(self.request)
+        qs = EmployeeTarget.objects.select_related('employee').all().order_by('-start_date', '-id')
+        branch_param = str(self.request.query_params.get('branch') or '').strip()
+        emp_param = str(self.request.query_params.get('employee') or '').strip()
+        if role in ('staff', 'team_lead'):
+            emp = resolve_logged_in_employee(username)
+            eff_branch = (emp.branch if emp and emp.branch else user_branch) or ''
+            if emp:
+                qs = qs.filter(
+                    models.Q(employee=emp)
+                    | (models.Q(employee__isnull=True) & (models.Q(branch__iexact=eff_branch) | models.Q(branch__iexact='ALL')))
+                )
+            elif eff_branch:
+                qs = qs.filter(models.Q(employee__isnull=True) & (models.Q(branch__iexact=eff_branch) | models.Q(branch__iexact='ALL')))
+            else:
+                return EmployeeTarget.objects.none()
+        else:
+            if branch_param and branch_param.upper() != 'ALL':
+                qs = qs.filter(models.Q(branch__iexact=branch_param) | models.Q(branch__iexact='ALL'))
+            if emp_param:
+                qs = qs.filter(employee_id=emp_param)
+        return qs
+
+    def perform_create(self, serializer):
+        role, _, username = get_requester_info(self.request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can create employee or branch targets.')
+        obj = serializer.save(created_by=username or 'Administrator')
+        sync_target_achievements(obj, granted_by=username or 'System')
+        log_audit_event(self.request, 'CREATE', 'EmployeeTarget', entity_id=obj.id, branch=obj.branch, summary=f"Created target {obj.title} ({obj.metric_type})")
+
+    def perform_update(self, serializer):
+        role, _, username = get_requester_info(self.request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can update targets.')
+        obj = serializer.save()
+        sync_target_achievements(obj, granted_by=username or 'System')
+        log_audit_event(self.request, 'UPDATE', 'EmployeeTarget', entity_id=obj.id, branch=obj.branch, summary=f"Updated target {obj.title}")
+
+    def perform_destroy(self, instance):
+        role, _, _ = get_requester_info(self.request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can delete targets.')
+        log_audit_event(self.request, 'DELETE', 'EmployeeTarget', entity_id=instance.id, branch=instance.branch, summary=f"Deleted target {instance.title}")
+        instance.delete()
+
+    @action(detail=False, methods=['post'], url_path='evaluate-all')
+    def evaluate_all(self, request):
+        role, _, username = get_requester_info(request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can run target milestone evaluations.')
+        branch_param = str(request.data.get('branch') or '').strip()
+        qs = EmployeeTarget.objects.filter(is_active=True)
+        if branch_param and branch_param.upper() != 'ALL':
+            qs = qs.filter(models.Q(branch__iexact=branch_param) | models.Q(branch__iexact='ALL'))
+        newly_created = []
+        for tgt in qs:
+            newly_created.extend(sync_target_achievements(tgt, granted_by=username or 'Administrator'))
+        return Response({
+            'evaluated_targets': qs.count(),
+            'new_bonuses_awarded': len(newly_created),
+            'bonuses': AchievementBonusSerializer(newly_created, many=True, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='my-progress')
+    def my_progress(self, request):
+        role, user_branch, username = get_requester_info(request)
+        emp = resolve_logged_in_employee(username)
+        req_emp_id = request.query_params.get('employee_id')
+        if role in ('admin', '') and req_emp_id:
+            emp = Directory.objects.filter(id=req_emp_id).first()
+
+        if not emp:
+            return Response({
+                'employee': None,
+                'targets': [],
+                'bonuses': [],
+                'total_earned_bonus': 0.0,
+                'recent_activity': [],
+            }, status=status.HTTP_200_OK)
+
+        eff_branch = emp.branch or user_branch or 'Vijayawada'
+        targets = EmployeeTarget.objects.filter(is_active=True).filter(
+            models.Q(employee=emp)
+            | (models.Q(employee__isnull=True) & (models.Q(branch__iexact=eff_branch) | models.Q(branch__iexact='ALL')))
+        ).order_by('-start_date', '-id')
+
+        for tgt in targets:
+            sync_target_achievements(tgt, granted_by='System')
+
+        target_cards = []
+        for tgt in targets:
+            prog = evaluate_target_progress(emp, tgt)
+            target_cards.append({
+                'target': EmployeeTargetSerializer(tgt, context={'request': request}).data,
+                'progress': prog,
+            })
+
+        bonuses_qs = AchievementBonus.objects.filter(employee=emp).order_by('-awarded_at', '-id')
+        total_bonus = round(sum((float(b.bonus_amount or 0) for b in bonuses_qs), 0.0), 2)
+
+        ident = emp.username or emp.name
+        recent_items = []
+        for t in filter_queryset_by_user_field(Transaction.objects.all(), 'client_name', ident).order_by('-created_at', '-id')[:8]:
+            recent_items.append({
+                'type': 'SWIPE',
+                'id': t.id,
+                'branch': t.branch,
+                'date': str(t.date),
+                'created_at': t.created_at.isoformat() if t.created_at else None,
+                'title': t.customer_name or t.title or 'Credit Swipe',
+                'amount': float(t.amount or 0),
+                'profit': float(t.profit_made or 0),
+                'status': t.settlement_status,
+            })
+        for b in filter_queryset_by_user_field(BillingTransaction.objects.all(), 'employee_name', ident).order_by('-created_at', '-id')[:8]:
+            recent_items.append({
+                'type': 'BILLING',
+                'id': b.id,
+                'branch': b.branch,
+                'date': str(b.date),
+                'created_at': b.created_at.isoformat() if b.created_at else None,
+                'title': f"{b.bill_category} - {b.customer_name or 'Bill'}",
+                'amount': float(b.total_swipe_amount or b.total_bill_amount or 0),
+                'profit': float(b.total_profit or 0),
+                'status': b.settlement_status,
+            })
+        for c in filter_queryset_by_user_field(CardToCardPayment.objects.all(), 'staff_name', ident).order_by('-created_at', '-id')[:8]:
+            recent_items.append({
+                'type': 'C2C',
+                'id': c.id,
+                'branch': c.branch,
+                'date': str(c.date),
+                'created_at': c.created_at.isoformat() if c.created_at else None,
+                'title': c.customer_name or 'Card-to-Card',
+                'amount': float(c.principal_amount or 0),
+                'profit': float(c.profit_made or 0),
+                'status': c.settlement_status,
+            })
+        recent_items.sort(key=lambda x: x.get('created_at') or '', reverse=True)
+
+        return Response({
+            'employee': DirectorySerializer(emp, context={'request': request}).data,
+            'targets': target_cards,
+            'bonuses': AchievementBonusSerializer(bonuses_qs, many=True, context={'request': request}).data,
+            'total_earned_bonus': total_bonus,
+            'recent_activity': recent_items[:15],
+        }, status=status.HTTP_200_OK)
+
+
+class AchievementBonusViewSet(viewsets.ModelViewSet):
+    serializer_class = AchievementBonusSerializer
+
+    def get_queryset(self):
+        role, user_branch, username = get_requester_info(self.request)
+        qs = AchievementBonus.objects.select_related('employee', 'target').all().order_by('-awarded_at', '-id')
+        branch_param = str(self.request.query_params.get('branch') or '').strip()
+        emp_param = str(self.request.query_params.get('employee') or '').strip()
+        month_param = str(self.request.query_params.get('month') or '').strip()
+        if role == 'staff':
+            emp = resolve_logged_in_employee(username)
+            if not emp:
+                return AchievementBonus.objects.none()
+            qs = qs.filter(employee=emp)
+        elif role == 'team_lead':
+            emp = resolve_logged_in_employee(username)
+            if emp:
+                qs = qs.filter(models.Q(employee=emp) | models.Q(branch__iexact=(emp.branch or user_branch or '')))
+            elif user_branch:
+                qs = qs.filter(branch__iexact=user_branch)
+        else:
+            if branch_param and branch_param.upper() != 'ALL':
+                qs = qs.filter(branch__iexact=branch_param)
+            if emp_param:
+                qs = qs.filter(employee_id=emp_param)
+        if month_param:
+            qs = qs.filter(month=month_param)
+        return qs
+
+    def perform_create(self, serializer):
+        role, _, username = get_requester_info(self.request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can grant achievement bonuses.')
+        emp = serializer.validated_data.get('employee')
+        branch_val = serializer.validated_data.get('branch') or (emp.branch if emp else 'Vijayawada')
+        month_val = serializer.validated_data.get('month') or datetime.date.today().strftime('%Y-%m')
+        sync_salary = str(self.request.data.get('sync_to_salary') or '').strip().lower() in ('1', 'true', 'yes')
+        obj = serializer.save(
+            branch=branch_val,
+            month=month_val,
+            granted_by=username or 'Administrator',
+            status='GRANTED',
+        )
+        if sync_salary:
+            _sync_bonus_into_salary_payout(obj)
+        log_audit_event(
+            self.request,
+            'GRANT_BONUS',
+            'AchievementBonus',
+            entity_id=obj.id,
+            branch=obj.branch,
+            summary=f"Granted achievement bonus ₹{obj.bonus_amount} to {emp.name if emp else ''} ({obj.title})",
+        )
+
+    def perform_update(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can edit achievement bonuses.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        role, _, _ = get_requester_info(self.request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can delete achievement bonuses.')
+        instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='sync-to-salary')
+    def sync_to_salary(self, request, pk=None):
+        role, _, username = get_requester_info(request)
+        if role not in ('admin', ''):
+            raise PermissionDenied('Only Administrators can link achievement bonuses to salary payouts.')
+        bonus_obj = self.get_object()
+        if bonus_obj.status == 'PAID':
+            return Response(AchievementBonusSerializer(bonus_obj, context={'request': request}).data, status=status.HTTP_200_OK)
+        _sync_bonus_into_salary_payout(bonus_obj)
+        log_audit_event(
+            request,
+            'SYNC_BONUS_SALARY',
+            'AchievementBonus',
+            entity_id=bonus_obj.id,
+            branch=bonus_obj.branch,
+            summary=f"Linked bonus ₹{bonus_obj.bonus_amount} ({bonus_obj.title}) to {bonus_obj.month} salary payout",
+        )
+        return Response(AchievementBonusSerializer(bonus_obj, context={'request': request}).data, status=status.HTTP_200_OK)
+
 
 
 

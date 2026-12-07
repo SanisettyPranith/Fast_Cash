@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createExpense, deleteExpense, setExpenseStatus, resolveMediaUrl } from '../api';
+import BackdatePermissionBanner from './BackdatePermissionBanner';
 
 const getCurrentTimeHHMM = () => {
   const now = new Date();
@@ -27,6 +28,8 @@ export default function ExpensesManager({
   const [paymentSource, setPaymentSource] = useState('CASH_DRAWER');
   const [remark, setRemark] = useState('');
   const [receiptFile, setReceiptFile] = useState(null);
+  const [backdateApprovalId, setBackdateApprovalId] = useState(null);
+  const [teamLeadBackdateReason, setTeamLeadBackdateReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
@@ -78,11 +81,19 @@ export default function ExpensesManager({
       const formData = new FormData();
       formData.append('amount', amtNum.toFixed(2));
       formData.append('expense_date', expenseDate || todayStr);
+      formData.append('date', expenseDate || todayStr);
       formData.append('expense_time', expenseTime || getCurrentTimeHHMM());
       formData.append('branch', effectiveBranch);
       formData.append('category', category || 'LOCAL_OPS');
       formData.append('payment_source', paymentSource || 'CASH_DRAWER');
       formData.append('remark', remark.trim());
+      if (backdateApprovalId) {
+        formData.append('backdate_approval_id', String(backdateApprovalId));
+      }
+      if ((role || '').toLowerCase() === 'team_lead' && teamLeadBackdateReason.trim()) {
+        formData.append('backdate_reason', teamLeadBackdateReason.trim());
+        formData.append('team_lead_override', 'true');
+      }
       if (receiptFile) {
         formData.append('receipt', receiptFile);
       }
@@ -226,6 +237,15 @@ export default function ExpensesManager({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <BackdatePermissionBanner
+              targetDate={expenseDate}
+              entryType="EXPENSE"
+              branch={effectiveBranch}
+              role={role}
+              summary={`Expense ₹${amount || 0} (${category})`}
+              onApprovalReady={setBackdateApprovalId}
+              onTeamLeadReasonChange={setTeamLeadBackdateReason}
+            />
             <div>
               <label
                 htmlFor="expense-date-input"

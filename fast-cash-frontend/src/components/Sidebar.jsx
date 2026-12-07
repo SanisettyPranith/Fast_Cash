@@ -47,6 +47,7 @@ export default function Sidebar({
     { id: 'received-money-group', isGroup: true },
     { id: 'registration', label: 'Registration', icon: '🆔' },
     { id: 'attendance', label: 'Attendance', icon: '🗓️' },
+    { id: 'targets-performance', label: 'Targets & Performance', icon: '🎯' },
     ...(isAdminOrLead ? [
       { id: 'expenses', label: 'Expenses', icon: '💸' },
     ] : []),

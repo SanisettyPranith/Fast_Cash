@@ -1,6 +1,7 @@
 from decimal import Decimal
 import datetime
 from django.db import models
+from django.utils import timezone
 
 class Transaction(models.Model):
     title = models.CharField(max_length=200, blank=True, default='')
@@ -33,6 +34,9 @@ class Transaction(models.Model):
     utr_reference = models.CharField(max_length=120, blank=True, default='')
     date = models.DateField(default=datetime.date.today, blank=True)
     is_verified = models.BooleanField(default=False)
+    created_by_role = models.CharField(max_length=30, blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f"[{self.branch}] {self.title or self.client_name} - {self.amount}"
@@ -51,6 +55,7 @@ class Directory(models.Model):
     recovery_code = models.CharField(max_length=128, blank=True, default='')
     can_access_billing = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
+    last_activity_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.name} ({self.username or 'no-user'} - {self.branch}) - {'Active' if self.is_active else 'Inactive'}"
@@ -119,6 +124,7 @@ class BillingTransaction(models.Model):
 
     remarks = models.CharField(max_length=255, blank=True, default='NOT ANSWER')
     is_verified = models.BooleanField(default=False)
+    created_by_role = models.CharField(max_length=30, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -327,7 +333,9 @@ class CardToCardPayment(models.Model):
     utr_reference = models.CharField(max_length=120, blank=True, default='')
     remarks = models.CharField(max_length=255, blank=True, default='')
     is_verified = models.BooleanField(default=False)
+    created_by_role = models.CharField(max_length=30, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ['-date', '-id']
@@ -647,6 +655,152 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"[{self.branch}] {self.action} {self.entity_type}#{self.entity_id} by {self.actor_name}"
+
+
+class InactivityConfig(models.Model):
+    branch = models.CharField(max_length=100, default='ALL', unique=True)
+    threshold_minutes = models.PositiveIntegerField(default=180)
+    work_start_hour = models.PositiveSmallIntegerField(default=9)
+    work_end_hour = models.PositiveSmallIntegerField(default=21)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"[{self.branch}] {self.threshold_minutes}m ({self.work_start_hour}:00-{self.work_end_hour}:00)"
+
+
+class InactivityAlert(models.Model):
+    STATUS_CHOICES = [
+        ('ACTIVE', 'Active'),
+        ('ACKNOWLEDGED', 'Acknowledged'),
+        ('RESOLVED', 'Resolved'),
+    ]
+
+    employee = models.ForeignKey(Directory, on_delete=models.CASCADE, related_name='inactivity_alerts')
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    last_activity_at = models.DateTimeField(null=True, blank=True)
+    idle_minutes = models.PositiveIntegerField(default=0)
+    threshold_minutes = models.PositiveIntegerField(default=180)
+    episode_key = models.CharField(max_length=160, unique=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='ACTIVE')
+    acknowledged_by = models.CharField(max_length=150, blank=True, default='')
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.employee.name} idle {self.idle_minutes}m ({self.status})"
+
+
+class BackdatedEntryApproval(models.Model):
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending'),
+        ('APPROVED', 'Approved'),
+        ('REJECTED', 'Rejected'),
+        ('USED', 'Used'),
+    ]
+
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    entry_type = models.CharField(max_length=40, default='SWIPE')
+    target_date = models.DateField()
+    requested_by = models.CharField(max_length=150)
+    requested_username = models.CharField(max_length=100, blank=True, default='')
+    requested_role = models.CharField(max_length=30, default='staff')
+    reason = models.CharField(max_length=300, blank=True, default='')
+    payload_summary = models.CharField(max_length=300, blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
+    reviewed_by = models.CharField(max_length=150, blank=True, default='')
+    reviewed_role = models.CharField(max_length=30, blank=True, default='')
+    review_note = models.CharField(max_length=255, blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    used_entity_id = models.CharField(max_length=60, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] Backdate {self.entry_type} ({self.target_date}) by {self.requested_by} - {self.status}"
+
+
+class EmployeeTarget(models.Model):
+    PERIOD_CHOICES = [
+        ('DAILY', 'Daily'),
+        ('WEEKLY', 'Weekly'),
+        ('MONTHLY', 'Monthly'),
+        ('CUSTOM', 'Custom'),
+    ]
+    METRIC_CHOICES = [
+        ('TX_COUNT', 'Transaction Count'),
+        ('VOLUME', 'Total Volume (INR)'),
+        ('PROFIT', 'Total Profit (INR)'),
+    ]
+
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    employee = models.ForeignKey(
+        Directory,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='targets',
+    )
+    title = models.CharField(max_length=160)
+    period_type = models.CharField(max_length=20, choices=PERIOD_CHOICES, default='MONTHLY')
+    start_date = models.DateField(default=datetime.date.today)
+    end_date = models.DateField(default=datetime.date.today)
+    metric_type = models.CharField(max_length=20, choices=METRIC_CHOICES, default='TX_COUNT')
+    target_value = models.DecimalField(max_digits=14, decimal_places=2, default=0.00)
+    target_bonus_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    milestone_tiers = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.CharField(max_length=150, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-start_date', '-id']
+
+    def __str__(self):
+        who = self.employee.name if self.employee else f"All {self.branch}"
+        return f"[{self.branch}] {self.title} ({who})"
+
+
+class AchievementBonus(models.Model):
+    STATUS_CHOICES = [
+        ('EARNED', 'Earned'),
+        ('GRANTED', 'Granted'),
+        ('PAID', 'Paid'),
+    ]
+
+    employee = models.ForeignKey(Directory, on_delete=models.CASCADE, related_name='achievement_bonuses')
+    target = models.ForeignKey(
+        EmployeeTarget,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='achievements',
+    )
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    title = models.CharField(max_length=180)
+    milestone_key = models.CharField(max_length=120, blank=True, default='')
+    metric_value_achieved = models.DecimalField(max_digits=14, decimal_places=2, default=0.00)
+    bonus_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    month = models.CharField(max_length=7, blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='GRANTED')
+    granted_by = models.CharField(max_length=150, blank=True, default='')
+    notes = models.CharField(max_length=255, blank=True, default='')
+    awarded_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-awarded_at', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.employee.name}: {self.title} (₹{self.bonus_amount})"
+
 
 
 

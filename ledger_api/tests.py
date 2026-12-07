@@ -1,5 +1,6 @@
 import datetime
 import tempfile
+from decimal import Decimal
 from django.test import TestCase, override_settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APIClient
@@ -2661,6 +2662,278 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         audit_res = self.client.get('/api/audit-logs/?branch=Vijayawada', **self.admin_headers)
         self.assertEqual(audit_res.status_code, status.HTTP_200_OK)
         self.assertGreater(len(audit_res.data), 0)
+
+
+class OperationalControlsTestCase(TestCase):
+    def setUp(self):
+        from decimal import Decimal
+        self.client = APIClient()
+        self.admin_emp = Directory.objects.create(
+            name='Admin Master',
+            username='admin',
+            category='Admin',
+            branch='Vijayawada',
+            is_active=True,
+        )
+        self.tl_emp = Directory.objects.create(
+            name='Kiran TL',
+            username='kirantl',
+            category='Team Lead',
+            branch='Vijayawada',
+            is_active=True,
+        )
+        self.staff_emp = Directory.objects.create(
+            name='Raju Staff',
+            username='rajustaff',
+            category='Staff',
+            branch='Vijayawada',
+            is_active=True,
+        )
+        self.other_staff = Directory.objects.create(
+            name='Other BVP',
+            username='otherbvp',
+            category='Staff',
+            branch='Bhavanipuram',
+            is_active=True,
+        )
+        self.admin_headers = {
+            'HTTP_X_USER_ROLE': 'admin',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'admin',
+        }
+        self.tl_headers = {
+            'HTTP_X_USER_ROLE': 'team_lead',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'kirantl',
+        }
+        self.staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'rajustaff',
+        }
+
+    def test_transaction_timestamps_and_inactivity_notifications(self):
+        from django.utils import timezone
+        from .models import InactivityAlert, AuditLog
+
+        tx_res = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'title': 'Swipe Customer One',
+            'customer_name': 'Customer One',
+            'amount': '10000.00',
+            'rate': '2.00',
+            'payment_mode': 'N1 PAY',
+            'date': str(datetime.date.today()),
+        }, format='json', **self.staff_headers)
+        self.assertEqual(tx_res.status_code, status.HTTP_201_CREATED)
+        self.assertIsNotNone(tx_res.data.get('created_at'))
+        self.assertEqual(tx_res.data.get('created_by_role'), 'staff')
+
+        self.staff_emp.refresh_from_db()
+        self.assertIsNotNone(self.staff_emp.last_activity_at)
+
+        cfg_res = self.client.patch('/api/inactivity/config/', {
+            'threshold_minutes': 180,
+            'work_start_hour': 0,
+            'work_end_hour': 24,
+            'enabled': True,
+        }, format='json', **self.admin_headers)
+        self.assertEqual(cfg_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(cfg_res.data['threshold_minutes'], 180)
+
+        four_hours_ago = timezone.now() - datetime.timedelta(hours=4)
+        self.staff_emp.last_activity_at = four_hours_ago
+        self.staff_emp.save(update_fields=['last_activity_at'])
+
+        denied_staff = self.client.get('/api/inactivity/alerts/', **self.staff_headers)
+        self.assertEqual(denied_staff.status_code, status.HTTP_403_FORBIDDEN)
+
+        alert_res_1 = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(alert_res_1.status_code, status.HTTP_200_OK)
+        self.assertEqual(alert_res_1.data['active_count'], 1)
+        self.assertEqual(len(alert_res_1.data['alerts']), 1)
+        alert_id = alert_res_1.data['alerts'][0]['id']
+        self.assertGreaterEqual(alert_res_1.data['alerts'][0]['idle_minutes'], 239)
+
+        alert_res_2 = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(alert_res_2.status_code, status.HTTP_200_OK)
+        self.assertEqual(InactivityAlert.objects.filter(employee=self.staff_emp).count(), 1)
+
+        ack_res = self.client.post(f'/api/inactivity/alerts/{alert_id}/acknowledge/', {
+            'note': 'Checked with branch',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(ack_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(ack_res.data['status'], 'ACKNOWLEDGED')
+
+        c2c_res = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'date': str(datetime.date.today()),
+            'customer_name': 'C2C Test',
+            'customer_phone': '9876543210',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '1234',
+            'target_card_bank': 'SBI',
+            'target_card_last4': '5678',
+            'gateway': 'N1 PAY',
+            'principal_amount': '15000.00',
+            'customer_charge_rate': '2.00',
+        }, format='json', **self.staff_headers)
+        self.assertEqual(c2c_res.status_code, status.HTTP_201_CREATED)
+        self.assertIsNotNone(c2c_res.data.get('created_at'))
+        self.assertEqual(InactivityAlert.objects.get(id=alert_id).status, 'RESOLVED')
+        self.assertTrue(AuditLog.objects.filter(action='ACKNOWLEDGE', entity_type='InactivityAlert').exists())
+
+    def test_backdated_entry_permission_and_admin_override(self):
+        from .models import BackdatedEntryApproval, AuditLog
+
+        past_date = str(datetime.date.today() - datetime.timedelta(days=2))
+
+        blocked_tx = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'title': 'Backdated Unauthorized',
+            'customer_name': 'Old Cust',
+            'amount': '5000.00',
+            'rate': '2.00',
+            'payment_mode': 'N1 PAY',
+            'date': past_date,
+        }, format='json', **self.staff_headers)
+        self.assertEqual(blocked_tx.status_code, status.HTTP_403_FORBIDDEN)
+
+        blocked_exp = self.client.post('/api/expenses/', {
+            'branch': 'Vijayawada',
+            'expense_date': past_date,
+            'date': past_date,
+            'amount': '250.00',
+            'remark': 'Old tea bill',
+        }, format='json', **self.staff_headers)
+        self.assertEqual(blocked_exp.status_code, status.HTTP_403_FORBIDDEN)
+
+        req_res = self.client.post('/api/backdate-approvals/', {
+            'branch': 'Vijayawada',
+            'entry_type': 'SWIPE',
+            'target_date': past_date,
+            'reason': 'System outage two days ago',
+            'payload_summary': 'Credit Swipe 5000 for Old Cust',
+        }, format='json', **self.staff_headers)
+        self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
+        req_id = req_res.data['id']
+        self.assertEqual(req_res.data['status'], 'PENDING')
+
+        staff_self_approve = self.client.post(f'/api/backdate-approvals/{req_id}/approve/', {}, format='json', **self.staff_headers)
+        self.assertEqual(staff_self_approve.status_code, status.HTTP_403_FORBIDDEN)
+
+        tl_approve = self.client.post(f'/api/backdate-approvals/{req_id}/approve/', {}, format='json', **self.tl_headers)
+        self.assertEqual(tl_approve.status_code, status.HTTP_200_OK)
+        self.assertEqual(tl_approve.data['status'], 'APPROVED')
+        self.assertEqual(tl_approve.data['reviewed_role'], 'team_lead')
+
+        ok_tx = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'title': 'Approved Backdated Swipe',
+            'customer_name': 'Old Cust',
+            'amount': '5000.00',
+            'rate': '2.00',
+            'payment_mode': 'N1 PAY',
+            'date': past_date,
+            'backdate_approval_id': req_id,
+        }, format='json', **self.staff_headers)
+        self.assertEqual(ok_tx.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(BackdatedEntryApproval.objects.get(id=req_id).status, 'USED')
+        self.assertTrue(AuditLog.objects.filter(action='BACKDATE_COMMIT', entity_type='Transaction').exists())
+
+        admin_past = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'title': 'Admin Override Swipe',
+            'customer_name': 'Admin Override Cust',
+            'amount': '8000.00',
+            'rate': '2.00',
+            'payment_mode': 'N1 PAY',
+            'date': past_date,
+        }, format='json', **self.admin_headers)
+        self.assertEqual(admin_past.status_code, status.HTTP_201_CREATED)
+
+    def test_targets_special_milestones_bonuses_and_salary_link(self):
+        from .models import SalaryPayout, AchievementBonus
+
+        today = datetime.date.today()
+        month_str = today.strftime('%Y-%m')
+
+        staff_denied = self.client.post('/api/targets/', {
+            'title': 'Unauthorized Target',
+            'branch': 'Vijayawada',
+            'metric_type': 'TX_COUNT',
+            'target_value': 10,
+            'start_date': str(today),
+            'end_date': str(today),
+        }, format='json', **self.staff_headers)
+        self.assertEqual(staff_denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        tgt_res = self.client.post('/api/targets/', {
+            'title': 'Swipe Count Milestones',
+            'branch': 'Vijayawada',
+            'employee': self.staff_emp.id,
+            'period_type': 'MONTHLY',
+            'metric_type': 'TX_COUNT',
+            'target_value': 30,
+            'target_bonus_amount': '2500.00',
+            'milestone_tiers': [
+                {'label': 'Milestone 5', 'threshold': 5, 'bonus_amount': 500},
+                {'label': 'Milestone 30', 'threshold': 30, 'bonus_amount': 3000},
+            ],
+            'start_date': f'{month_str}-01',
+            'end_date': str(today),
+            'is_active': True,
+        }, format='json', **self.admin_headers)
+        self.assertEqual(tgt_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(tgt_res.data['milestone_tiers']), 2)
+
+        for i in range(5):
+            r = self.client.post('/api/transactions/', {
+                'branch': 'Vijayawada',
+                'title': f'Milestone Swipe {i+1}',
+                'customer_name': f'Cust {i+1}',
+                'amount': '10000.00',
+                'rate': '2.00',
+                'payment_mode': 'N1 PAY',
+                'date': str(today),
+            }, format='json', **self.staff_headers)
+            self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+
+        eval_res = self.client.post('/api/targets/evaluate-all/', {'branch': 'Vijayawada'}, format='json', **self.admin_headers)
+        self.assertEqual(eval_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(eval_res.data['new_bonuses_awarded'], 1)
+
+        eval_res_again = self.client.post('/api/targets/evaluate-all/', {'branch': 'Vijayawada'}, format='json', **self.admin_headers)
+        self.assertEqual(eval_res_again.data['new_bonuses_awarded'], 0)
+
+        prog_res = self.client.get('/api/targets/my-progress/', **self.staff_headers)
+        self.assertEqual(prog_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(prog_res.data['targets']), 1)
+        tiers = prog_res.data['targets'][0]['progress']['milestone_tiers']
+        self.assertTrue(tiers[0]['unlocked'])
+        self.assertFalse(tiers[1]['unlocked'])
+        self.assertEqual(prog_res.data['total_earned_bonus'], 500.0)
+        self.assertEqual(len(prog_res.data['recent_activity']), 5)
+
+        grant_res = self.client.post('/api/achievement-bonuses/', {
+            'employee': self.staff_emp.id,
+            'title': 'Spot Star Award',
+            'bonus_amount': '1000.00',
+            'month': month_str,
+            'sync_to_salary': True,
+        }, format='json', **self.admin_headers)
+        self.assertEqual(grant_res.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(grant_res.data['synced_to_salary'])
+
+        payout = SalaryPayout.objects.get(employee=self.staff_emp, month=month_str)
+        self.assertEqual(float(payout.bonus_amount), 1000.0)
+
+        earned_bonus = AchievementBonus.objects.filter(employee=self.staff_emp, status='EARNED').first()
+        sync_res = self.client.post(f'/api/achievement-bonuses/{earned_bonus.id}/sync-to-salary/', {}, format='json', **self.admin_headers)
+        self.assertEqual(sync_res.status_code, status.HTTP_200_OK)
+        payout.refresh_from_db()
+        self.assertEqual(float(payout.bonus_amount), 1500.0)
+
 
 
 

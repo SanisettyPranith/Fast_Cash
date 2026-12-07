@@ -20,6 +20,11 @@ from .models import (
     SalaryPayout,
     InternalMessage,
     AuditLog,
+    InactivityConfig,
+    InactivityAlert,
+    BackdatedEntryApproval,
+    EmployeeTarget,
+    AchievementBonus,
 )
 
 
@@ -458,6 +463,86 @@ class AuditLogSerializer(serializers.ModelSerializer):
     class Meta:
         model = AuditLog
         fields = '__all__'
+
+
+class InactivityConfigSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InactivityConfig
+        fields = '__all__'
+
+
+class InactivityAlertSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source='employee.name', read_only=True)
+    employee_username = serializers.CharField(source='employee.username', read_only=True)
+    employee_category = serializers.CharField(source='employee.category', read_only=True)
+    employee_role = serializers.CharField(source='employee.category', read_only=True)
+
+    class Meta:
+        model = InactivityAlert
+        fields = '__all__'
+
+
+class BackdatedEntryApprovalSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BackdatedEntryApproval
+        fields = '__all__'
+        read_only_fields = (
+            'requested_by',
+            'requested_username',
+            'requested_role',
+            'reviewed_by',
+            'reviewed_role',
+            'reviewed_at',
+            'used_entity_id',
+            'created_at',
+            'updated_at',
+        )
+
+
+class EmployeeTargetSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source='employee.name', read_only=True)
+
+    class Meta:
+        model = EmployeeTarget
+        fields = '__all__'
+
+    def validate_milestone_tiers(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise serializers.ValidationError('milestone_tiers must be a list.')
+        cleaned = []
+        for idx, item in enumerate(value):
+            if not isinstance(item, dict):
+                continue
+            try:
+                threshold = float(item.get('threshold', 0) or 0)
+                bonus_amt = float(item.get('bonus_amount', 0) or 0)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError('Invalid threshold or bonus_amount in milestone_tiers.')
+            if threshold <= 0:
+                continue
+            label = str(item.get('label') or f'Milestone {threshold:g}').strip()
+            cleaned.append({
+                'label': label,
+                'threshold': round(threshold, 2),
+                'bonus_amount': round(max(0.0, bonus_amt), 2),
+            })
+        cleaned.sort(key=lambda x: x['threshold'])
+        return cleaned
+
+
+class AchievementBonusSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source='employee.name', read_only=True)
+    target_title = serializers.CharField(source='target.title', read_only=True)
+    synced_to_salary = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AchievementBonus
+        fields = '__all__'
+
+    def get_synced_to_salary(self, obj):
+        return obj.status == 'PAID'
 
 
 

@@ -1,10 +1,24 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import axios from 'axios';
-import { API_BASE_URL } from '../api';
+import {
+  API_BASE_URL,
+  getInactivityAlerts,
+  updateInactivityConfig,
+  acknowledgeInactivityAlert,
+  formatTimestampIST,
+} from '../api';
+
+const formatIdleDuration = (mins) => {
+  const m = Math.max(0, Number(mins || 0));
+  const hrs = Math.floor(m / 60);
+  const rem = m % 60;
+  if (hrs > 0) return `${hrs}h ${rem}m idle`;
+  return `${rem}m idle`;
+};
 
 export default function Header({ activeBranch = 'Vijayawada', role = 'admin', onMenuClick }) {
-  const currentDate = new Date().toLocaleDateString('en-US', { 
-    weekday: 'long', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' 
+  const currentDate = new Date().toLocaleDateString('en-US', {
+    weekday: 'long', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
   });
   const titleSuffix =
     role === 'staff'
@@ -19,6 +33,69 @@ export default function Header({ activeBranch = 'Vijayawada', role = 'admin', on
   const [showPwd, setShowPwd] = useState(false);
   const [savingPwd, setSavingPwd] = useState(false);
   const [pwdFeedback, setPwdFeedback] = useState({ type: '', text: '' });
+
+  const [showInactivityModal, setShowInactivityModal] = useState(false);
+  const [inactivityAlerts, setInactivityAlerts] = useState([]);
+  const [activeAlertCount, setActiveAlertCount] = useState(0);
+  const [inactivityCfg, setInactivityCfg] = useState({
+    threshold_minutes: 180,
+    work_start_hour: 9,
+    work_end_hour: 21,
+  });
+  const [inactivityLoading, setInactivityLoading] = useState(false);
+  const [inactivityFeedback, setInactivityFeedback] = useState('');
+
+  const loadInactivity = useCallback(async () => {
+    if (role !== 'admin') return;
+    setInactivityLoading(true);
+    try {
+      const res = await getInactivityAlerts({
+        branch: activeBranch && activeBranch !== 'All' ? activeBranch : '',
+      });
+      if (res?.data) {
+        setInactivityAlerts(Array.isArray(res.data.alerts) ? res.data.alerts : []);
+        setActiveAlertCount(Number(res.data.active_count || 0));
+        if (res.data.config) setInactivityCfg(res.data.config);
+      }
+    } catch {
+      setInactivityAlerts((prev) => prev);
+    } finally {
+      setInactivityLoading(false);
+    }
+  }, [role, activeBranch]);
+
+  useEffect(() => {
+    if (role !== 'admin') return undefined;
+    loadInactivity();
+    const timer = setInterval(loadInactivity, 120000);
+    return () => clearInterval(timer);
+  }, [role, loadInactivity]);
+
+  const handleSaveInactivityConfig = async (e) => {
+    e.preventDefault();
+    setInactivityFeedback('');
+    try {
+      const res = await updateInactivityConfig({
+        threshold_minutes: Number(inactivityCfg.threshold_minutes || 180),
+        work_start_hour: Number(inactivityCfg.work_start_hour ?? 9),
+        work_end_hour: Number(inactivityCfg.work_end_hour ?? 21),
+      });
+      if (res?.data) setInactivityCfg(res.data);
+      setInactivityFeedback('Settings saved');
+      await loadInactivity();
+    } catch (err) {
+      setInactivityFeedback(err?.response?.data?.detail || 'Failed to save inactivity settings.');
+    }
+  };
+
+  const handleAcknowledgeAlert = async (alertId) => {
+    try {
+      await acknowledgeInactivityAlert(alertId);
+      await loadInactivity();
+    } catch {
+      setInactivityFeedback('Could not acknowledge alert.');
+    }
+  };
 
   const openChangePassword = async () => {
     setPwdFeedback({ type: '', text: '' });
@@ -82,6 +159,28 @@ export default function Header({ activeBranch = 'Vijayawada', role = 'admin', on
         </span>
       </div>
       <div className="flex items-center gap-3 shrink-0">
+        {role === 'admin' && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowInactivityModal(true);
+              loadInactivity();
+            }}
+            className={`relative text-xs font-bold border px-2.5 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+              activeAlertCount > 0
+                ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-300'
+                : 'text-slate-700 bg-slate-50 hover:bg-slate-100 border-slate-200'
+            }`}
+            title="Employee Inactivity Notifications (3-4 Hr Monitor)"
+          >
+            <span>Idle Alerts</span>
+            {activeAlertCount > 0 && (
+              <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 text-[11px] font-extrabold text-white bg-rose-600 rounded-full">
+                {activeAlertCount}
+              </span>
+            )}
+          </button>
+        )}
         {role === 'admin' && (
           <button
             type="button"
@@ -175,6 +274,147 @@ export default function Header({ activeBranch = 'Vijayawada', role = 'admin', on
               </button>
             </div>
           </form>
+        </div>
+      </div>
+    )}
+
+    {showInactivityModal && role === 'admin' && (
+      <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+        <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between px-6 py-4 border-b bg-slate-50">
+            <div>
+              <h4 className="text-base font-extrabold text-slate-900">Employee Inactivity Monitor</h4>
+              <p className="text-xs text-slate-500">
+                Alerts when staff or team leads have no recorded work during active shift hours.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowInactivityModal(false)}
+              className="text-slate-400 hover:text-slate-600 text-xl font-bold leading-none cursor-pointer"
+            >
+              &times;
+            </button>
+          </div>
+
+          <div className="p-5 overflow-y-auto space-y-4">
+            <form onSubmit={handleSaveInactivityConfig} className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Inactivity Window</label>
+                  <select
+                    value={String(inactivityCfg.threshold_minutes || 180)}
+                    onChange={(e) => setInactivityCfg((p) => ({ ...p, threshold_minutes: Number(e.target.value) }))}
+                    className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
+                  >
+                    <option value="180">3 Hours (180 mins)</option>
+                    <option value="210">3.5 Hours (210 mins)</option>
+                    <option value="240">4 Hours (240 mins)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Shift Start Hr</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="23"
+                    value={inactivityCfg.work_start_hour ?? 9}
+                    onChange={(e) => setInactivityCfg((p) => ({ ...p, work_start_hour: Number(e.target.value) }))}
+                    className="w-20 px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Shift End Hr</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="24"
+                    value={inactivityCfg.work_end_hour ?? 21}
+                    onChange={(e) => setInactivityCfg((p) => ({ ...p, work_end_hour: Number(e.target.value) }))}
+                    className="w-20 px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono bg-white"
+                  />
+                </div>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    Save Window
+                  </button>
+                  <button
+                    type="button"
+                    onClick={loadInactivity}
+                    disabled={inactivityLoading}
+                    className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    {inactivityLoading ? 'Checking...' : 'Check Now'}
+                  </button>
+                </div>
+              </div>
+              {inactivityFeedback && (
+                <p className="text-xs font-bold text-indigo-700">{inactivityFeedback}</p>
+              )}
+            </form>
+
+            <div className="space-y-2">
+              {inactivityAlerts.length === 0 ? (
+                <div className="text-center py-8 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
+                  No inactive employees beyond {Math.round(Number(inactivityCfg.threshold_minutes || 180) / 60 * 10) / 10} hours right now.
+                </div>
+              ) : (
+                inactivityAlerts.map((al) => (
+                  <div
+                    key={al.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border ${
+                      al.status === 'ACTIVE'
+                        ? 'bg-rose-50/70 border-rose-200'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">{al.employee_name}</span>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                          {al.employee_role}
+                        </span>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                          {al.branch}
+                        </span>
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                            al.status === 'ACTIVE'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-emerald-100 text-emerald-700'
+                          }`}
+                        >
+                          {al.status}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        Last Activity: <span className="font-mono font-semibold text-slate-800">{formatTimestampIST(al.last_activity_at)}</span>
+                        {' '}&bull;{' '}
+                        <span className="font-bold text-rose-700">{formatIdleDuration(al.idle_minutes)}</span>
+                      </p>
+                      {al.acknowledged_by && (
+                        <p className="text-[11px] text-slate-500">
+                          Acknowledged by {al.acknowledged_by} at {formatTimestampIST(al.acknowledged_at)}
+                        </p>
+                      )}
+                    </div>
+                    {al.status === 'ACTIVE' && (
+                      <button
+                        type="button"
+                        onClick={() => handleAcknowledgeAlert(al.id)}
+                        className="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 rounded-lg text-xs font-bold cursor-pointer"
+                      >
+                        Acknowledge
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       </div>
     )}

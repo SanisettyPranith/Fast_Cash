@@ -20,6 +20,7 @@ import QrManager from './components/QrManager';
 import WalletToAccountManager from './components/WalletToAccountManager';
 import CommunicationsManager from './components/CommunicationsManager';
 import AuditLogViewer from './components/AuditLogViewer';
+import TargetsPerformanceManager from './components/TargetsPerformanceManager';
 import { 
   getTransactions, 
   getDirectory, 
@@ -42,9 +43,9 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'expenses', 'communications', 'debts', 'charges'].includes(tab);
+    return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges'].includes(tab);
   }
-  const staffTabs = ['transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'communications', 'debts'];
+  const staffTabs = ['transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -686,6 +687,15 @@ export default function App() {
               currentUser={currentUser}
               directory={branchDirectory}
               userProfile={userProfile}
+              reloadData={loadData}
+            />
+          )}
+          {currentTab === 'targets-performance' && (
+            <TargetsPerformanceManager
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              directory={branchDirectory}
               reloadData={loadData}
             />
           )}

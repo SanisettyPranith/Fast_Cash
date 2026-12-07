@@ -5690,6 +5690,210 @@ test('QA enhancements: Sidebar tabs, Credit Swipe options, Utility Bill categori
   expect(screen.getByText('₹1,200.00')).toBeInTheDocument(); // 2000 + 500 - 300 - 1000
 });
 
+test('Feature Suite: Timestamps, Admin Idle Alerts, Backdated Entry Permission, Targets & Milestones Visibility', async () => {
+  const Header = require('./components/Header').default;
+  const TargetsPerformanceManager = require('./components/TargetsPerformanceManager').default;
+  const AuditLogViewer = require('./components/AuditLogViewer').default;
+  const API = require('./api').default;
+
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (String(url).includes('inactivity/alerts')) {
+      return Promise.resolve({
+        data: {
+          config: { threshold_minutes: 180, work_start_hour: 9, work_end_hour: 21, enabled: true },
+          active_count: 1,
+          alerts: [
+            {
+              id: 77,
+              employee_name: 'Raju Staff',
+              employee_role: 'Staff',
+              branch: 'Vijayawada',
+              last_activity_at: '2026-12-07T04:30:00Z',
+              idle_minutes: 215,
+              status: 'ACTIVE',
+            },
+          ],
+        },
+      });
+    }
+    if (String(url).includes('backdate-approvals')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 501,
+            branch: 'Vijayawada',
+            entry_type: 'SWIPE',
+            target_date: '2026-12-01',
+            requested_by: 'Raju Staff',
+            reason: 'Server down',
+            status: 'PENDING',
+            created_at: '2026-12-07T06:00:00Z',
+          },
+        ],
+      });
+    }
+    if (String(url).includes('targets/my-progress')) {
+      return Promise.resolve({
+        data: {
+          employee: { id: 10, name: 'Raju Staff', branch: 'Vijayawada' },
+          total_earned_bonus: 500,
+          targets: [
+            {
+              target: {
+                id: 91,
+                title: 'December Swipe Drive',
+                period_type: 'MONTHLY',
+                metric_type: 'TX_COUNT',
+                start_date: '2026-12-01',
+                end_date: '2026-12-31',
+              },
+              progress: {
+                current_value: 8,
+                target_value: 30,
+                progress_percent: 26.67,
+                target_achieved: false,
+                milestone_tiers: [
+                  { label: 'Milestone 5', threshold: 5, bonus_amount: 500, unlocked: true },
+                  { label: 'Milestone 30', threshold: 30, bonus_amount: 3000, unlocked: false },
+                ],
+              },
+            },
+          ],
+          bonuses: [
+            {
+              id: 301,
+              employee_name: 'Raju Staff',
+              title: 'December Swipe Drive — Milestone 5',
+              month: '2026-12',
+              bonus_amount: '500.00',
+              status: 'EARNED',
+              synced_to_salary: false,
+              awarded_at: '2026-12-07T07:00:00Z',
+            },
+          ],
+          recent_activity: [
+            {
+              type: 'SWIPE',
+              id: 1,
+              date: '2026-12-07',
+              created_at: '2026-12-07T08:15:00Z',
+              title: 'Rajesh Kumar',
+              amount: 25000,
+              status: 'SETTLED',
+            },
+          ],
+        },
+      });
+    }
+    if (String(url).includes('targets')) {
+      return Promise.resolve({ data: [] });
+    }
+    if (String(url).includes('achievement-bonuses')) {
+      return Promise.resolve({ data: [] });
+    }
+    if (String(url).includes('audit-logs')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 1,
+            created_at: '2026-12-07T09:00:00Z',
+            branch: 'Vijayawada',
+            actor_name: 'Kiran TL',
+            actor_role: 'team_lead',
+            action: 'BACKDATE_APPROVE',
+            entity_type: 'BackdatedEntryApproval',
+            entity_id: 501,
+            summary: 'Approved backdated swipe',
+          },
+        ],
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+
+  const postSpy = jest.spyOn(API, 'post').mockResolvedValue({ data: { status: 'ACKNOWLEDGED' } });
+
+  try {
+    const { unmount: unmountHeader } = render(<Header activeBranch="Vijayawada" role="admin" />);
+    const idleBtn = await screen.findByRole('button', { name: /Idle Alerts/i });
+    fireEvent.click(idleBtn);
+    expect(await screen.findByText(/Employee Inactivity Monitor/i)).toBeInTheDocument();
+    expect(screen.getByText(/3h 35m idle/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Acknowledge/i }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith('inactivity/alerts/77/acknowledge/', {}));
+    unmountHeader();
+
+    const { unmount: unmountSwipe } = render(
+      <TransactionsTable
+        transactions={[
+          {
+            id: 90,
+            date: '2026-12-07',
+            created_at: '2026-12-07T08:15:00Z',
+            client_name: 'Raju Staff',
+            customer_name: 'Test Customer',
+            amount: '15000.00',
+            rate: '2.00',
+            source_id: '14700.00',
+            payment_mode: 'N1 PAY',
+          },
+        ]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="Raju Staff"
+        reloadData={jest.fn()}
+      />
+    );
+    expect(screen.getByText('Test Customer')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Backdated Date\?/i }));
+    const dateEls = screen.getAllByDisplayValue(getLocalTodayStr());
+    fireEvent.change(dateEls[dateEls.length - 1], { target: { value: '2026-12-01' } });
+    expect(await screen.findByText(/Mandatory Team Lead Permission Required for Past Date/i)).toBeInTheDocument();
+    unmountSwipe();
+
+    const { unmount: unmountPending } = render(
+      <PendingTransactions
+        transactions={[]}
+        billingTransactions={[]}
+        drafts={[]}
+        activeBranch="Vijayawada"
+        role="team_lead"
+        currentUser="Kiran TL"
+        onReload={jest.fn()}
+      />
+    );
+    expect(await screen.findByText(/Backdated Entry Permission Requests/i)).toBeInTheDocument();
+    expect(screen.getByText('Server down')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Approve/i }));
+    await waitFor(() => expect(postSpy).toHaveBeenCalledWith('backdate-approvals/501/approve/'));
+    unmountPending();
+
+    const { unmount: unmountTargets } = render(
+      <TargetsPerformanceManager
+        activeBranch="Vijayawada"
+        role="staff"
+        currentUser="Raju Staff"
+        directory={[]}
+      />
+    );
+    expect(await screen.findByText('December Swipe Drive')).toBeInTheDocument();
+    expect(screen.getAllByText(/Milestone 5/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Milestone 30/i).length).toBeGreaterThan(0);
+    expect(screen.getByText('Unlocked')).toBeInTheDocument();
+    expect(screen.getByText('Locked')).toBeInTheDocument();
+    expect(screen.getByText('Rajesh Kumar')).toBeInTheDocument();
+    unmountTargets();
+
+    const { unmount: unmountAudit } = render(<AuditLogViewer activeBranch="Vijayawada" role="admin" />);
+    expect(await screen.findByText('Approved backdated swipe')).toBeInTheDocument();
+    unmountAudit();
+  } finally {
+    getSpy.mockRestore();
+    postSpy.mockRestore();
+  }
+});
+
 
 
 

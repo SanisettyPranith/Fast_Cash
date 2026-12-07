@@ -9,9 +9,11 @@ import {
   saveLocalPendingDraft,
   removeLocalPendingDraft,
   setTransactionSettlement,
+  formatTimestampIST,
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import { computeCashLedgerSummary } from './CashManager';
+import BackdatePermissionBanner from './BackdatePermissionBanner';
 
 const EMPTY_LIST = [];
 
@@ -51,6 +53,9 @@ export default function TransactionsTable({
     }
   }, [role, todayStr]);
   const [entryDate, setEntryDate] = useState(todayStr);
+  const [unlockBackdate, setUnlockBackdate] = useState(false);
+  const [backdateApprovalId, setBackdateApprovalId] = useState(null);
+  const [teamLeadBackdateReason, setTeamLeadBackdateReason] = useState('');
 
   // Dynamic staff members based strictly on staff created in Staff Manager for this branch + current logged-in user
   const branchStaffOptions = useMemo(() => {
@@ -976,6 +981,9 @@ export default function TransactionsTable({
     setSplitDraftMethod('BANK TRANSFER');
     setSplitDraftAmount('');
     setEntryDate(todayStr);
+    setUnlockBackdate(false);
+    setBackdateApprovalId(null);
+    setTeamLeadBackdateReason('');
     setClientName((currentUser || '').trim() || branchStaffOptions[0] || '');
     autoFilledRef.current = {
       phone: false,
@@ -1386,9 +1394,16 @@ export default function TransactionsTable({
       last_4_digits: derivedLast4,
       payout_dest: payoutDest || '',
       wallet_settled: true,
-      date: editingTx && isAdmin ? (entryDate || todayStr) : (editingTx ? (editingTx.date || todayStr) : (todayStr || new Date().toISOString().split('T')[0])),
+      date: entryDate || todayStr || new Date().toISOString().split('T')[0],
       is_verified: Boolean(isVerified),
     };
+    if (backdateApprovalId) {
+      payload.backdate_approval_id = backdateApprovalId;
+    }
+    if (role === 'team_lead' && teamLeadBackdateReason.trim()) {
+      payload.backdate_reason = teamLeadBackdateReason.trim();
+      payload.team_lead_override = true;
+    }
     if (isAdmin) {
       payload.platform_charge = parseFloat(deductedCharge) || 0;
       payload.original_charges = parseFloat(originalChargesRate) || 0;
@@ -2342,7 +2357,17 @@ export default function TransactionsTable({
             {filteredTransactions.length > 0 ? (
               filteredTransactions.map((tx, idx) => (
                 <tr key={tx.id || idx} className="border-b border-slate-100 hover:bg-slate-50 transition text-xs">
-                  <td className="p-3 whitespace-nowrap font-mono text-xs text-slate-600">{tx.date || '—'}</td>
+                  <td className="p-3 whitespace-nowrap font-mono text-xs text-slate-600">
+                    <div>{tx.date || '—'}</div>
+                    {tx.created_at && (
+                      <div
+                        className="text-[10px] text-slate-400 font-sans mt-0.5"
+                        title={`Created ${formatTimestampIST(tx.created_at)} IST`}
+                      >
+                        {formatTimestampIST(tx.created_at, { timeOnly: true })}
+                      </div>
+                    )}
+                  </td>
                   <td className="p-3 font-bold text-slate-800">{tx.client_name || '—'}</td>
                   <td className="p-3 font-medium text-slate-800">{tx.customer_name || '—'}</td>
                   <td className="p-3 font-mono font-semibold text-blue-600">
@@ -2600,26 +2625,50 @@ export default function TransactionsTable({
 
                 {/* Fixed Today's Transaction Date (Editable by Admin when editing) */}
                 <div>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                    Transaction Date *{' '}
-                    <span className="text-[10px] text-indigo-600 font-bold">
-                      {editingTx && isAdmin ? '(Editable)' : '(Fixed: Today)'}
-                    </span>
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Transaction Date *{' '}
+                      <span className="text-[10px] text-indigo-600 font-bold">
+                        {(editingTx && isAdmin) || unlockBackdate ? '(Editable)' : '(Fixed: Today)'}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlockBackdate((v) => {
+                          const next = !v;
+                          if (!next) setEntryDate(todayStr);
+                          return next;
+                        });
+                      }}
+                      className="text-[10px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded cursor-pointer"
+                    >
+                      {unlockBackdate ? 'Lock Today' : 'Backdated Date?'}
+                    </button>
+                  </div>
                   <input
                     type="date"
                     value={entryDate}
                     onChange={(e) => setEntryDate(e.target.value)}
-                    disabled={!editingTx || !isAdmin}
-                    readOnly={!editingTx || !isAdmin}
+                    disabled={!(editingTx && isAdmin) && !unlockBackdate}
+                    readOnly={!(editingTx && isAdmin) && !unlockBackdate}
                     className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold ${
-                      editingTx && isAdmin
+                      (editingTx && isAdmin) || unlockBackdate
                         ? 'bg-white text-slate-800'
                         : 'bg-slate-100 text-slate-600 cursor-not-allowed'
                     }`}
                     required
                   />
                 </div>
+                <BackdatePermissionBanner
+                  targetDate={entryDate}
+                  entryType="SWIPE"
+                  branch={currentSheet}
+                  role={role}
+                  summary={`Credit Swipe ₹${principalAmount || 0} (${customerName || 'Customer'})`}
+                  onApprovalReady={setBackdateApprovalId}
+                  onTeamLeadReasonChange={setTeamLeadBackdateReason}
+                />
 
                 {/* PRIORITY ROW: Customer Mobile Number & Customer Full Name */}
                 <div className="md:col-span-2 bg-indigo-50/50 border border-indigo-200/80 rounded-xl p-3.5 space-y-3">

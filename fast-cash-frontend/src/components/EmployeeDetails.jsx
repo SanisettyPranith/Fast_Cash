@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
-import { API_BASE_URL } from '../api';
+import { API_BASE_URL, formatTimestampIST } from '../api';
 import AttendanceSalarySummaryCard from './AttendanceSalarySummaryCard';
 
 function formatCurrency(val) {
@@ -222,6 +222,7 @@ export default function EmployeeDetails({
         type: 'swipe',
         typeLabel: 'Card Swipe',
         date: String(tx.date || '').slice(0, 10),
+        createdAt: tx.created_at || null,
         branch: tx.branch || 'Vijayawada',
         customerName: tx.customer_name || '—',
         customerPhone: tx.payout_dest || '',
@@ -263,6 +264,7 @@ export default function EmployeeDetails({
         type: 'bill',
         typeLabel: 'Bills Management',
         date: String(b.date || '').slice(0, 10),
+        createdAt: b.created_at || null,
         branch: b.branch || 'Vijayawada',
         customerName: b.customer_name || '—',
         customerPhone: b.customer_phone || '',
@@ -297,6 +299,7 @@ export default function EmployeeDetails({
         type: 'c2c',
         typeLabel: 'Card to Card',
         date: String(c.date || '').slice(0, 10),
+        createdAt: c.created_at || null,
         branch: c.branch || 'Vijayawada',
         customerName: c.customer_name || '—',
         customerPhone: c.customer_phone || '',
@@ -793,7 +796,14 @@ export default function EmployeeDetails({
                 {careerRecords.length > 0 ? (
                   careerRecords.map((r) => (
                     <tr key={r.uid} className="hover:bg-slate-50 transition">
-                      <td className="p-3 font-mono text-slate-600 whitespace-nowrap">{r.date || '—'}</td>
+                      <td className="p-3 font-mono text-slate-600 whitespace-nowrap">
+                        <div>{r.date || '—'}</div>
+                        {r.createdAt && (
+                          <div className="text-[10px] text-slate-400 font-sans mt-0.5">
+                            {formatTimestampIST(r.createdAt, { timeOnly: true })}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3 font-semibold text-slate-700">{r.branch}</td>
                       <td className="p-3">
                         <span

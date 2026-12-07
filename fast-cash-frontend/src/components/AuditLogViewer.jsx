@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { getAuditLogs } from '../api';
+import { getAuditLogs, formatTimestampIST } from '../api';
 
 export default function AuditLogViewer({ activeBranch = 'Vijayawada', role = 'admin' }) {
   const [logs, setLogs] = useState([]);
@@ -96,7 +96,7 @@ export default function AuditLogViewer({ activeBranch = 'Vijayawada', role = 'ad
             {logs.length > 0 ? (
               logs.map((log) => (
                 <tr key={log.id} className="hover:bg-slate-50">
-                  <td className="p-2.5 font-mono text-[11px]">{String(log.created_at || '').slice(0, 19).replace('T', ' ')}</td>
+                  <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">{formatTimestampIST(log.created_at)}</td>
                   <td className="p-2.5 font-semibold">{log.branch}</td>
                   <td className="p-2.5">
                     <span className="font-bold text-slate-900">{log.actor_name}</span>{' '}

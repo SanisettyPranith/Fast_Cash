@@ -10,8 +10,10 @@ import {
   saveLocalPendingDraft,
   removeLocalPendingDraft,
   setCardToCardSettlement,
+  formatTimestampIST,
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
+import BackdatePermissionBanner from './BackdatePermissionBanner';
 
 const EMPTY_LIST = [];
 
@@ -72,6 +74,9 @@ export default function CardToCardPayment({
 
   // Modal Form state
   const [entryDate, setEntryDate] = useState(todayStr);
+  const [unlockBackdate, setUnlockBackdate] = useState(false);
+  const [backdateApprovalId, setBackdateApprovalId] = useState(null);
+  const [teamLeadBackdateReason, setTeamLeadBackdateReason] = useState('');
   const [staffName, setStaffName] = useState(() => (currentUser || '').trim() || staffOptions[0] || '');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerName, setCustomerName] = useState('');
@@ -507,7 +512,7 @@ export default function CardToCardPayment({
       const hasCustRate = String(customerChargeRate ?? '').trim() !== '';
       const payload = {
         branch: activeBranch,
-        date: todayStr,
+        date: entryDate || todayStr,
         staff_name: staffName,
         customer_name: customerName.trim(),
         customer_phone: phoneDigits,
@@ -528,6 +533,13 @@ export default function CardToCardPayment({
         remarks: remarks.trim(),
         is_verified: Boolean(isVerified),
       };
+      if (backdateApprovalId) {
+        payload.backdate_approval_id = backdateApprovalId;
+      }
+      if (role === 'team_lead' && teamLeadBackdateReason.trim()) {
+        payload.backdate_reason = teamLeadBackdateReason.trim();
+        payload.team_lead_override = true;
+      }
       if (isAdmin) {
         payload.our_charge_rate = parseFloat(ourChargeRate) || 0;
         payload.profit_made = hasCustRate ? parseFloat(computedProfit) || 0 : 0;
@@ -641,7 +653,7 @@ export default function CardToCardPayment({
     try {
       const payload = {
         branch: activeBranch,
-        date: editingRecord ? (isAdmin ? entryDate : editingRecord.date || todayStr) : todayStr,
+        date: entryDate || todayStr,
         staff_name: staffName,
         customer_name: customerName.trim(),
         customer_phone: phoneDigits,
@@ -662,6 +674,13 @@ export default function CardToCardPayment({
         remarks: remarks.trim(),
         is_verified: Boolean(isVerified),
       };
+      if (backdateApprovalId) {
+        payload.backdate_approval_id = backdateApprovalId;
+      }
+      if (role === 'team_lead' && teamLeadBackdateReason.trim()) {
+        payload.backdate_reason = teamLeadBackdateReason.trim();
+        payload.team_lead_override = true;
+      }
       if (isAdmin) {
         payload.our_charge_rate = parseFloat(ourChargeRate) || 0;
         payload.profit_made = parseFloat(computedProfit) || 0;
@@ -1036,7 +1055,17 @@ export default function CardToCardPayment({
             {filteredRecords.length > 0 ? (
               filteredRecords.map((rec) => (
                 <tr key={rec.id} className="hover:bg-slate-50">
-                  <td className="p-3 font-semibold">{rec.date}</td>
+                  <td className="p-3 font-semibold whitespace-nowrap">
+                    <div>{rec.date}</div>
+                    {rec.created_at && (
+                      <div
+                        className="text-[10px] text-slate-400 font-normal mt-0.5"
+                        title={`Created ${formatTimestampIST(rec.created_at)} IST`}
+                      >
+                        {formatTimestampIST(rec.created_at, { timeOnly: true })}
+                      </div>
+                    )}
+                  </td>
                   <td className="p-3 font-bold uppercase text-slate-800">{rec.staff_name || '—'}</td>
                   <td className="p-3">
                     <div className="font-bold text-slate-900 uppercase">{rec.customer_name || '—'}</div>
@@ -1174,20 +1203,44 @@ export default function CardToCardPayment({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
-                    Date {editingRecord && isAdmin ? '' : '(Fixed Today)'}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold uppercase text-slate-600">
+                      Date {(editingRecord && isAdmin) || unlockBackdate ? '' : '(Fixed Today)'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlockBackdate((v) => {
+                          const next = !v;
+                          if (!next) setEntryDate(todayStr);
+                          return next;
+                        });
+                      }}
+                      className="text-[10px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded cursor-pointer"
+                    >
+                      {unlockBackdate ? 'Lock Today' : 'Backdated Date?'}
+                    </button>
+                  </div>
                   <input
                     type="date"
-                    value={editingRecord ? entryDate : todayStr}
+                    value={entryDate || todayStr}
                     onChange={(e) => setEntryDate(e.target.value)}
-                    disabled={!editingRecord || !isAdmin}
-                    readOnly={!editingRecord || !isAdmin}
+                    disabled={!(editingRecord && isAdmin) && !unlockBackdate}
+                    readOnly={!(editingRecord && isAdmin) && !unlockBackdate}
                     className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold ${
-                      editingRecord && isAdmin ? 'bg-white text-slate-800' : 'bg-slate-100 text-slate-600'
+                      (editingRecord && isAdmin) || unlockBackdate ? 'bg-white text-slate-800' : 'bg-slate-100 text-slate-600'
                     }`}
                   />
                 </div>
+                <BackdatePermissionBanner
+                  targetDate={entryDate}
+                  entryType="C2C"
+                  branch={activeBranch}
+                  role={role}
+                  summary={`Card-to-Card ₹${principalAmount || 0} (${customerName || 'Customer'})`}
+                  onApprovalReady={setBackdateApprovalId}
+                  onTeamLeadReasonChange={setTeamLeadBackdateReason}
+                />
 
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
