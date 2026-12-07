@@ -57,6 +57,7 @@ export const setAuthHeaders = ({ role, branch, username } = {}) => {
 };
 
 export const loginUser = (data) => API.post('login/', data);
+export const resetAdminPassword = (data) => API.post('admin-password/reset/', data);
 export const getMyPermissions = () => API.get('my-permissions/');
 
 export const getTransactions = (params) => API.get('transactions/', { params });

@@ -5,6 +5,7 @@ import {
   addDebtCharge,
   deleteDebtCharge,
   deleteDebtPayment,
+  getBankAccounts,
 } from '../api';
 
 const EMPTY_LIST = [];
@@ -112,6 +113,8 @@ export default function DebtsManager({
   const [payDate, setPayDate] = useState(todayStr);
   const [payTime, setPayTime] = useState(getCurrentTimeHHMM);
   const [payMode, setPayMode] = useState('CASH');
+  const [payQrAccount, setPayQrAccount] = useState('');
+  const [savedBankAccounts, setSavedBankAccounts] = useState([]);
   const [payRemark, setPayRemark] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
 
@@ -140,6 +143,20 @@ export default function DebtsManager({
   useEffect(() => {
     loadDebtsSummary();
   }, [loadDebtsSummary, billingTransactions.length]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getBankAccounts({ branch: activeBranch })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.data)) {
+          setSavedBankAccounts(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBranch]);
 
   const effectiveSummary = useMemo(() => {
     if (summary && Array.isArray(summary.customers)) {
@@ -225,10 +242,12 @@ export default function DebtsManager({
         payment_date: payDate || todayStr,
         payment_time: payTime || getCurrentTimeHHMM(),
         payment_mode: payMode,
+        qr_account_details: payMode === 'CENTRAL_QR' || payMode === 'UPI / BANK' ? payQrAccount.trim() : '',
         remark: payRemark.trim(),
         staff_name: currentUser || 'Staff',
       });
       setPayAmount('');
+      setPayQrAccount('');
       setPayRemark('');
       setPayTime(getCurrentTimeHHMM());
       setFeedback({
@@ -560,6 +579,11 @@ export default function DebtsManager({
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
                         {pay.payment_mode || 'CASH'}
                       </span>
+                      {pay.qr_account_details && (
+                        <span className="block text-[10px] font-semibold text-blue-700 mt-0.5">
+                          A/c: {pay.qr_account_details}
+                        </span>
+                      )}
                     </td>
                     <td className="p-3 text-right font-mono font-extrabold text-emerald-700">
                       {formatINR(pay.amount_paid)}
@@ -789,6 +813,32 @@ export default function DebtsManager({
                 </select>
               </div>
             </div>
+
+            {(payMode === 'CENTRAL_QR' || payMode === 'UPI / BANK') && (
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 space-y-1">
+                <label htmlFor="debt-qr-account-input" className="block text-xs font-bold uppercase text-blue-900">
+                  QR / Account Details (Transferred To) *
+                </label>
+                <input
+                  id="debt-qr-account-input"
+                  type="text"
+                  list="debt-qr-accounts-list"
+                  value={payQrAccount}
+                  onChange={(e) => setPayQrAccount(e.target.value)}
+                  placeholder="e.g. HDFC Business QR - A/c 1234 / PhonePe QR"
+                  className="w-full px-3 py-2 bg-white border border-blue-300 rounded-xl text-sm font-semibold text-slate-900"
+                  required
+                />
+                <datalist id="debt-qr-accounts-list">
+                  {savedBankAccounts.map((acc) => (
+                    <option
+                      key={acc.id}
+                      value={`${acc.bank_name} - ${acc.account_no} (${acc.account_holder_name})`}
+                    />
+                  ))}
+                </datalist>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="flex-1 min-w-[220px]">

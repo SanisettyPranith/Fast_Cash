@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { getGatewayWallets, topUpGatewayWallet } from '../api';
+import { getGatewayWallets, topUpGatewayWallet, getBankAccounts } from '../api';
 
 const EMPTY_LIST = [];
 
@@ -73,6 +73,7 @@ export function computeQrLedgerSummary({
           customerName: tx.customer_name || '—',
           customerPhone: phone,
           last4: tx.last_4_digits || '',
+          qrAccount: sp.qr_account || sp.account_no || '',
           detail: 'Paid to Customer (Central QR)',
           flow: 'DEBIT',
           principalAmount: Number(tx.amount || 0),
@@ -96,6 +97,7 @@ export function computeQrLedgerSummary({
           customerName: tx.customer_name || '—',
           customerPhone: phone,
           last4: tx.last_4_digits || '',
+          qrAccount: '',
           detail: 'Paid to Customer (Central QR)',
           flow: 'DEBIT',
           principalAmount: Number(tx.amount || 0),
@@ -120,6 +122,7 @@ export function computeQrLedgerSummary({
         customerName: bill.customer_name || '—',
         customerPhone: bill.customer_phone || '',
         last4: bill.cc_last_4 || '',
+        qrAccount: bill.charges_qr_account || '',
         detail: 'Charges Collected (Central QR)',
         flow: 'INFLOW',
         principalAmount: Number(bill.total_bill_amount || 0),
@@ -191,6 +194,7 @@ export function computeQrLedgerSummary({
       customerName: dp.customer_name || '—',
       customerPhone: dp.customer_phone || '',
       last4: '',
+      qrAccount: dp.qr_account_details || '',
       detail: dp.remark ? `Debt Collected (Central QR): ${dp.remark}` : 'Debt Collected (Central QR)',
       flow: 'INFLOW',
       principalAmount: amt,
@@ -237,13 +241,29 @@ export default function QrManager({
   const [showInflowModal, setShowInflowModal] = useState(false);
   const [inflowType, setInflowType] = useState('ADD');
   const [inflowAmount, setInflowAmount] = useState('');
+  const [inflowQrAccount, setInflowQrAccount] = useState('');
   const [inflowNote, setInflowNote] = useState('');
   const [inflowDate, setInflowDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [savingInflow, setSavingInflow] = useState(false);
   const [inflowError, setInflowError] = useState('');
+  const [savedBankAccounts, setSavedBankAccounts] = useState([]);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const canAccessBilling = role !== 'staff';
+
+  useEffect(() => {
+    let cancelled = false;
+    getBankAccounts({ branch: activeBranch })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.data)) {
+          setSavedBankAccounts(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBranch]);
 
   useEffect(() => {
     let cancelled = false;
@@ -325,7 +345,8 @@ export default function QrManager({
         String(row.customerName || '').toLowerCase().includes(q) ||
         String(row.customerPhone || '').toLowerCase().includes(q) ||
         String(row.employeeName || '').toLowerCase().includes(q) ||
-        String(row.last4 || '').toLowerCase().includes(q)
+        String(row.last4 || '').toLowerCase().includes(q) ||
+        String(row.qrAccount || '').toLowerCase().includes(q)
       );
     });
   }, [localSummary.qrRows, canAccessBilling, sourceFilter, searchTerm]);
@@ -346,12 +367,14 @@ export default function QrManager({
         gateway: 'CENTRAL_QR',
         entry_type: inflowType,
         amount: amt.toFixed(2),
+        qr_account_details: inflowQrAccount.trim(),
         note: inflowNote.trim() || (inflowType === 'ADD' ? 'Central QR Inflow Added' : 'Central QR Deducted'),
         created_by: currentUser || role,
         date: inflowDate || new Date().toISOString().split('T')[0],
       });
       setShowInflowModal(false);
       setInflowAmount('');
+      setInflowQrAccount('');
       setInflowNote('');
       setRefreshTick((t) => t + 1);
       if (reloadData) await reloadData();
@@ -380,6 +403,7 @@ export default function QrManager({
           onClick={() => {
             setInflowType('ADD');
             setInflowAmount('');
+            setInflowQrAccount('');
             setInflowNote('');
             setInflowError('');
             setShowInflowModal(true);
@@ -468,6 +492,7 @@ export default function QrManager({
                   <th className="p-3">Source</th>
                   <th className="p-3">Employee / Staff</th>
                   <th className="p-3">Customer Details</th>
+                  <th className="p-3">QR Account Details</th>
                   <th className="p-3">Transaction Detail</th>
                   <th className="p-3 text-right">Amount (₹)</th>
                 </tr>
@@ -499,6 +524,7 @@ export default function QrManager({
                         <div className="text-[11px] font-mono text-slate-500">{row.customerPhone}</div>
                       )}
                     </td>
+                    <td className="p-3 font-semibold text-blue-800">{row.qrAccount || '—'}</td>
                     <td className="p-3 font-medium">{row.detail}</td>
                     <td
                       className={`p-3 text-right font-black ${
@@ -532,23 +558,27 @@ export default function QrManager({
                   <th className="p-2.5">Date</th>
                   <th className="p-2.5">Type</th>
                   <th className="p-2.5">Added By</th>
+                  <th className="p-2.5">QR Account Details</th>
                   <th className="p-2.5">Note / Source</th>
                   <th className="p-2.5 text-right">Amount (₹)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {qrEntries.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-slate-50">
-                    <td className="p-2.5 font-mono">{entry.date}</td>
-                    <td className="p-2.5 font-bold">
-                      {String(entry.entry_type || 'ADD').toUpperCase() === 'DEDUCT' ? (
-                        <span className="text-rose-700">DEDUCT</span>
-                      ) : (
-                        <span className="text-emerald-700">INFLOW</span>
-                      )}
-                    </td>
-                    <td className="p-2.5 font-semibold">{entry.created_by || '—'}</td>
-                    <td className="p-2.5">{entry.note || '—'}</td>
+                {qrEntries.map((entry) => {
+                  const accLabel = [entry.bank_name, entry.account_no].filter(Boolean).join(' • ');
+                  return (
+                    <tr key={entry.id} className="hover:bg-slate-50">
+                      <td className="p-2.5 font-mono">{entry.date}</td>
+                      <td className="p-2.5 font-bold">
+                        {String(entry.entry_type || 'ADD').toUpperCase() === 'DEDUCT' ? (
+                          <span className="text-rose-700">DEDUCT</span>
+                        ) : (
+                          <span className="text-emerald-700">INFLOW</span>
+                        )}
+                      </td>
+                      <td className="p-2.5 font-semibold">{entry.created_by || '—'}</td>
+                      <td className="p-2.5 font-semibold text-blue-800">{accLabel || '—'}</td>
+                      <td className="p-2.5">{entry.note || '—'}</td>
                     <td
                       className={`p-2.5 text-right font-extrabold ${
                         String(entry.entry_type || 'ADD').toUpperCase() === 'DEDUCT'
@@ -560,7 +590,8 @@ export default function QrManager({
                       {formatINR(entry.amount)}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -642,6 +673,29 @@ export default function QrManager({
                   onChange={(e) => setInflowDate(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
+              </div>
+              <div>
+                <label htmlFor="qrInflowAccountInput" className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                  QR Account Details (Which QR Account) *
+                </label>
+                <input
+                  id="qrInflowAccountInput"
+                  aria-label="QR Account Details"
+                  type="text"
+                  list="qr-inflow-accounts-list"
+                  value={inflowQrAccount}
+                  onChange={(e) => setInflowQrAccount(e.target.value)}
+                  placeholder="e.g. HDFC Business QR - A/c 1234 / PhonePe QR"
+                  className="w-full px-3 py-2 border border-blue-300 rounded-lg text-sm font-semibold"
+                />
+                <datalist id="qr-inflow-accounts-list">
+                  {savedBankAccounts.map((acc) => (
+                    <option
+                      key={acc.id}
+                      value={`${acc.bank_name} - ${acc.account_no} (${acc.account_holder_name})`}
+                    />
+                  ))}
+                </datalist>
               </div>
               <div>
                 <label htmlFor="qrInflowNoteInput" className="block text-xs font-bold uppercase text-slate-700 mb-1">

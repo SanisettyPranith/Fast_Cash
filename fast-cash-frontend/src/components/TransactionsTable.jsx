@@ -154,6 +154,24 @@ export default function TransactionsTable({
   const [savingSwipeStep, setSavingSwipeStep] = useState(false);
   const [walletCreditSummary, setWalletCreditSummary] = useState(null);
   const [swipeMode, setSwipeMode] = useState('full'); // 'full' | 'partial'
+  const [cardMode, setCardMode] = useState('single'); // 'single' | 'multiple'
+  const [mcAutoPrincipal, setMcAutoPrincipal] = useState(false);
+  const [mcLast4, setMcLast4] = useState('');
+  const [mcBank, setMcBank] = useState('HDFC');
+  const [mcNetwork, setMcNetwork] = useState('RUPAY');
+  const [mcVariant, setMcVariant] = useState('');
+  const [mcAmount, setMcAmount] = useState('');
+  const [mcGateway, setMcGateway] = useState(platformOptions[0] || 'N1 PAY');
+  const [mcSubGateway, setMcSubGateway] = useState('');
+  const [mcError, setMcError] = useState('');
+  const [editingSplitIdx, setEditingSplitIdx] = useState(null);
+  const [editSplitAmount, setEditSplitAmount] = useState('');
+  const [editSplitGateway, setEditSplitGateway] = useState('');
+  const [editSplitSubGateway, setEditSplitSubGateway] = useState('');
+  const [editSplitLast4, setEditSplitLast4] = useState('');
+  const [editSplitBank, setEditSplitBank] = useState('');
+  const [editSplitNetwork, setEditSplitNetwork] = useState('RUPAY');
+  const [editSplitVariant, setEditSplitVariant] = useState('');
   const [swipeSplits, setSwipeSplits] = useState([]);
   const [swipeDraftAmount, setSwipeDraftAmount] = useState('');
   const [swipeSplitGateway, setSwipeSplitGateway] = useState(platformOptions[0] || 'N1 PAY');
@@ -219,27 +237,34 @@ export default function TransactionsTable({
     [swipeSplits]
   );
 
+  const usesSwipeSplits = swipeMode === 'partial' || cardMode === 'multiple';
+
   const remainingMultipleSwipe = useMemo(() => {
     const target = parseFloat(principalAmount) || 0;
     return Math.max(0, Number((target - totalSwipedInSplits).toFixed(2)));
   }, [principalAmount, totalSwipedInSplits]);
 
   const isMultipleSwipeComplete = useMemo(() => {
-    if (swipeMode !== 'partial') return true;
+    if (!usesSwipeSplits) return true;
     const target = parseFloat(principalAmount) || 0;
     return target > 0 && savedSwipedTotal >= target - 0.01;
-  }, [swipeMode, principalAmount, savedSwipedTotal]);
+  }, [usesSwipeSplits, principalAmount, savedSwipedTotal]);
 
   const hasUnsavedSwipeChanges = useMemo(() => {
-    if (swipeMode !== 'partial') return !savedSwipeTxId;
+    if (!usesSwipeSplits) return !savedSwipeTxId;
     return !savedSwipeTxId || Math.abs(totalSwipedInSplits - savedSwipedTotal) > 0.01;
-  }, [swipeMode, savedSwipeTxId, totalSwipedInSplits, savedSwipedTotal]);
+  }, [usesSwipeSplits, savedSwipeTxId, totalSwipedInSplits, savedSwipedTotal]);
 
   const canUnlockCustomerPayout = useMemo(() => {
-    if (editingTx) return true;
+    const target = parseFloat(principalAmount) || 0;
+    if (editingTx) {
+      if (!usesSwipeSplits) return true;
+      const hasExistingPayouts = Array.isArray(editingTx.payout_splits) && editingTx.payout_splits.length > 0;
+      return hasExistingPayouts || (target > 0 && totalSwipedInSplits >= target - 0.01);
+    }
     if (!savedSwipeTxId) return false;
-    return swipeMode === 'full' || isMultipleSwipeComplete;
-  }, [editingTx, savedSwipeTxId, swipeMode, isMultipleSwipeComplete]);
+    return !usesSwipeSplits || isMultipleSwipeComplete;
+  }, [editingTx, savedSwipeTxId, usesSwipeSplits, isMultipleSwipeComplete, principalAmount, totalSwipedInSplits]);
 
   const handleAddMultipleSwipeSplit = () => {
     setSwipeSplitError('');
@@ -260,24 +285,147 @@ export default function TransactionsTable({
       return;
     }
     const gw = String(swipeSplitGateway || paymentMode || 'BANKPAY').trim().toUpperCase();
-    const nextSplits = [
-      ...swipeSplits,
-      {
-        id: Date.now() + swipeSplits.length,
-        gateway: gw,
-        sub_gateway: swipeSplitSubGateway || subGateway || '',
-        amount: Number(amt.toFixed(2)),
-        date: todayStr || new Date().toISOString().split('T')[0],
-      },
-    ];
+    const nextSplit = {
+      id: Date.now() + swipeSplits.length,
+      gateway: gw,
+      sub_gateway: swipeSplitSubGateway || subGateway || '',
+      amount: Number(amt.toFixed(2)),
+      date: todayStr || new Date().toISOString().split('T')[0],
+    };
+    if (cardMode === 'single' && last4Digits) {
+      nextSplit.card_last4 = last4Digits;
+      nextSplit.bank_issuer = bankIssuer;
+      nextSplit.network = network;
+      nextSplit.card_variant = cardVariant;
+    }
+    const nextSplits = [...swipeSplits, nextSplit];
     setSwipeSplits(nextSplits);
     const nextRem = Math.max(0, Number((principalTarget - (totalSwipedInSplits + amt)).toFixed(2)));
     setSwipeDraftAmount(nextRem > 0 ? String(nextRem) : '');
   };
 
+  const handleAddMultiCard = () => {
+    setMcError('');
+    const cleanL4 = String(mcLast4 || '').replace(/\D/g, '').slice(-4);
+    if (cleanL4.length !== 4) {
+      setMcError('Card Last 4 Digits must be strictly 4 digits.');
+      return;
+    }
+    const cleanBank = String(mcBank || '').trim().toUpperCase();
+    if (!cleanBank) {
+      setMcError('Please select a Bank Issuer for this card.');
+      return;
+    }
+    const amt = parseFloat(mcAmount);
+    if (!(amt > 0)) {
+      setMcError('Please enter a swipe amount greater than ₹0 for this card.');
+      return;
+    }
+    const currentPrincipal = parseFloat(principalAmount) || 0;
+    const nextTotal = Number((totalSwipedInSplits + amt).toFixed(2));
+    const isAutoPrincipal = currentPrincipal <= 0 || mcAutoPrincipal;
+    if (!isAutoPrincipal && nextTotal > currentPrincipal + 0.01) {
+      setMcError(
+        `Total swipes across cards (₹${nextTotal.toLocaleString('en-IN')}) cannot exceed Principal Amount (₹${currentPrincipal.toLocaleString('en-IN')}). Remaining allowed: ₹${remainingMultipleSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2 })}.`
+      );
+      return;
+    }
+    if (isAutoPrincipal) {
+      setMcAutoPrincipal(true);
+      setPrincipalAmount(String(nextTotal));
+    }
+    const gw = String(mcGateway || paymentMode || 'BANKPAY').trim().toUpperCase();
+    const newCardSplit = {
+      id: Date.now() + swipeSplits.length,
+      card_last4: cleanL4,
+      bank_issuer: cleanBank,
+      network: mcNetwork || 'RUPAY',
+      card_variant: String(mcVariant || '').trim(),
+      gateway: gw,
+      sub_gateway: mcSubGateway || subGateway || '',
+      amount: Number(amt.toFixed(2)),
+      date: todayStr || new Date().toISOString().split('T')[0],
+    };
+    const nextSplits = [...swipeSplits, newCardSplit];
+    setSwipeSplits(nextSplits);
+    setMcLast4('');
+    setMcVariant('');
+    const effectiveTarget = isAutoPrincipal ? nextTotal : currentPrincipal;
+    const nextRem = Math.max(0, Number((effectiveTarget - nextTotal).toFixed(2)));
+    setMcAmount(nextRem > 0 ? String(nextRem) : '');
+  };
+
+  const handleStartEditSplit = (idx) => {
+    const sp = swipeSplits[idx];
+    if (!sp) return;
+    setEditingSplitIdx(idx);
+    setEditSplitAmount(String(sp.amount ?? ''));
+    setEditSplitGateway(String(sp.gateway || paymentMode || 'N1 PAY').trim().toUpperCase());
+    setEditSplitSubGateway(sp.sub_gateway || '');
+    setEditSplitLast4(sp.card_last4 || '');
+    setEditSplitBank(sp.bank_issuer || 'HDFC');
+    setEditSplitNetwork(sp.network || 'RUPAY');
+    setEditSplitVariant(sp.card_variant || '');
+    setSwipeSplitError('');
+    setMcError('');
+  };
+
+  const handleSaveEditSplit = (idx) => {
+    const newAmt = parseFloat(editSplitAmount);
+    if (!(newAmt > 0)) {
+      const msg = 'Split swipe amount must be greater than ₹0.';
+      setSwipeSplitError(msg);
+      setMcError(msg);
+      return;
+    }
+    const otherSum = swipeSplits.reduce(
+      (acc, s, i) => (i === idx ? acc : acc + (Number(s.amount) || 0)),
+      0
+    );
+    const principalTarget = parseFloat(principalAmount) || 0;
+    const nextEditedTotal = Number((otherSum + newAmt).toFixed(2));
+    if (!mcAutoPrincipal && principalTarget > 0 && nextEditedTotal > principalTarget + 0.01) {
+      const msg = `Total swipes (₹${nextEditedTotal.toLocaleString('en-IN')}) cannot exceed Principal Amount (₹${principalTarget.toLocaleString('en-IN')}).`;
+      setSwipeSplitError(msg);
+      setMcError(msg);
+      return;
+    }
+    if (mcAutoPrincipal) {
+      setPrincipalAmount(nextEditedTotal > 0 ? String(nextEditedTotal) : '');
+    }
+    setSwipeSplits((prev) =>
+      prev.map((sp, i) => {
+        if (i !== idx) return sp;
+        const updated = {
+          ...sp,
+          amount: Number(newAmt.toFixed(2)),
+          gateway: String(editSplitGateway || sp.gateway || paymentMode || 'N1 PAY').trim().toUpperCase(),
+          sub_gateway: editSplitSubGateway || '',
+        };
+        if (cardMode === 'multiple' || sp.card_last4 || editSplitLast4) {
+          updated.card_last4 = String(editSplitLast4 || sp.card_last4 || '').replace(/\D/g, '').slice(-4);
+          updated.bank_issuer = String(editSplitBank || sp.bank_issuer || '').trim().toUpperCase();
+          updated.network = editSplitNetwork || sp.network || 'RUPAY';
+          updated.card_variant = String(editSplitVariant ?? sp.card_variant ?? '').trim();
+        }
+        return updated;
+      })
+    );
+    setEditingSplitIdx(null);
+    setSwipeSplitError('');
+    setMcError('');
+  };
+
   const handleRemoveMultipleSwipeSplit = (idx) => {
     setSwipeSplitError('');
-    setSwipeSplits((prev) => prev.filter((_, i) => i !== idx));
+    setMcError('');
+    if (editingSplitIdx === idx) setEditingSplitIdx(null);
+    const remainingSplits = swipeSplits.filter((_, i) => i !== idx);
+    setSwipeSplits(remainingSplits);
+    if (mcAutoPrincipal) {
+      const nextSum = remainingSplits.reduce((acc, sp) => acc + (Number(sp.amount) || 0), 0);
+      setPrincipalAmount(nextSum > 0 ? String(Number(nextSum.toFixed(2))) : '');
+    }
   };
 
   const walletGatewayOptions = useMemo(() => {
@@ -793,6 +941,17 @@ export default function TransactionsTable({
     setSavingSwipeStep(false);
     setWalletCreditSummary(null);
     setSwipeMode('full');
+    setCardMode('single');
+    setMcAutoPrincipal(false);
+    setMcLast4('');
+    setMcBank('HDFC');
+    setMcNetwork('RUPAY');
+    setMcVariant('');
+    setMcAmount('');
+    setMcGateway(defaultGw);
+    setMcSubGateway(defaultSub ? defaultSub.name : '');
+    setMcError('');
+    setEditingSplitIdx(null);
     setSwipeSplits([]);
     setSwipeDraftAmount('');
     setSwipeSplitGateway(defaultGw);
@@ -868,12 +1027,26 @@ export default function TransactionsTable({
     setPayoutDest(tx.payout_dest || '');
     setIsVerified(tx.is_verified !== false);
 
-    if (existingSwipes.length > 0) {
+    const hasMultiCardSplits =
+      existingSwipes.length > 0 &&
+      (existingSwipes.some((s) => Boolean(s?.card_last4)) &&
+        new Set(existingSwipes.map((s) => `${s.bank_issuer || ''}::${s.card_last4 || ''}`)).size > 1);
+
+    if (hasMultiCardSplits) {
+      setCardMode('multiple');
       setSwipeMode('partial');
       setSwipeSplits(existingSwipes);
+      setSavedSwipedTotal(existingSwipes.reduce((acc, s) => acc + (Number(s.amount) || 0), 0));
+    } else if (existingSwipes.length > 0) {
+      setCardMode('single');
+      setSwipeMode('partial');
+      setSwipeSplits(existingSwipes);
+      setSavedSwipedTotal(existingSwipes.reduce((acc, s) => acc + (Number(s.amount) || 0), 0));
     } else {
+      setCardMode('single');
       setSwipeMode('full');
       setSwipeSplits([]);
+      setSavedSwipedTotal(Number(tx.amount || 0));
     }
 
     const hasPendingPay = Number(tx.pending_customer_payout || 0) > 0.01;
@@ -933,8 +1106,21 @@ export default function TransactionsTable({
       setCardVariant(f.cardVariant || '');
       setPayoutDest(f.payoutDest || '');
       setIsVerified(f.isVerified !== false);
+      setCardMode(f.cardMode || 'single');
+      setMcLast4(f.mcLast4 || '');
+      setMcBank(f.mcBank || 'HDFC');
+      setMcNetwork(f.mcNetwork || 'RUPAY');
+      setMcVariant(f.mcVariant || '');
+      setMcAmount(f.mcAmount || '');
+      setMcGateway(f.mcGateway || f.paymentMode || platformOptions[0] || 'N1 PAY');
+      setMcSubGateway(f.mcSubGateway || '');
       setSwipeMode(f.swipeMode || 'full');
       setSwipeSplits(Array.isArray(f.swipeSplits) ? f.swipeSplits : []);
+      setSavedSwipedTotal(
+        Array.isArray(f.swipeSplits)
+          ? f.swipeSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
+          : 0
+      );
       setSwipeDraftAmount(f.swipeDraftAmount || '');
       setPayoutMode(f.payoutMode || 'full');
       setFullPayoutGateway(f.fullPayoutGateway || '');
@@ -1005,6 +1191,14 @@ export default function TransactionsTable({
         cardVariant,
         payoutDest,
         isVerified,
+        cardMode,
+        mcLast4,
+        mcBank,
+        mcNetwork,
+        mcVariant,
+        mcAmount,
+        mcGateway,
+        mcSubGateway,
         swipeMode,
         swipeSplits,
         swipeDraftAmount,
@@ -1056,6 +1250,14 @@ export default function TransactionsTable({
     cardVariant,
     payoutDest,
     isVerified,
+    cardMode,
+    mcLast4,
+    mcBank,
+    mcNetwork,
+    mcVariant,
+    mcAmount,
+    mcGateway,
+    mcSubGateway,
     swipeMode,
     swipeSplits,
     swipeDraftAmount,
@@ -1131,11 +1333,26 @@ export default function TransactionsTable({
     }
   };
 
-  const buildBaseTransactionPayload = () => {
+  const buildBaseTransactionPayload = (overrideSplits = null) => {
     const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
     const principalVal = parseFloat(principalAmount) || 0;
     const rateVal = parseFloat(customerChargesRate) || 0;
     const computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
+    const activeSplits = Array.isArray(overrideSplits) ? overrideSplits : swipeSplits;
+    const multiCardMode = cardMode === 'multiple' && activeSplits.length > 0;
+    const derivedBankIssuer = multiCardMode
+      ? Array.from(new Set(activeSplits.map((s) => String(s.bank_issuer || '').trim().toUpperCase()).filter(Boolean))).join(', ')
+      : bankIssuer;
+    const derivedLast4 = multiCardMode
+      ? Array.from(new Set(activeSplits.map((s) => String(s.card_last4 || '').trim()).filter(Boolean))).join(', ')
+      : last4Digits;
+    const derivedNetwork = multiCardMode
+      ? (activeSplits[0]?.network || network)
+      : network;
+    const derivedVariant = multiCardMode
+      ? Array.from(new Set(activeSplits.map((s) => String(s.card_variant || '').trim()).filter(Boolean))).join(', ')
+      : cardVariant;
+
     const payload = {
       title: `${currentSheet} - ${clientName} - ${customerName || 'General'}${phoneDigits ? ` (${phoneDigits})` : ''}`,
       branch: currentSheet,
@@ -1147,10 +1364,10 @@ export default function TransactionsTable({
       payment_mode: paymentMode,
       sub_gateway: subGateway,
       rate: rateVal,
-      bank_issuer: bankIssuer,
-      network: network,
-      card_variant: cardVariant,
-      last_4_digits: last4Digits,
+      bank_issuer: derivedBankIssuer,
+      network: derivedNetwork,
+      card_variant: derivedVariant,
+      last_4_digits: derivedLast4,
       payout_dest: payoutDest || '',
       wallet_settled: true,
       date: editingTx && isAdmin ? (entryDate || todayStr) : (editingTx ? (editingTx.date || todayStr) : (todayStr || new Date().toISOString().split('T')[0])),
@@ -1273,22 +1490,24 @@ export default function TransactionsTable({
       alert('Customer Mobile Number must be strictly 10 digits.');
       return false;
     }
-    if (!String(bankIssuer || '').trim()) {
-      alert('Please select a Bank Issuer.');
-      return false;
-    }
-    if (bankIssuerError) {
-      alert(bankIssuerError);
-      return false;
+    if (cardMode === 'single') {
+      if (!String(bankIssuer || '').trim()) {
+        alert('Please select a Bank Issuer.');
+        return false;
+      }
+      if (bankIssuerError) {
+        alert(bankIssuerError);
+        return false;
+      }
     }
     return true;
   };
 
-  // Step 1 Save: Credits Net Settled amount to Website Wallet (Single Swipe or Multiple Swipes)
+  // Step 1 Save: Credits Net Settled amount to Website Wallet (Single Swipe, Multiple Swipes, or Multiple Cards)
   const handleSaveSwipeToWallet = async () => {
     if ((!hasUnsavedSwipeChanges && canUnlockCustomerPayout) || savingSwipeStep) return;
     if (!validateBankSelection()) return;
-    if (String(last4Digits || '').trim().length !== 4) {
+    if (cardMode === 'single' && String(last4Digits || '').trim().length !== 4) {
       alert('Card Last 4 Digits must be strictly 4 digits.');
       return;
     }
@@ -1304,55 +1523,98 @@ export default function TransactionsTable({
       alert('Please select a Gateway / Website.');
       return;
     }
-    const principalVal = parseFloat(principalAmount) || 0;
-    if (!(principalVal > 0)) {
+
+    let effectiveSplits = [];
+    let effectivePrincipalVal = parseFloat(principalAmount) || 0;
+
+    if (usesSwipeSplits) {
+      effectiveSplits = [...swipeSplits];
+      if (cardMode === 'multiple') {
+        const mcAmt = parseFloat(mcAmount);
+        if (effectiveSplits.length === 0 && mcAmt > 0 && String(mcLast4 || '').trim().length === 4 && mcBank) {
+          effectiveSplits = [
+            {
+              id: Date.now(),
+              card_last4: String(mcLast4).replace(/\D/g, '').slice(-4),
+              bank_issuer: String(mcBank).trim().toUpperCase(),
+              network: mcNetwork || 'RUPAY',
+              card_variant: String(mcVariant || '').trim(),
+              gateway: String(mcGateway || paymentMode || 'BANKPAY').trim().toUpperCase(),
+              sub_gateway: mcSubGateway || subGateway || '',
+              amount: Number(mcAmt.toFixed(2)),
+              date: todayStr || new Date().toISOString().split('T')[0],
+            },
+          ];
+          setSwipeSplits(effectiveSplits);
+          setMcLast4('');
+          setMcVariant('');
+          setMcAmount('');
+        }
+        if (effectiveSplits.length === 0) {
+          alert('Please add at least one card & swipe amount under Multiple Cards.');
+          return;
+        }
+        const cardsSum = effectiveSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+        if (effectivePrincipalVal <= 0) {
+          effectivePrincipalVal = cardsSum;
+          setPrincipalAmount(String(cardsSum));
+        }
+      } else {
+        const draftAmt = parseFloat(swipeDraftAmount);
+        if (effectiveSplits.length === 0 && draftAmt > 0) {
+          effectiveSplits = [
+            {
+              id: Date.now(),
+              gateway: String(swipeSplitGateway || paymentMode || 'BANKPAY').trim().toUpperCase(),
+              sub_gateway: swipeSplitSubGateway || subGateway || '',
+              amount: Number(draftAmt.toFixed(2)),
+              date: todayStr || new Date().toISOString().split('T')[0],
+            },
+          ];
+          setSwipeSplits(effectiveSplits);
+          setSwipeDraftAmount('');
+        }
+        if (effectiveSplits.length === 0) {
+          alert('Please add at least one split swipe amount for Multiple Swipes.');
+          return;
+        }
+      }
+
+      if (!(effectivePrincipalVal > 0)) {
+        alert('Please enter Principal Amount (₹) greater than 0.');
+        return;
+      }
+
+      const splitTotal = effectiveSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+      if (splitTotal > effectivePrincipalVal + 0.01) {
+        alert(`Total swipes (₹${splitTotal.toLocaleString('en-IN')}) cannot exceed Principal Amount (₹${effectivePrincipalVal.toLocaleString('en-IN')}).`);
+        return;
+      }
+    } else if (!(effectivePrincipalVal > 0)) {
       alert('Please enter Principal Amount (₹) greater than 0.');
       return;
     }
 
-    let effectiveSplits = [];
-    if (swipeMode === 'partial') {
-      effectiveSplits = [...swipeSplits];
-      const draftAmt = parseFloat(swipeDraftAmount);
-      if (effectiveSplits.length === 0 && draftAmt > 0) {
-        effectiveSplits = [
-          {
-            id: Date.now(),
-            gateway: String(swipeSplitGateway || paymentMode || 'BANKPAY').trim().toUpperCase(),
-            sub_gateway: swipeSplitSubGateway || subGateway || '',
-            amount: Number(draftAmt.toFixed(2)),
-            date: todayStr || new Date().toISOString().split('T')[0],
-          },
-        ];
-        setSwipeSplits(effectiveSplits);
-        setSwipeDraftAmount('');
-      }
-      if (effectiveSplits.length === 0) {
-        alert('Please add at least one split swipe amount for Multiple Swipes.');
-        return;
-      }
-      const splitTotal = effectiveSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
-      if (splitTotal > principalVal + 0.01) {
-        alert(`Total swipes (₹${splitTotal.toLocaleString('en-IN')}) cannot exceed Principal Amount (₹${principalVal.toLocaleString('en-IN')}).`);
-        return;
-      }
-    }
-
     setSavingSwipeStep(true);
     try {
-      const { payload } = buildBaseTransactionPayload();
+      const { payload } = buildBaseTransactionPayload(effectiveSplits);
+      payload.amount = effectivePrincipalVal;
       if (String(customerChargesRate ?? '').trim() === '') {
         payload.rate = 0;
         payload.source_id = '';
       }
       payload.payout_splits = [];
-      payload.swipe_splits = swipeMode === 'partial' ? effectiveSplits : [];
+      payload.swipe_splits = usesSwipeSplits ? effectiveSplits : [];
 
       let savedData = {};
       if (savedSwipeTxId && !String(savedSwipeTxId).startsWith('saved-')) {
         const patchRes = await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, {
           amount: payload.amount,
           swipe_splits: payload.swipe_splits,
+          bank_issuer: payload.bank_issuer,
+          last_4_digits: payload.last_4_digits,
+          network: payload.network,
+          card_variant: payload.card_variant,
           wallet_settled: true,
         });
         savedData = patchRes?.data || {};
@@ -1364,10 +1626,9 @@ export default function TransactionsTable({
       const gwUpper = String(
         (effectiveSplits[0] && effectiveSplits[0].gateway) || paymentMode || 'BANKPAY'
       ).trim().toUpperCase();
-      const swipedAmtForFallback =
-        swipeMode === 'partial'
-          ? effectiveSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
-          : principalVal;
+      const swipedAmtForFallback = usesSwipeSplits
+        ? effectiveSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
+        : effectivePrincipalVal;
       const ourRateNum = parseFloat(originalChargesRate) || 0;
       const feeNum = parseFloat(deductedCharge) || 0;
       const fallbackCredited = Number(
@@ -1395,11 +1656,103 @@ export default function TransactionsTable({
     }
   };
 
+  // Pause Swipe Splits to Pending Transactions so user can resume & edit later
+  const handlePauseToPending = async () => {
+    if (savedSwipeTxId && !String(savedSwipeTxId).startsWith('saved-')) {
+      try {
+        if (usesSwipeSplits && swipeSplits.length > 0) {
+          await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, {
+            amount: parseFloat(principalAmount) || totalSwipedInSplits,
+            swipe_splits: swipeSplits,
+            wallet_settled: true,
+          });
+        }
+      } catch {
+        // ignore if offline
+      }
+      if (activeDraftKey) {
+        await clearDraftByKey(activeDraftKey);
+        setActiveDraftKey('');
+      }
+      resetForm();
+      setShowModal(false);
+      if (reloadData) await reloadData();
+      return;
+    }
+
+    const draftKey =
+      activeDraftKey ||
+      `swipe_${currentSheet}_${String(loginUsername || currentUser || role || 'user')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')}_${Date.now()}`;
+
+    const draftObj = {
+      draft_key: draftKey,
+      branch: currentSheet,
+      entry_type: 'SWIPE',
+      staff_name: clientName,
+      username: loginUsername || currentUser || role,
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      amount: parseFloat(principalAmount) || totalSwipedInSplits || 0,
+      gateway: paymentMode,
+      date: todayStr,
+      form_data: {
+        entryDate,
+        clientName,
+        customerPhone,
+        last4Digits,
+        customerName,
+        principalAmount: principalAmount || (totalSwipedInSplits > 0 ? String(totalSwipedInSplits) : ''),
+        customerChargesRate,
+        originalChargesRate,
+        paymentMode,
+        subGateway,
+        bankIssuer,
+        network,
+        cardVariant,
+        payoutDest,
+        isVerified,
+        cardMode,
+        mcLast4,
+        mcBank,
+        mcNetwork,
+        mcVariant,
+        mcAmount,
+        mcGateway,
+        mcSubGateway,
+        swipeMode,
+        swipeSplits,
+        swipeDraftAmount,
+        payoutMode,
+        fullPayoutGateway,
+        payoutSplits,
+        splitDraftGateway,
+        splitDraftMethod,
+        splitDraftAmount,
+        savedSwipeTxId,
+        walletCreditSummary,
+      },
+    };
+    saveLocalPendingDraft(draftObj);
+    if (typeof onDraftsChanged === 'function') onDraftsChanged();
+    try {
+      await autosavePendingDraft(draftObj);
+    } catch {
+      // silent offline fallback
+    }
+    resetForm();
+    setActiveDraftKey('');
+    setShowModal(false);
+    if (reloadData) await reloadData();
+  };
+
   const handleAddTransaction = async (e) => {
     e.preventDefault();
-    if (!canUnlockCustomerPayout) {
+    if (!editingTx && !canUnlockCustomerPayout) {
       alert(
-        swipeMode === 'partial'
+        usesSwipeSplits
           ? 'Please complete all swipe splits up to the Principal Amount and click Save before proceeding to Customer Payout.'
           : 'Please click Save first to add the swipe amount to the Website Wallet before proceeding to Customer Payout.'
       );
@@ -1414,14 +1767,20 @@ export default function TransactionsTable({
       alert('Please select a platform or website.');
       return;
     }
-    if (String(customerChargesRate ?? '').trim() === '') {
+    if (!editingTx && String(customerChargesRate ?? '').trim() === '') {
+      alert('Please enter Customer Charges (%) to calculate Customer Amount.');
+      return;
+    }
+    if (editingTx && canUnlockCustomerPayout && String(customerChargesRate ?? '').trim() === '') {
       alert('Please enter Customer Charges (%) to calculate Customer Amount.');
       return;
     }
     const { payload, custAmtNum } = buildBaseTransactionPayload();
 
     let finalPayoutSplits = [];
-    if (payoutMode === 'full') {
+    if (editingTx && !canUnlockCustomerPayout) {
+      finalPayoutSplits = Array.isArray(editingTx.payout_splits) ? editingTx.payout_splits : [];
+    } else if (payoutMode === 'full') {
       if (payoutCategory === 'CASH') {
         if (custAmtNum > 0) {
           finalPayoutSplits = [
@@ -1471,13 +1830,15 @@ export default function TransactionsTable({
     setLoadingState(true);
     try {
       if (editingTx && editingTx.id) {
-        if (swipeMode === 'partial') {
+        if (usesSwipeSplits) {
           payload.swipe_splits = swipeSplits;
         } else {
           payload.swipe_splits = [];
         }
-        payload.payout_dest = derivedPayoutDest || '';
-        payload.payout_splits = finalPayoutSplits;
+        if (canUnlockCustomerPayout) {
+          payload.payout_dest = derivedPayoutDest || '';
+          payload.payout_splits = finalPayoutSplits;
+        }
         await axios.patch(`${API_BASE_URL}transactions/${editingTx.id}/`, payload);
       } else if (savedSwipeTxId && !String(savedSwipeTxId).startsWith('saved-')) {
         const step2Patch = {
@@ -1499,7 +1860,7 @@ export default function TransactionsTable({
         }
         await axios.patch(`${API_BASE_URL}transactions/${savedSwipeTxId}/`, step2Patch);
       } else if (!savedSwipeTxId) {
-        if (swipeMode === 'partial') {
+        if (usesSwipeSplits) {
           let finalSwipeSplits = [...swipeSplits];
           const draftSwipeAmt = parseFloat(swipeDraftAmount) || 0;
           if (draftSwipeAmt > 0 && finalSwipeSplits.length === 0) {
@@ -1885,7 +2246,7 @@ export default function TransactionsTable({
                 type="date"
                 aria-label="Filter by Date"
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => setSelectedDate(e.target.value || todayStr)}
                 className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
               />
               {selectedDate !== todayStr && (
@@ -1896,16 +2257,6 @@ export default function TransactionsTable({
                   title="Jump to today's entries"
                 >
                   Today
-                </button>
-              )}
-              {selectedDate && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedDate('')}
-                  className="ml-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
-                  title="Show all dates"
-                >
-                  ✕ All Dates
                 </button>
               )}
             </div>
@@ -2014,7 +2365,7 @@ export default function TransactionsTable({
                                 key={sw.id || swIdx}
                                 className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-800 border border-purple-200"
                               >
-                                {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}: ₹{Number(sw.amount || 0).toLocaleString('en-IN')}
+                                {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}{sw.card_last4 ? ` • ${sw.bank_issuer || ''} [${sw.card_last4}]` : ''}: ₹{Number(sw.amount || 0).toLocaleString('en-IN')}
                               </span>
                             ))}
                           </div>
@@ -2118,7 +2469,7 @@ export default function TransactionsTable({
                       ? 'No entries match this calendar date or year filter.'
                       : `Click "+ Add New ${currentSheet} Ledger Entry" to start recording data.`}
                   </p>
-                  {(selectedDate || selectedYear !== 'ALL') && (
+                  {isAdmin && (selectedDate || selectedYear !== 'ALL') && (
                     <button
                       onClick={() => {
                         setSelectedDate('');
@@ -2219,9 +2570,9 @@ export default function TransactionsTable({
                   />
                 </div>
 
-                {/* PRIORITY ROW: Customer Mobile Number & Card Last 4 Digits (Side-by-side at top) */}
+                {/* PRIORITY ROW: Customer Mobile Number & Customer Full Name */}
                 <div className="md:col-span-2 bg-indigo-50/50 border border-indigo-200/80 rounded-xl p-3.5 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold uppercase text-indigo-950 mb-1">
                         Customer Mobile Number *
@@ -2240,77 +2591,19 @@ export default function TransactionsTable({
                     </div>
 
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label htmlFor="swipeCardLast4Input" className="block text-xs font-bold uppercase text-indigo-950">
-                          Card Last 4 Digits *
-                        </label>
-                        {last4Digits && (
-                          <button
-                            type="button"
-                            onClick={handleUseNewCardForCustomer}
-                            className="text-[10px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
-                            title="Clear last 4 digits and bank issuer to add another card for this customer"
-                          >
-                            + New Card
-                          </button>
-                        )}
-                      </div>
+                      <label className="block text-xs font-bold uppercase text-indigo-950 mb-1">
+                        Customer Full Name *
+                      </label>
                       <input
-                        id="swipeCardLast4Input"
-                        ref={last4InputRef}
                         type="text"
-                        maxLength={4}
-                        value={last4Digits}
-                        onChange={(e) => handleLast4Change(e.target.value)}
-                        placeholder="e.g. 4567"
-                        className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-mono font-bold focus:ring-2 focus:ring-indigo-500 bg-white"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        placeholder="e.g. Rajesh Kumar"
+                        className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium bg-white"
                         required
                       />
                     </div>
-
-                    <div>
-                      <label htmlFor="swipeBankIssuerSelect" className="block text-xs font-bold uppercase text-indigo-950 mb-1">
-                        Bank Issuer *
-                      </label>
-                      <select
-                        id="swipeBankIssuerSelect"
-                        aria-label="Bank Issuer"
-                        value={bankIssuer}
-                        onChange={(e) => handleBankIssuerChange(e.target.value)}
-                        className={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 font-semibold ${
-                          bankIssuerError
-                            ? 'border-red-500 text-red-700 focus:ring-red-400'
-                            : 'border-indigo-200 focus:ring-indigo-500'
-                        }`}
-                        required
-                      >
-                        <option value="">-- Select Bank --</option>
-                        {!editingTx && (last4Digits || knownCustomerCards.length > 0 || isAddingNewCard) && (
-                          <option value="__ADD_NEW_CARD__">+ Add New Card</option>
-                        )}
-                        <option value="HDFC">HDFC</option>
-                        <option value="SBI">SBI</option>
-                        <option value="ICICI">ICICI</option>
-                        <option value="AXIS">AXIS</option>
-                        <option value="KOTAK">KOTAK</option>
-                        <option value="RBL">RBL</option>
-                        <option value="YES">YES</option>
-                        <option value="INDUSIND">INDUSIND</option>
-                        <option value="FEDERAL">FEDERAL</option>
-                        <option value="IDFC FIRST">IDFC FIRST</option>
-                        <option value="OTHER">OTHER</option>
-                      </select>
-                    </div>
                   </div>
-
-                  {bankIssuerError && (
-                    <div
-                      role="alert"
-                      className="bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold"
-                    >
-                      ⚠️ {bankIssuerError}
-                    </div>
-                  )}
 
                   {/* Customer Auto-Lookup Status (Instant Swipe Allowed for New Customers - No Approval Needed) */}
                   {lookupFeedback && (
@@ -2364,19 +2657,6 @@ export default function TransactionsTable({
                   )}
                 </div>
 
-                {/* Customer Full Name */}
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Customer Full Name *</label>
-                  <input
-                    type="text"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="e.g. Rajesh Kumar"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 font-medium"
-                    required
-                  />
-                </div>
-
                 {/* Principal Amount & Enlarged Copiable Customer Amount Box */}
                 <div className="flex flex-col justify-between">
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
@@ -2386,7 +2666,10 @@ export default function TransactionsTable({
                     type="number"
                     step="0.01"
                     value={principalAmount}
-                    onChange={(e) => setPrincipalAmount(e.target.value)}
+                    onChange={(e) => {
+                      setPrincipalAmount(e.target.value);
+                      setMcAutoPrincipal(false);
+                    }}
                     onWheel={(e) => e.currentTarget.blur()}
                     disabled={Boolean(savedSwipeTxId)}
                     placeholder="e.g. 99999"
@@ -2437,7 +2720,7 @@ export default function TransactionsTable({
                 </div>
 
                 {/* Customer Charges (%) - Mandatory for All */}
-                <div>
+                <div className={isAdmin ? '' : 'md:col-span-2'}>
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
                     Customer Charges (%) <span className="text-rose-600 font-black">*</span>
                   </label>
@@ -2453,27 +2736,24 @@ export default function TransactionsTable({
                   />
                 </div>
 
-                {/* Our Charges (%) - Visible to All Roles (read-only for Staff/Team Lead) */}
-                <div>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                    Our / Original Charges (%)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={originalChargesRate}
-                    onChange={(e) => {
-                      if (isAdmin) setOriginalChargesRate(e.target.value);
-                    }}
-                    onWheel={(e) => e.currentTarget.blur()}
-                    readOnly={!isAdmin}
-                    placeholder="e.g. 0.80"
-                    className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
-                      !isAdmin ? 'bg-slate-100 text-slate-700 font-semibold cursor-not-allowed' : ''
-                    }`}
-                    required={isAdmin}
-                  />
-                </div>
+                {/* Our Charges (%) - Admin Only (Staff/Team Lead see rates next to Sub-Gateway) */}
+                {isAdmin && (
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                      Our / Original Charges (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={originalChargesRate}
+                      onChange={(e) => setOriginalChargesRate(e.target.value)}
+                      onWheel={(e) => e.currentTarget.blur()}
+                      placeholder="e.g. 0.80"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      required
+                    />
+                  </div>
+                )}
 
                 {/* Gateway (1st Dropdown) & Sub-Gateway (2nd Cascading Dropdown) */}
                 <div>
@@ -2562,52 +2842,348 @@ export default function TransactionsTable({
                   </div>
                 )}
 
-                {/* Network & Card Variant */}
-                <div>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Network</label>
-                  <select
-                    value={network}
-                    onChange={(e) => setNetwork(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-medium"
-                  >
-                    <option value="RUPAY">RUPAY</option>
-                    <option value="VISA">VISA</option>
-                    <option value="MASTER">MASTER</option>
-                  </select>
-                </div>
+                {/* Card Details Section (Single Card default vs Multiple Cards) placed directly above Swipe Type & Save to Wallet */}
+                <div className="md:col-span-2 bg-indigo-50/40 border border-indigo-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="block text-xs font-extrabold uppercase tracking-wider text-indigo-950">
+                        Card Details
+                      </span>
+                      <p className="text-[11px] text-slate-500">
+                        Use Single Card (default) or Multiple Cards to swipe across different cards for one combined payout.
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-lg border border-indigo-300 bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!editingTx && savedSwipeTxId) return;
+                          setCardMode('single');
+                          setMcError('');
+                          setEditingSplitIdx(null);
+                        }}
+                        disabled={!editingTx && Boolean(savedSwipeTxId)}
+                        className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                          cardMode === 'single'
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        } disabled:opacity-60`}
+                      >
+                        💳 Single Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!editingTx && savedSwipeTxId) return;
+                          setCardMode('multiple');
+                          setSwipeMode('partial');
+                          setMcError('');
+                          setEditingSplitIdx(null);
+                          if (!mcGateway) setMcGateway(paymentMode || 'N1 PAY');
+                        }}
+                        disabled={!editingTx && Boolean(savedSwipeTxId)}
+                        className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                          cardMode === 'multiple'
+                            ? 'bg-purple-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        } disabled:opacity-60`}
+                      >
+                        🗂️ Multiple Cards
+                      </button>
+                    </div>
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Variant</label>
-                  <input
-                    type="text"
-                    value={cardVariant}
-                    onChange={(e) => setCardVariant(e.target.value)}
-                    placeholder="e.g. SIMPLESAVE / MILLENNIA / CORAL"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-
-                {/* Swipe Execution Mode (Single Swipe vs Multiple Swipes) + Save Button */}
-                {!editingTx && (
-                  <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  {cardMode === 'single' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
                       <div>
-                        <span className="block text-xs font-extrabold uppercase tracking-wider text-slate-800">
-                          Swipe Type &amp; Save to Wallet
-                        </span>
-                        <p className="text-[11px] text-slate-500">
-                          Choose Single Swipe or Multiple Swipes (same card limit split into smaller swipes).
-                        </p>
+                        <div className="flex items-center justify-between mb-1">
+                          <label htmlFor="swipeCardLast4Input" className="block text-xs font-bold uppercase text-indigo-950">
+                            Card Last 4 Digits *
+                          </label>
+                          {last4Digits && (
+                            <button
+                              type="button"
+                              onClick={handleUseNewCardForCustomer}
+                              className="text-[10px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
+                              title="Clear last 4 digits and bank issuer to add another card for this customer"
+                            >
+                              + New Card
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          id="swipeCardLast4Input"
+                          ref={last4InputRef}
+                          type="text"
+                          maxLength={4}
+                          value={last4Digits}
+                          onChange={(e) => handleLast4Change(e.target.value)}
+                          placeholder="e.g. 4567"
+                          className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-mono font-bold focus:ring-2 focus:ring-indigo-500 bg-white"
+                          required
+                        />
                       </div>
+
+                      <div>
+                        <label htmlFor="swipeBankIssuerSelect" className="block text-xs font-bold uppercase text-indigo-950 mb-1">
+                          Bank Issuer *
+                        </label>
+                        <select
+                          id="swipeBankIssuerSelect"
+                          aria-label="Bank Issuer"
+                          value={bankIssuer}
+                          onChange={(e) => handleBankIssuerChange(e.target.value)}
+                          className={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 font-semibold ${
+                            bankIssuerError
+                              ? 'border-red-500 text-red-700 focus:ring-red-400'
+                              : 'border-indigo-200 focus:ring-indigo-500'
+                          }`}
+                          required
+                        >
+                          <option value="">-- Select Bank --</option>
+                          {!editingTx && (last4Digits || knownCustomerCards.length > 0 || isAddingNewCard) && (
+                            <option value="__ADD_NEW_CARD__">+ Add New Card</option>
+                          )}
+                          <option value="HDFC">HDFC</option>
+                          <option value="SBI">SBI</option>
+                          <option value="ICICI">ICICI</option>
+                          <option value="AXIS">AXIS</option>
+                          <option value="KOTAK">KOTAK</option>
+                          <option value="RBL">RBL</option>
+                          <option value="YES">YES</option>
+                          <option value="INDUSIND">INDUSIND</option>
+                          <option value="FEDERAL">FEDERAL</option>
+                          <option value="IDFC FIRST">IDFC FIRST</option>
+                          <option value="OTHER">OTHER</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Network</label>
+                        <select
+                          value={network}
+                          onChange={(e) => setNetwork(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-medium"
+                        >
+                          <option value="RUPAY">RUPAY</option>
+                          <option value="VISA">VISA</option>
+                          <option value="MASTER">MASTER</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Variant</label>
+                        <input
+                          type="text"
+                          value={cardVariant}
+                          onChange={(e) => setCardVariant(e.target.value)}
+                          placeholder="e.g. SIMPLESAVE / MILLENNIA / CORAL"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      {bankIssuerError && (
+                        <div
+                          role="alert"
+                          className="sm:col-span-2 md:col-span-4 bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold"
+                        >
+                          ⚠️ {bankIssuerError}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="bg-white border border-purple-200 rounded-xl p-3.5 space-y-3">
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">Total Principal</div>
+                          <div className="text-sm font-black text-slate-900">
+                            ₹{(parseFloat(principalAmount) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Added Across Cards</div>
+                          <div className="text-sm font-black text-emerald-800">
+                            ₹{totalSwipedInSplits.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                        <div className={`border rounded-lg p-2 ${remainingMultipleSwipe > 0.01 ? 'bg-purple-50 border-purple-200' : 'bg-emerald-50 border-emerald-300'}`}>
+                          <div className={`text-[10px] font-bold uppercase ${remainingMultipleSwipe > 0.01 ? 'text-purple-700' : 'text-emerald-700'}`}>
+                            Remaining
+                          </div>
+                          <div className={`text-sm font-black ${remainingMultipleSwipe > 0.01 ? 'text-purple-900' : 'text-emerald-800'}`}>
+                            ₹{remainingMultipleSwipe.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {mcError && (
+                        <div className="bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold">
+                          ⚠️ {mcError}
+                        </div>
+                      )}
+
+                      {(editingTx || !canUnlockCustomerPayout) && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-2 items-end bg-purple-50/50 border border-purple-100 rounded-xl p-2.5">
+                          <div>
+                            <label htmlFor="multiCardLast4Input" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                              Card Last 4 Digits *
+                            </label>
+                            <input
+                              id="multiCardLast4Input"
+                              aria-label="Multi Card Last 4 Digits"
+                              type="text"
+                              maxLength={4}
+                              value={mcLast4}
+                              onChange={(e) => setMcLast4(String(e.target.value || '').replace(/\D/g, '').slice(0, 4))}
+                              placeholder="e.g. 4567"
+                              className="w-full px-2.5 py-2 border border-indigo-200 rounded-lg text-xs font-mono font-bold bg-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label htmlFor="multiCardBankSelect" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                              Bank Issuer *
+                            </label>
+                            <select
+                              id="multiCardBankSelect"
+                              aria-label="Multi Card Bank Issuer"
+                              value={mcBank}
+                              onChange={(e) => setMcBank(e.target.value)}
+                              className="w-full px-2.5 py-2 border border-indigo-200 rounded-lg text-xs font-bold bg-white"
+                            >
+                              <option value="HDFC">HDFC</option>
+                              <option value="SBI">SBI</option>
+                              <option value="ICICI">ICICI</option>
+                              <option value="AXIS">AXIS</option>
+                              <option value="KOTAK">KOTAK</option>
+                              <option value="RBL">RBL</option>
+                              <option value="YES">YES</option>
+                              <option value="INDUSIND">INDUSIND</option>
+                              <option value="FEDERAL">FEDERAL</option>
+                              <option value="IDFC FIRST">IDFC FIRST</option>
+                              <option value="OTHER">OTHER</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                              Network / Variant
+                            </label>
+                            <div className="flex gap-1">
+                              <select
+                                aria-label="Multi Card Network"
+                                value={mcNetwork}
+                                onChange={(e) => setMcNetwork(e.target.value)}
+                                className="w-1/2 px-1.5 py-2 border border-slate-300 rounded-lg text-[11px] font-semibold bg-white"
+                              >
+                                <option value="RUPAY">RUPAY</option>
+                                <option value="VISA">VISA</option>
+                                <option value="MASTER">MASTER</option>
+                              </select>
+                              <input
+                                type="text"
+                                aria-label="Multi Card Variant"
+                                value={mcVariant}
+                                onChange={(e) => setMcVariant(e.target.value)}
+                                placeholder="Variant"
+                                className="w-1/2 px-2 py-2 border border-slate-300 rounded-lg text-[11px] bg-white"
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                              Gateway
+                            </label>
+                            <select
+                              aria-label="Multi Card Gateway"
+                              value={mcGateway}
+                              onChange={(e) => {
+                                const nextGw = e.target.value;
+                                setMcGateway(nextGw);
+                                const gwObj = (platformCharges || []).find(
+                                  (p) => String(p.name).trim().toUpperCase() === String(nextGw).trim().toUpperCase()
+                                );
+                                setMcSubGateway(
+                                  gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0
+                                    ? gwObj.sub_gateways[0].name
+                                    : ''
+                                );
+                              }}
+                              className="w-full px-2 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                            >
+                              {platformOptions.map((gw) => (
+                                <option key={gw} value={gw}>{gw}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-slate-600">
+                                Swipe Amt (₹) *
+                              </label>
+                              {remainingMultipleSwipe > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setMcAmount(String(remainingMultipleSwipe))}
+                                  className="text-[10px] font-bold text-purple-700 hover:underline cursor-pointer"
+                                >
+                                  Fill
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="number"
+                              step="0.01"
+                              aria-label="Multi Card Swipe Amount"
+                              value={mcAmount}
+                              onChange={(e) => {
+                                setMcAmount(e.target.value);
+                                setMcError('');
+                              }}
+                              placeholder="e.g. 30000"
+                              className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleAddMultiCard}
+                            className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-extrabold transition cursor-pointer"
+                          >
+                            + Add Card
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Swipe Execution Mode (Single Swipe vs Multiple Swipes) + Save & Pause Buttons */}
+                <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="block text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                        Swipe Type &amp; Save to Wallet
+                      </span>
+                      <p className="text-[11px] text-slate-500">
+                        {cardMode === 'multiple'
+                          ? 'Multiple Cards enabled — swipes across cards are summed for one single customer payout.'
+                          : 'Choose Single Swipe or Multiple Swipes (same card limit split into smaller swipes).'}
+                      </p>
+                    </div>
+                    {cardMode === 'single' && (
                       <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
                         <button
                           type="button"
                           onClick={() => {
-                            if (savedSwipeTxId) return;
+                            if (!editingTx && savedSwipeTxId) return;
                             setSwipeMode('full');
                             setSwipeSplitError('');
+                            setEditingSplitIdx(null);
                           }}
-                          disabled={Boolean(savedSwipeTxId)}
+                          disabled={!editingTx && Boolean(savedSwipeTxId)}
                           className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
                             swipeMode === 'full'
                               ? 'bg-emerald-600 text-white shadow-2xs'
@@ -2619,12 +3195,12 @@ export default function TransactionsTable({
                         <button
                           type="button"
                           onClick={() => {
-                            if (canUnlockCustomerPayout) return;
+                            if (!editingTx && canUnlockCustomerPayout) return;
                             setSwipeMode('partial');
                             setSwipeSplitError('');
                             if (!swipeSplitGateway) setSwipeSplitGateway(paymentMode || 'BANKPAY');
                           }}
-                          disabled={Boolean(canUnlockCustomerPayout)}
+                          disabled={!editingTx && Boolean(canUnlockCustomerPayout)}
                           className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
                             swipeMode === 'partial'
                               ? 'bg-purple-600 text-white shadow-2xs'
@@ -2634,10 +3210,12 @@ export default function TransactionsTable({
                           🔁 Multiple Swipes
                         </button>
                       </div>
-                    </div>
+                    )}
+                  </div>
 
-                    {swipeMode === 'partial' && (
-                      <div className="bg-white border border-purple-200 rounded-xl p-3.5 space-y-3">
+                  {usesSwipeSplits && (
+                    <div className="bg-white border border-purple-200 rounded-xl p-3.5 space-y-3">
+                      {cardMode === 'single' && (
                         <div className="grid grid-cols-3 gap-2 text-center">
                           <div className="bg-slate-50 border border-slate-200 rounded-lg p-2">
                             <div className="text-[10px] font-bold uppercase text-slate-500">Principal Limit</div>
@@ -2660,118 +3238,222 @@ export default function TransactionsTable({
                             </div>
                           </div>
                         </div>
+                      )}
 
-                        {swipeSplitError && (
-                          <div className="bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold">
-                            ⚠️ {swipeSplitError}
-                          </div>
-                        )}
+                      {swipeSplitError && (
+                        <div className="bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold">
+                          ⚠️ {swipeSplitError}
+                        </div>
+                      )}
 
-                        {!canUnlockCustomerPayout && (
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
-                            <div>
-                              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                                Split Gateway
-                              </label>
-                              <select
-                                aria-label="Multiple Swipe Split Gateway"
-                                value={swipeSplitGateway}
-                                onChange={(e) => {
-                                  const nextGw = e.target.value;
-                                  setSwipeSplitGateway(nextGw);
-                                  const gwObj = (platformCharges || []).find(
-                                    (p) => String(p.name).trim().toUpperCase() === String(nextGw).trim().toUpperCase()
-                                  );
-                                  setSwipeSplitSubGateway(
-                                    gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0
-                                      ? gwObj.sub_gateways[0].name
-                                      : ''
-                                  );
-                                }}
-                                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
-                              >
-                                {platformOptions.map((gw) => (
-                                  <option key={gw} value={gw}>{gw}</option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div>
-                              <div className="flex items-center justify-between mb-1">
-                                <label className="block text-[10px] font-bold uppercase text-slate-600">
-                                  Swipe Split Amount (₹)
-                                </label>
-                                {remainingMultipleSwipe > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setSwipeDraftAmount(String(remainingMultipleSwipe))}
-                                    className="text-[10px] font-bold text-purple-700 hover:underline cursor-pointer"
-                                  >
-                                    Fill ₹{remainingMultipleSwipe.toLocaleString('en-IN')}
-                                  </button>
-                                )}
-                              </div>
-                              <input
-                                type="number"
-                                step="0.01"
-                                aria-label="Multiple Swipe Split Amount"
-                                value={swipeDraftAmount}
-                                onChange={(e) => {
-                                  setSwipeDraftAmount(e.target.value);
-                                  setSwipeSplitError('');
-                                }}
-                                placeholder="e.g. 50000"
-                                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold"
-                              />
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={handleAddMultipleSwipeSplit}
-                              className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-extrabold transition cursor-pointer"
+                      {cardMode === 'single' && (editingTx || !canUnlockCustomerPayout) && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                              Split Gateway
+                            </label>
+                            <select
+                              aria-label="Multiple Swipe Split Gateway"
+                              value={swipeSplitGateway}
+                              onChange={(e) => {
+                                const nextGw = e.target.value;
+                                setSwipeSplitGateway(nextGw);
+                                const gwObj = (platformCharges || []).find(
+                                  (p) => String(p.name).trim().toUpperCase() === String(nextGw).trim().toUpperCase()
+                                );
+                                setSwipeSplitSubGateway(
+                                  gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0
+                                    ? gwObj.sub_gateways[0].name
+                                    : ''
+                                );
+                              }}
+                              className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
                             >
-                              + Add Split
-                            </button>
+                              {platformOptions.map((gw) => (
+                                <option key={gw} value={gw}>{gw}</option>
+                              ))}
+                            </select>
                           </div>
-                        )}
 
-                        {swipeSplits.length > 0 && (
-                          <div className="space-y-1">
-                            {swipeSplits.map((sw, idx) => (
-                              <div
-                                key={sw.id || idx}
-                                className="flex items-center justify-between bg-purple-50 border border-purple-200 px-3 py-1.5 rounded-lg text-xs"
-                              >
-                                <span className="font-bold text-purple-950">
-                                  {idx + 1}. Swiped ₹{Number(sw.amount).toLocaleString('en-IN')} via {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}
-                                </span>
-                                {!canUnlockCustomerPayout && (
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="block text-[10px] font-bold uppercase text-slate-600">
+                                Swipe Split Amount (₹)
+                              </label>
+                              {remainingMultipleSwipe > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSwipeDraftAmount(String(remainingMultipleSwipe))}
+                                  className="text-[10px] font-bold text-purple-700 hover:underline cursor-pointer"
+                                >
+                                  Fill ₹{remainingMultipleSwipe.toLocaleString('en-IN')}
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="number"
+                              step="0.01"
+                              aria-label="Multiple Swipe Split Amount"
+                              value={swipeDraftAmount}
+                              onChange={(e) => {
+                                setSwipeDraftAmount(e.target.value);
+                                setSwipeSplitError('');
+                              }}
+                              placeholder="e.g. 50000"
+                              className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleAddMultipleSwipeSplit}
+                            className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-extrabold transition cursor-pointer"
+                          >
+                            + Add Split
+                          </button>
+                        </div>
+                      )}
+
+                      {swipeSplits.length > 0 && (
+                        <div className="space-y-1.5">
+                          {swipeSplits.map((sw, idx) => (
+                            <div
+                              key={sw.id || idx}
+                              className="bg-purple-50 border border-purple-200 px-3 py-2 rounded-lg text-xs"
+                            >
+                              {editingSplitIdx === idx ? (
+                                <div className="flex flex-wrap items-end gap-2">
+                                  {(cardMode === 'multiple' || sw.card_last4) && (
+                                    <>
+                                      <input
+                                        type="text"
+                                        maxLength={4}
+                                        aria-label="Edit Split Card Last 4"
+                                        value={editSplitLast4}
+                                        onChange={(e) => setEditSplitLast4(String(e.target.value || '').replace(/\D/g, '').slice(0, 4))}
+                                        placeholder="Last 4"
+                                        className="w-16 px-2 py-1 border border-slate-300 rounded text-xs font-mono font-bold bg-white"
+                                      />
+                                      <select
+                                        aria-label="Edit Split Bank"
+                                        value={editSplitBank}
+                                        onChange={(e) => setEditSplitBank(e.target.value)}
+                                        className="px-2 py-1 border border-slate-300 rounded text-xs font-bold bg-white"
+                                      >
+                                        <option value="HDFC">HDFC</option>
+                                        <option value="SBI">SBI</option>
+                                        <option value="ICICI">ICICI</option>
+                                        <option value="AXIS">AXIS</option>
+                                        <option value="KOTAK">KOTAK</option>
+                                        <option value="RBL">RBL</option>
+                                        <option value="YES">YES</option>
+                                        <option value="INDUSIND">INDUSIND</option>
+                                        <option value="FEDERAL">FEDERAL</option>
+                                        <option value="IDFC FIRST">IDFC FIRST</option>
+                                        <option value="OTHER">OTHER</option>
+                                      </select>
+                                      <input
+                                        type="text"
+                                        aria-label="Edit Split Card Variant"
+                                        value={editSplitVariant}
+                                        onChange={(e) => setEditSplitVariant(e.target.value)}
+                                        placeholder="Variant"
+                                        className="w-24 px-2 py-1 border border-slate-300 rounded text-xs bg-white"
+                                      />
+                                    </>
+                                  )}
+                                  <select
+                                    aria-label="Edit Split Gateway"
+                                    value={editSplitGateway}
+                                    onChange={(e) => setEditSplitGateway(e.target.value)}
+                                    className="px-2 py-1 border border-slate-300 rounded text-xs font-bold bg-white"
+                                  >
+                                    {platformOptions.map((gw) => (
+                                      <option key={gw} value={gw}>{gw}</option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    aria-label="Edit Split Amount"
+                                    value={editSplitAmount}
+                                    onChange={(e) => setEditSplitAmount(e.target.value)}
+                                    className="w-28 px-2 py-1 border border-slate-300 rounded text-xs font-bold bg-white"
+                                  />
                                   <button
                                     type="button"
-                                    onClick={() => handleRemoveMultipleSwipeSplit(idx)}
-                                    className="text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
+                                    onClick={() => handleSaveEditSplit(idx)}
+                                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold cursor-pointer"
                                   >
-                                    ✕ Remove
+                                    ✓ Update
                                   </button>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingSplitIdx(null)}
+                                    className="px-2 py-1 bg-slate-200 text-slate-700 rounded font-bold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-bold text-purple-950">
+                                    {idx + 1}.{' '}
+                                    {sw.card_last4
+                                      ? `${sw.bank_issuer || 'CARD'} [${sw.card_last4}]${sw.card_variant ? ` (${sw.card_variant})` : ''} — `
+                                      : ''}
+                                    Swiped ₹{Number(sw.amount).toLocaleString('en-IN')} via {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}
+                                  </span>
+                                  {(editingTx || !canUnlockCustomerPayout) && (
+                                    <div className="flex items-center space-x-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStartEditSplit(idx)}
+                                        className="text-indigo-700 hover:text-indigo-900 font-bold cursor-pointer"
+                                      >
+                                        ✏️ Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveMultipleSwipeSplit(idx)}
+                                        className="text-rose-600 hover:text-rose-800 font-bold cursor-pointer"
+                                      >
+                                        ✕ Remove
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
-                        {savedSwipeTxId && !isMultipleSwipeComplete && (
-                          <div className="bg-amber-50 border border-amber-300 text-amber-900 px-3 py-2 rounded-lg text-xs font-semibold">
-                            ⏳ Saved to Pending Transactions → <strong>Pending in Multiple Swipes</strong> (₹{totalSwipedInSplits.toLocaleString('en-IN')} swiped out of ₹{(parseFloat(principalAmount) || 0).toLocaleString('en-IN')}). Complete remaining ₹{remainingMultipleSwipe.toLocaleString('en-IN')} to unlock Customer Payout.
-                          </div>
-                        )}
-                      </div>
-                    )}
+                      {savedSwipeTxId && !isMultipleSwipeComplete && (
+                        <div className="bg-amber-50 border border-amber-300 text-amber-900 px-3 py-2 rounded-lg text-xs font-semibold">
+                          ⏳ Saved to Pending Transactions → <strong>Pending in Multiple Swipes</strong> (₹{totalSwipedInSplits.toLocaleString('en-IN')} swiped out of ₹{(parseFloat(principalAmount) || 0).toLocaleString('en-IN')}). Complete remaining ₹{remainingMultipleSwipe.toLocaleString('en-IN')} to unlock Customer Payout.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
+                  {!editingTx && (
                     <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
                       {walletCreditSummary && (
                         <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
                           ✓ Added ₹{Number(walletCreditSummary.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })} to {walletCreditSummary.gateway} Wallet
                         </span>
+                      )}
+                      {usesSwipeSplits && !canUnlockCustomerPayout && (
+                        <button
+                          type="button"
+                          data-testid="pause-swipe-to-pending-btn"
+                          onClick={handlePauseToPending}
+                          className="px-4 py-2.5 rounded-lg text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 shadow-2xs transition cursor-pointer"
+                          title="Pause and save this swipe to Pending Transactions so you can resume and edit it later"
+                        >
+                          ⏸️ Pause to Pending
+                        </button>
                       )}
                       <button
                         type="button"
@@ -2788,13 +3470,13 @@ export default function TransactionsTable({
                           ? 'Saving...'
                           : canUnlockCustomerPayout && !hasUnsavedSwipeChanges
                             ? '✓ Saved'
-                            : savedSwipeTxId && swipeMode === 'partial'
+                            : savedSwipeTxId && usesSwipeSplits
                               ? 'Update Splits'
                               : 'Save'}
                       </button>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
 
                 {/* Customer Payout Section (unlocked only after Save completes full limit, or when editing) */}
                 {canUnlockCustomerPayout && (
@@ -3203,8 +3885,8 @@ export default function TransactionsTable({
                 </button>
                 <button
                   type="submit"
-                  disabled={loading || !canUnlockCustomerPayout}
-                  title={!canUnlockCustomerPayout ? 'Complete Swipe Save to unlock Customer Payout' : undefined}
+                  disabled={loading || (!editingTx && !canUnlockCustomerPayout)}
+                  title={!editingTx && !canUnlockCustomerPayout ? 'Complete Swipe Save to unlock Customer Payout' : undefined}
                   className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold shadow-md transition duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {loading

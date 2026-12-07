@@ -23,6 +23,86 @@ const formatSavedAt = (raw) => {
   }
 };
 
+export function computePendingTransactionsSummary({
+  drafts = [],
+  transactions = [],
+  billingTransactions = [],
+  showBillingItems = false,
+}) {
+  const pendingMultipleSwipes = [];
+  const pendingCustomerPayouts = [];
+
+  (transactions || []).forEach((tx) => {
+    const splits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
+    const swipedTotal = splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+    const remainingSwipe =
+      splits.length > 0 ? Math.max(0, Number(tx.amount || 0) - swipedTotal) : 0;
+
+    if (splits.length > 0 && remainingSwipe > 0.01) {
+      pendingMultipleSwipes.push({
+        tx,
+        splitsCount: splits.length,
+        swipedTotal,
+        remainingSwipe,
+      });
+      return;
+    }
+
+    const pendingPayout = Number(tx.pending_customer_payout || 0);
+    if (pendingPayout > 0.01) {
+      pendingCustomerPayouts.push({ tx, pendingPayout });
+    }
+  });
+
+  const incompleteBills = showBillingItems
+    ? (billingTransactions || [])
+        .map((bill) => {
+          const pendingDue = Number(bill.pending_amount || 0);
+          const swipeSplits = Array.isArray(bill.swipe_splits) ? bill.swipe_splits : [];
+          const swipedPrincipal =
+            swipeSplits.length > 0
+              ? swipeSplits.reduce((acc, s) => {
+                  const amt = Number(s?.amount || 0);
+                  const isWc =
+                    Boolean(s?.with_charges) ||
+                    String(s?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
+                  if (!isWc) return acc + amt;
+                  if (s?.base_amount !== undefined && s?.base_amount !== null) {
+                    return acc + Number(s.base_amount || 0);
+                  }
+                  if (s?.cust_charge !== undefined && s?.cust_charge !== null) {
+                    return acc + Math.max(0, amt - Number(s.cust_charge || 0));
+                  }
+                  const r = Number(s?.cust_rate || 0) / 100;
+                  return acc + (r > 0 ? amt / (1 + r + r * r) : amt);
+                }, 0)
+              : Number(bill.total_swipe_amount || 0);
+          const rawRemainingSwipe = Math.max(
+            0,
+            Number(bill.total_bill_amount || 0) - swipedPrincipal
+          );
+          const remainingSwipe = bill.include_pending_swipe ? 0 : rawRemainingSwipe;
+          if (pendingDue <= 0.01 && remainingSwipe <= 0.01) return null;
+          return { bill, pendingDue, remainingSwipe };
+        })
+        .filter(Boolean)
+    : [];
+
+  const draftList = Array.isArray(drafts) ? drafts : [];
+  const totalPendingCount =
+    pendingMultipleSwipes.length +
+    pendingCustomerPayouts.length +
+    incompleteBills.length +
+    draftList.length;
+
+  return {
+    pendingMultipleSwipes,
+    pendingCustomerPayouts,
+    incompleteBills,
+    totalPendingCount,
+  };
+}
+
 export default function PendingTransactions({
   drafts = [],
   transactions = [],
@@ -38,73 +118,21 @@ export default function PendingTransactions({
   const [discardingKey, setDiscardingKey] = useState('');
   const showBillingItems = role !== 'staff' || Boolean(canAccessBilling);
 
-  const pendingMultipleSwipes = useMemo(() => {
-    return (transactions || [])
-      .map((tx) => {
-        const splits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
-        if (splits.length === 0) return null;
-        const swipedTotal = splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
-        const remainingSwipe = Math.max(0, Number(tx.amount || 0) - swipedTotal);
-        if (remainingSwipe <= 0.01) return null;
-        return {
-          tx,
-          splitsCount: splits.length,
-          swipedTotal,
-          remainingSwipe,
-        };
-      })
-      .filter(Boolean);
-  }, [transactions]);
-
-  const pendingCustomerPayouts = useMemo(() => {
-    return (transactions || [])
-      .map((tx) => {
-        const pendingPayout = Number(tx.pending_customer_payout || 0);
-        if (pendingPayout <= 0.01) return null;
-        const splits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
-        const swipedTotal = splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
-        const remainingSwipe =
-          splits.length > 0 ? Math.max(0, Number(tx.amount || 0) - swipedTotal) : 0;
-        if (remainingSwipe > 0.01) return null; // Shown under Pending Multiple Swipes until fully swiped
-        return { tx, pendingPayout };
-      })
-      .filter(Boolean);
-  }, [transactions]);
-
-  const incompleteBills = useMemo(() => {
-    if (!showBillingItems) return [];
-    return (billingTransactions || [])
-      .map((bill) => {
-        const pendingDue = Number(bill.pending_amount || 0);
-        const swipeSplits = Array.isArray(bill.swipe_splits) ? bill.swipe_splits : [];
-        const swipedPrincipal =
-          swipeSplits.length > 0
-            ? swipeSplits.reduce((acc, s) => {
-                const amt = Number(s?.amount || 0);
-                const isWc =
-                  Boolean(s?.with_charges) ||
-                  String(s?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
-                if (!isWc) return acc + amt;
-                if (s?.base_amount !== undefined && s?.base_amount !== null) {
-                  return acc + Number(s.base_amount || 0);
-                }
-                if (s?.cust_charge !== undefined && s?.cust_charge !== null) {
-                  return acc + Math.max(0, amt - Number(s.cust_charge || 0));
-                }
-                const r = Number(s?.cust_rate || 0) / 100;
-                return acc + (r > 0 ? amt / (1 + r + r * r) : amt);
-              }, 0)
-            : Number(bill.total_swipe_amount || 0);
-        const rawRemainingSwipe = Math.max(
-          0,
-          Number(bill.total_bill_amount || 0) - swipedPrincipal
-        );
-        const remainingSwipe = bill.include_pending_swipe ? 0 : rawRemainingSwipe;
-        if (pendingDue <= 0.01 && remainingSwipe <= 0.01) return null;
-        return { bill, pendingDue, remainingSwipe };
-      })
-      .filter(Boolean);
-  }, [billingTransactions, showBillingItems]);
+  const {
+    pendingMultipleSwipes,
+    pendingCustomerPayouts,
+    incompleteBills,
+    totalPendingCount,
+  } = useMemo(
+    () =>
+      computePendingTransactionsSummary({
+        drafts,
+        transactions,
+        billingTransactions,
+        showBillingItems,
+      }),
+    [drafts, transactions, billingTransactions, showBillingItems]
+  );
 
   const pendingBillPayDue = useMemo(
     () => incompleteBills.filter(({ pendingDue }) => pendingDue > 0.01),
@@ -208,12 +236,6 @@ export default function PendingTransactions({
           : 'transactions';
     onResume({ targetTab, draft });
   };
-
-  const totalPendingCount =
-    pendingMultipleSwipes.length +
-    pendingCustomerPayouts.length +
-    incompleteBills.length +
-    drafts.length;
 
   const pendingSummaryTotals = useMemo(() => {
     const multiSwipeRemaining = pendingMultipleSwipes.reduce(

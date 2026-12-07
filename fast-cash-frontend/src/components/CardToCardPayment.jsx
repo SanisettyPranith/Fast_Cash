@@ -980,7 +980,7 @@ export default function CardToCardPayment({
                   type="date"
                   aria-label="Filter C2C by Date"
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => setSelectedDate(e.target.value || todayStr)}
                   className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
                 />
                 {selectedDate !== todayStr && (
@@ -990,15 +990,6 @@ export default function CardToCardPayment({
                     className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
                   >
                     Today
-                  </button>
-                )}
-                {selectedDate && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDate('')}
-                    className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded cursor-pointer"
-                  >
-                    ✕ All Dates
                   </button>
                 )}
               </div>
@@ -1357,7 +1348,7 @@ export default function CardToCardPayment({
                   </div>
                 </div>
 
-                <div>
+                <div className={isAdmin ? '' : 'md:col-span-2'}>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Customer Charges (%) *</label>
                   <input
                     type="number"
@@ -1370,22 +1361,19 @@ export default function CardToCardPayment({
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Our Charges (%)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={ourChargeRate}
-                    onChange={(e) => {
-                      if (isAdmin) setOurChargeRate(e.target.value);
-                    }}
-                    readOnly={!isAdmin}
-                    placeholder="Auto from sub-gateway"
-                    className={`w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold ${
-                      !isAdmin ? 'bg-slate-100 text-slate-700 cursor-not-allowed' : ''
-                    }`}
-                  />
-                </div>
+                {isAdmin && (
+                  <div>
+                    <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Our Charges (%)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={ourChargeRate}
+                      onChange={(e) => setOurChargeRate(e.target.value)}
+                      placeholder="Auto from sub-gateway"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold"
+                    />
+                  </div>
+                )}
 
                 <div className="md:col-span-2 bg-blue-50 border border-blue-200 rounded-xl p-3">
                   <span className="text-[11px] font-extrabold uppercase text-blue-900 block">

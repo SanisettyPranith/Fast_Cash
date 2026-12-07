@@ -42,6 +42,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
   const [showAdminPasswordModal, setShowAdminPasswordModal] = useState(false);
   const [currentAdminPassword, setCurrentAdminPassword] = useState('admin123');
   const [adminPasswordValue, setAdminPasswordValue] = useState('');
+  const [adminRecoveryCode, setAdminRecoveryCode] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [showAdminModalPassword, setShowAdminModalPassword] = useState(false);
   const [adminSaveStatus, setAdminSaveStatus] = useState('');
@@ -64,6 +65,9 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
         .then((res) => {
           if (res.data?.password) {
             setCurrentAdminPassword(res.data.password);
+          }
+          if (res.data?.recovery_code !== undefined) {
+            setAdminRecoveryCode(res.data.recovery_code || '');
           }
         })
         .catch(() => {
@@ -284,6 +288,7 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
     try {
       await axios.post(`${API_BASE_URL}admin-password/`, {
         password: cleanPass,
+        recovery_code: adminRecoveryCode.trim(),
       });
       setCurrentAdminPassword(cleanPass);
       setAdminSaveStatus('✓ Master Admin password updated successfully!');
@@ -1243,6 +1248,22 @@ export default function ClientsManager({ directory = [], activeBranch = 'Vijayaw
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1">
                   You will need to use this new password on your next login as Administrator.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Recovery Code (For &quot;Forgot Password?&quot; on Login)
+                </label>
+                <input
+                  type="text"
+                  value={adminRecoveryCode}
+                  onChange={(e) => setAdminRecoveryCode(e.target.value)}
+                  placeholder="Optional secret code e.g. FC-9876"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Set a secret Recovery Code so you can reset your password from the Login page if forgotten.
                 </p>
               </div>
 

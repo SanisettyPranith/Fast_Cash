@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
-import { API_BASE_URL } from '../api';
+import { API_BASE_URL, resetAdminPassword } from '../api';
 
 export default function Login({ onLogin, onLoginSuccess }) {
   const [username, setUsername] = useState('');
@@ -10,6 +10,60 @@ export default function Login({ onLogin, onLoginSuccess }) {
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Forgot Admin Password modal state
+  const [showForgotModal, setShowForgotModal] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetStatus, setResetStatus] = useState({ type: '', text: '' });
+  const [resetLoading, setResetLoading] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
+  const handleResetAdminPassword = async (e) => {
+    e.preventDefault();
+    setResetStatus({ type: '', text: '' });
+    if (!recoveryCode.trim() || !resetNewPassword.trim()) {
+      setResetStatus({ type: 'error', text: 'Please enter both your Recovery Code and New Password.' });
+      return;
+    }
+    setResetLoading(true);
+    try {
+      const res = await resetAdminPassword({
+        recovery_code: recoveryCode.trim(),
+        new_password: resetNewPassword.trim(),
+      });
+      setResetStatus({
+        type: 'success',
+        text: res?.data?.detail || 'Admin password reset successfully! Sign in with your new password.',
+      });
+      setUsername('admin');
+      setPassword(resetNewPassword.trim());
+      setRecoveryCode('');
+      setResetNewPassword('');
+    } catch (err) {
+      const msg =
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Could not reset admin password. Check your Recovery Code or use the server command below.';
+      setResetStatus({ type: 'error', text: msg });
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
+  const handleCopyResetCmd = async () => {
+    const cmd = 'python manage.py reset_admin_password NewPassword123';
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(cmd);
+      }
+      setCopiedCmd(true);
+      setTimeout(() => setCopiedCmd(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const selectRole = (selectedRole) => {
     setRole(selectedRole);
@@ -297,13 +351,26 @@ export default function Login({ onLogin, onLoginSuccess }) {
                 <span>Remember this workstation</span>
               </label>
 
-              <button
-                type="button"
-                onClick={() => alert('For password reset, please contact your Fast Cash System Administrator.')}
-                className="text-indigo-600 hover:text-indigo-800 font-semibold"
-              >
-                Need help?
-              </button>
+              {role === 'admin' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetStatus({ type: '', text: '' });
+                    setShowForgotModal(true);
+                  }}
+                  className="text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
+                >
+                  Forgot Password?
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => alert('For password reset, please contact your Fast Cash System Administrator (Employee Management).')}
+                  className="text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
+                >
+                  Need help?
+                </button>
+              )}
             </div>
 
             <button
@@ -335,6 +402,110 @@ export default function Login({ onLogin, onLoginSuccess }) {
           </div>
         </div>
       </div>
+
+      {/* Forgot Admin Password Modal */}
+      {showForgotModal && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900">🔑 Forgot Admin Password?</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Reset the Administrator password using your Recovery Code or the 1-line server command.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowForgotModal(false)}
+                aria-label="Close Forgot Password modal"
+                className="text-slate-400 hover:text-slate-600 text-xl font-bold leading-none cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            {resetStatus.text && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold border ${
+                  resetStatus.type === 'success'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                }`}
+              >
+                {resetStatus.text}
+              </div>
+            )}
+
+            <form onSubmit={handleResetAdminPassword} className="space-y-3">
+              <div>
+                <label htmlFor="admin-recovery-code-input" className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                  Recovery Code *
+                </label>
+                <input
+                  id="admin-recovery-code-input"
+                  type="text"
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value)}
+                  placeholder="Enter your saved Admin Recovery Code"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500"
+                  required
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="admin-reset-new-password" className="block text-xs font-bold uppercase text-slate-700">
+                    New Admin Password *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPassword((v) => !v)}
+                    className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                  >
+                    {showResetPassword ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+                <input
+                  id="admin-reset-new-password"
+                  type={showResetPassword ? 'text' : 'password'}
+                  value={resetNewPassword}
+                  onChange={(e) => setResetNewPassword(e.target.value)}
+                  placeholder="Enter new admin password"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500"
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={resetLoading}
+                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-50"
+              >
+                {resetLoading ? 'Resetting...' : 'Reset Admin Password'}
+              </button>
+            </form>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+              <p className="text-[11px] font-bold uppercase text-slate-700">
+                No Recovery Code set? Reset via 1-Line Command:
+              </p>
+              <div className="flex items-center justify-between gap-2 bg-slate-900 text-emerald-300 px-3 py-2 rounded-lg text-[11px] font-mono overflow-x-auto">
+                <span className="truncate">python manage.py reset_admin_password NewPassword123</span>
+                <button
+                  type="button"
+                  onClick={handleCopyResetCmd}
+                  className="px-2 py-0.5 bg-slate-700 hover:bg-slate-600 text-white rounded text-[10px] font-bold shrink-0 cursor-pointer"
+                >
+                  {copiedCmd ? 'Copied!' : 'Copy'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Once signed in, click <strong>🔑 Change Password</strong> in the top bar (or <strong>Employee Management → Edit Admin Password</strong>) to change your password or set a Recovery Code anytime.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

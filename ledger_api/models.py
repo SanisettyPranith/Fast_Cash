@@ -16,10 +16,10 @@ class Transaction(models.Model):
     original_charges = models.DecimalField(max_digits=6, decimal_places=2, default=0.00, blank=True, null=True)
     platform_charge = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, blank=True, null=True)
     profit_made = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
-    bank_issuer = models.CharField(max_length=100, blank=True, default='')
+    bank_issuer = models.CharField(max_length=255, blank=True, default='')
     network = models.CharField(max_length=100, blank=True, default='')
-    card_variant = models.CharField(max_length=100, blank=True, default='')
-    last_4_digits = models.CharField(max_length=20, blank=True, default='')
+    card_variant = models.CharField(max_length=255, blank=True, default='')
+    last_4_digits = models.CharField(max_length=120, blank=True, default='')
     payout_dest = models.CharField(max_length=150, blank=True, default='')
     swipe_splits = models.JSONField(default=list, blank=True)
     payout_splits = models.JSONField(default=list, blank=True)
@@ -44,6 +44,7 @@ class Directory(models.Model):
     monthly_salary = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     trusted_device_id = models.CharField(max_length=128, blank=True, default='')
     device_bound_at = models.DateTimeField(null=True, blank=True)
+    recovery_code = models.CharField(max_length=128, blank=True, default='')
     can_access_billing = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
 
@@ -93,6 +94,7 @@ class BillingTransaction(models.Model):
     total_profit = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
     total_customer_charges = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
     charges_payment_mode = models.CharField(max_length=30, blank=True, default='')
+    charges_qr_account = models.CharField(max_length=255, blank=True, default='')
     include_pending_swipe = models.BooleanField(default=False)
 
     # Customer Payout from Website Wallet (Section 4)
@@ -407,6 +409,7 @@ class CustomerDebtPayment(models.Model):
     payment_date = models.DateField(default=datetime.date.today)
     payment_time = models.TimeField(default=datetime.time(9, 0))
     payment_mode = models.CharField(max_length=50, blank=True, default='CASH')
+    qr_account_details = models.CharField(max_length=255, blank=True, default='')
     remark = models.CharField(max_length=255, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
 

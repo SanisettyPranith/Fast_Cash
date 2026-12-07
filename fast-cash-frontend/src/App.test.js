@@ -2231,10 +2231,8 @@ test('TransactionsTable supports Gateway + Sub-Gateway auto-charges for Admin an
   expect(staffSubSelect).toHaveTextContent('E PAY BUSINESS (2.40%)');
   expect(screen.getByTestId('save-swipe-to-wallet-btn')).toHaveTextContent(/^Save$/i);
   expect(screen.queryByLabelText(/Payment Method/i)).not.toBeInTheDocument();
-  const staffOurChargeInput = screen.getByPlaceholderText(/e\.g\. 0\.80/i);
-  expect(staffOurChargeInput).toBeInTheDocument();
-  expect(staffOurChargeInput).toHaveAttribute('readonly');
-  expect(staffOurChargeInput.value).toBe('1.56');
+  expect(screen.queryByText(/Our \/ Original Charges/i)).not.toBeInTheDocument();
+  expect(screen.queryByPlaceholderText(/e\.g\. 0\.80/i)).not.toBeInTheDocument();
   expect(screen.queryByText(/Profit Made/i)).not.toBeInTheDocument();
 });
 
@@ -5359,6 +5357,202 @@ test('BillingManager Save persists include_pending_swipe and clears Left to Swip
     expect(screen.getByTestId('pending-bill-swipe-card')).toHaveTextContent('₹0.00');
   } finally {
     patchSpy.mockRestore();
+  }
+});
+
+test('1-7: QR account details, Team Lead no Clear All Filters, Pending count parity, Pause/Edit splits, Multiple Cards, and Admin Forgot Password', async () => {
+  const axios = require('axios');
+  const API = require('./api').default;
+  const QrManager = require('./components/QrManager').default;
+  const DebtsManager = require('./components/DebtsManager').default;
+  const Login = require('./components/Login').default;
+  const { computePendingTransactionsSummary } = require('./components/PendingTransactions');
+  const todayStr = getLocalTodayStr();
+
+  // Req 3: Team Lead does NOT see Clear All Filters (Show All Records) or All Dates button
+  const { unmount: unmountLead } = render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="team_lead"
+      currentUser="Kiran"
+      reloadData={jest.fn()}
+    />
+  );
+  expect(screen.queryByText(/Clear All Filters/i)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /All Dates/i })).not.toBeInTheDocument();
+  unmountLead();
+
+  // Req 4: computePendingTransactionsSummary excludes include_pending_swipe=true bills so Sidebar count matches PendingTransactions page
+  const pendingSummary = computePendingTransactionsSummary({
+    drafts: [{ draft_key: 'd1', branch: 'Vijayawada', status: 'PENDING' }, { draft_key: 'd2', branch: 'Vijayawada', status: 'PENDING' }],
+    transactions: [],
+    billingTransactions: [
+      { id: 1, total_bill_amount: '100000', pending_amount: '50000', total_swipe_amount: '0', swipe_splits: [] },
+      { id: 2, total_bill_amount: '50000', pending_amount: '0', total_swipe_amount: '25000', swipe_splits: [{ id: 1, amount: 25000 }] },
+      { id: 3, total_bill_amount: '40000', pending_amount: '0', total_swipe_amount: '30000', swipe_splits: [{ id: 2, amount: 30000 }], include_pending_swipe: true },
+    ],
+    showBillingItems: true,
+  });
+  expect(pendingSummary.totalPendingCount).toBe(4);
+
+  // Req 1: QrManager renders QR Account Details column from billing, debts, and manual inflows
+  const qrRes = {
+    data: {
+      wallet_scope: 'QR',
+      total_balance: 5000,
+      added_inflow: 0,
+      bill_qr_inflow: 2500,
+      debt_qr_inflow: 1500,
+      swipe_qr_debit: 0,
+      bill_qr_debit: 0,
+      debt_qr_payments: [
+        {
+          id: 901,
+          payment_date: todayStr,
+          staff_name: 'Nithin',
+          customer_name: 'Debt QR User',
+          customer_phone: '9988776655',
+          amount_paid: '1500.00',
+          payment_mode: 'CENTRAL_QR',
+          qr_account_details: 'SBI QR - 9988',
+        },
+      ],
+      recent_topups: [],
+    },
+  };
+  const getAxiosSpy = jest.spyOn(axios, 'get').mockResolvedValue(qrRes);
+  const getApiSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (String(url).includes('bank-accounts')) return Promise.resolve({ data: [] });
+    if (String(url).includes('debts/summary')) return Promise.resolve({ data: { customers: [], recent_payments: [] } });
+    return Promise.resolve(qrRes);
+  });
+
+  try {
+    const { unmount: unmountQr } = render(
+      <QrManager
+        transactions={[]}
+        billingTransactions={[
+          {
+            id: 902,
+            date: todayStr,
+            employee_name: 'Nithin',
+            customer_name: 'Bill QR User',
+            total_bill_amount: '50000.00',
+            total_customer_charges: '2500.00',
+            charges_payment_mode: 'CENTRAL_QR',
+            charges_qr_account: 'HDFC Business QR - 4455',
+          },
+        ]}
+        activeBranch="Vijayawada"
+        role="team_lead"
+        currentUser="Nithin"
+        reloadData={jest.fn()}
+      />
+    );
+    expect(screen.getByText(/QR Account Details/i)).toBeInTheDocument();
+    expect(screen.getByText(/HDFC Business QR - 4455/i)).toBeInTheDocument();
+    expect(await screen.findByText(/SBI QR - 9988/i)).toBeInTheDocument();
+    unmountQr();
+
+    // DebtsManager shows QR Account Details input when Central QR is selected
+    const { unmount: unmountDebts } = render(
+      <DebtsManager activeBranch="Vijayawada" role="staff" currentUser="Nithin" reloadData={jest.fn()} />
+    );
+    fireEvent.change(screen.getByLabelText(/Received Mode/i), { target: { value: 'CENTRAL_QR' } });
+    expect(screen.getByLabelText(/QR \/ Account Details \(Transferred To\)/i)).toBeInTheDocument();
+    unmountDebts();
+  } finally {
+    getAxiosSpy.mockRestore();
+    getApiSpy.mockRestore();
+  }
+
+  // Req 5 & 6: Multiple Cards (30k HDFC + 40k SBI = 70k single payout) & Pause to Pending + Edit Swipe Splits
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({ data: { id: 8801, settled_wallet_amount: 68800 } });
+  const getMultiSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: { found: false } });
+  const getMultiApiSpy = jest.spyOn(API, 'get').mockResolvedValue({ data: { total_balance: 50000, wallets: [] } });
+  try {
+    const { unmount: unmountMulti } = render(
+      <TransactionsTable
+        transactions={[
+          {
+            id: 575,
+            date: todayStr,
+            client_name: 'Nithin',
+            customer_name: 'Edit Split Cust',
+            title: '9876543210',
+            amount: '100000.00',
+            rate: '5.60',
+            payment_mode: 'N1 PAY',
+            bank_issuer: 'HDFC',
+            last_4_digits: '1234',
+            swipe_splits: [{ id: 1, gateway: 'N1 PAY', amount: 40000 }],
+          },
+        ]}
+        currentSheet="Vijayawada"
+        role="staff"
+        currentUser="Nithin"
+        reloadData={jest.fn()}
+      />
+    );
+
+    // Edit existing transaction shows editable swipe splits
+    fireEvent.click(screen.getByRole('button', { name: /Edit/i }));
+    expect(screen.getByText(/Swiped ₹40,000 via N1 PAY/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+
+    // Open New Swipe Entry -> Multiple Cards (30k HDFC + 40k SBI = 70k) -> Save unlocks single payout
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    fireEvent.change(screen.getByPlaceholderText(/10 digits/i), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Rajesh Kumar/i), { target: { value: 'Multi Card Cust' } });
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '2.00' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Multiple Cards/i }));
+    fireEvent.change(screen.getByLabelText(/Multi Card Last 4 Digits/i), { target: { value: '1111' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Bank Issuer/i), { target: { value: 'HDFC' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Swipe Amount/i), { target: { value: '30000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Card/i }));
+
+    fireEvent.change(screen.getByLabelText(/Multi Card Last 4 Digits/i), { target: { value: '2222' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Bank Issuer/i), { target: { value: 'SBI' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Swipe Amount/i), { target: { value: '40000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Card/i }));
+
+    expect(screen.getByDisplayValue('₹ 68600.00')).toBeInTheDocument();
+    expect(screen.getByTestId('pause-swipe-to-pending-btn')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('save-swipe-to-wallet-btn'));
+    await waitFor(() => expect(postSpy).toHaveBeenCalled());
+    const txPostCall = postSpy.mock.calls.find(([url]) => String(url).endsWith('/transactions/'));
+    expect(txPostCall).toBeDefined();
+    expect(txPostCall[1].amount).toBe(70000);
+    expect(txPostCall[1].swipe_splits).toHaveLength(2);
+    expect(await screen.findByText(/How Are You Paying the Customer\?/i)).toBeInTheDocument();
+    unmountMulti();
+  } finally {
+    postSpy.mockRestore();
+    getMultiSpy.mockRestore();
+    getMultiApiSpy.mockRestore();
+  }
+
+  // Req 7: Login screen shows Forgot Password? for Admin and submits recovery reset
+  const postApiSpy = jest.spyOn(API, 'post').mockResolvedValue({
+    data: { success: true, detail: 'Admin password reset successfully! You can now sign in with your new password.' },
+  });
+  try {
+    render(<Login onLogin={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Forgot Password\?/i }));
+    expect(screen.getByText(/Forgot Admin Password\?/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Recovery Code/i), { target: { value: 'FC-9999' } });
+    fireEvent.change(screen.getByLabelText(/New Admin Password/i), { target: { value: 'NewSecret2026' } });
+    fireEvent.click(screen.getByRole('button', { name: /Reset Admin Password/i }));
+    await waitFor(() => expect(postApiSpy).toHaveBeenCalledWith('admin-password/reset/', {
+      recovery_code: 'FC-9999',
+      new_password: 'NewSecret2026',
+    }));
+    expect(await screen.findByText(/Admin password reset successfully/i)).toBeInTheDocument();
+  } finally {
+    postApiSpy.mockRestore();
   }
 });
 

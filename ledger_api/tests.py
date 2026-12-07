@@ -2409,6 +2409,90 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
         self.assertEqual(fetched.status_code, status.HTTP_200_OK)
         self.assertTrue(fetched.data['include_pending_swipe'])
 
+    def test_qr_account_details_multicard_splits_and_admin_password_reset(self):
+        # 1. Billing & Debt QR account details persist
+        bill_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'date': str(datetime.date.today()),
+            'employee_name': 'Nithin',
+            'customer_name': 'QR Acc Cust',
+            'customer_phone': '9111222333',
+            'total_bill_amount': '20000.00',
+            'total_customer_charges': '500.00',
+            'charges_payment_mode': 'CENTRAL_QR',
+            'charges_qr_account': 'HDFC QR - FastCash',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(bill_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(bill_res.data['charges_qr_account'], 'HDFC QR - FastCash')
+
+        debt_res = self.client.post('/api/debts/record-payment/', {
+            'branch': 'Vijayawada',
+            'customer_name': 'QR Acc Cust',
+            'customer_phone': '9111222333',
+            'amount_paid': '500.00',
+            'payment_mode': 'CENTRAL_QR',
+            'qr_account_details': 'SBI QR - Branch 1',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(debt_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(debt_res.data['qr_account_details'], 'SBI QR - Branch 1')
+
+        # 2. Multi-card swipe splits preserve card_last4 & bank_issuer
+        multi_res = self.client.post('/api/transactions/', {
+            'date': str(datetime.date.today()),
+            'branch': 'Vijayawada',
+            'client_name': 'Nithin',
+            'customer_name': 'Multi Card User',
+            'title': '9111222333',
+            'amount': '70000.00',
+            'rate': '2.00',
+            'payment_mode': 'N1 PAY',
+            'bank_issuer': 'HDFC, SBI',
+            'last_4_digits': '1111, 2222',
+            'wallet_settled': True,
+            'swipe_splits': [
+                {'id': 1, 'gateway': 'N1 PAY', 'amount': 30000, 'card_last4': '1111', 'bank_issuer': 'HDFC', 'network': 'RUPAY'},
+                {'id': 2, 'gateway': 'N1 PAY', 'amount': 40000, 'card_last4': '2222', 'bank_issuer': 'SBI', 'network': 'VISA'},
+            ],
+        }, format='json', **self.admin_headers)
+        self.assertEqual(multi_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(multi_res.data['swipe_splits']), 2)
+        self.assertEqual(multi_res.data['swipe_splits'][0]['card_last4'], '1111')
+        self.assertEqual(multi_res.data['swipe_splits'][1]['bank_issuer'], 'SBI')
+
+        # 3. Admin password recovery code + reset + management command
+        set_rec = self.client.post('/api/admin-password/', {
+            'password': 'InitialAdminPass',
+            'recovery_code': 'FC-RECOVER-77',
+        }, format='json')
+        self.assertEqual(set_rec.status_code, status.HTTP_200_OK)
+        self.assertTrue(set_rec.data['has_recovery_code'])
+
+        bad_reset = self.client.post('/api/admin-password/reset/', {
+            'recovery_code': 'WRONG-CODE',
+            'new_password': 'Hacked',
+        }, format='json')
+        self.assertEqual(bad_reset.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        ok_reset = self.client.post('/api/admin-password/reset/', {
+            'recovery_code': 'FC-RECOVER-77',
+            'new_password': 'RecoveredAdmin2026',
+        }, format='json')
+        self.assertEqual(ok_reset.status_code, status.HTTP_200_OK)
+
+        login_after = self.client.post('/api/login/', {
+            'username': 'admin',
+            'password': 'RecoveredAdmin2026',
+        }, format='json')
+        self.assertEqual(login_after.status_code, status.HTTP_200_OK)
+
+        from django.core.management import call_command
+        call_command('reset_admin_password', 'CmdResetPass99')
+        login_cmd = self.client.post('/api/login/', {
+            'username': 'admin',
+            'password': 'CmdResetPass99',
+        }, format='json')
+        self.assertEqual(login_cmd.status_code, status.HTTP_200_OK)
+
 
 
 

@@ -1,6 +1,7 @@
 import datetime
 import io
 import csv
+import os
 import re
 import math
 import base64
@@ -437,7 +438,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 )
                 sp_dt = str(s.get('date') or fallback_dt).strip()
 
-                clean_swipe_splits.append({
+                split_entry = {
                     'id': sp_id if sp_id is not None else len(clean_swipe_splits) + 1,
                     'gateway': sp_gw,
                     'sub_gateway': sp_sub,
@@ -447,7 +448,11 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     'profit': float(sp_profit),
                     'settled_amount': float(sp_settled),
                     'date': sp_dt,
-                })
+                }
+                for card_key in ('card_last4', 'bank_issuer', 'network', 'card_variant'):
+                    if s.get(card_key):
+                        split_entry[card_key] = str(s.get(card_key)).strip()
+                clean_swipe_splits.append(split_entry)
                 total_swiped += sp_amt
                 total_profit += sp_profit
                 total_pg_fee += sp_fee
@@ -570,24 +575,37 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 enriched['payout_dest'] = ', '.join(dict.fromkeys(methods))
         tx = serializer.save(**enriched)
 
-        # Auto-save any new card (including another card from the same bank) onto RegisteredCustomer if matched by phone
+        # Auto-save any new card (including another card from the same bank or multi-card swipe splits) onto RegisteredCustomer if matched by phone
         try:
             import re
-            last4_clean = ''.join(c for c in str(tx.last_4_digits or '') if c.isdigit())[-4:]
-            bank_clean = str(tx.bank_issuer or '').strip().upper()
             phone_hay = f"{tx.title or ''} {tx.payout_dest or ''} {tx.source_id or ''}"
             phone_match = re.search(r'\b(\d{10})\b', phone_hay)
-            if len(last4_clean) == 4 and bank_clean and phone_match:
+            if phone_match:
                 reg_cust = RegisteredCustomer.objects.filter(phone=phone_match.group(1)).first()
-                if reg_cust and not reg_cust.cards.filter(last_4_digits__iexact=last4_clean).exists():
-                    RegisteredCustomerCard.objects.create(
-                        customer=reg_cust,
-                        bank_name=bank_clean,
-                        card_network=str(tx.network or 'RUPAY').strip().upper(),
-                        card_variant=str(tx.card_variant or '').strip(),
-                        last_4_digits=last4_clean,
-                        added_by=_resolve_session_staff_name(self.request),
-                    )
+                if reg_cust:
+                    cards_to_register = []
+                    for sw in (tx.swipe_splits if isinstance(tx.swipe_splits, list) else []):
+                        if isinstance(sw, dict) and sw.get('card_last4'):
+                            cards_to_register.append((
+                                sw.get('card_last4'),
+                                sw.get('bank_issuer'),
+                                sw.get('network'),
+                                sw.get('card_variant'),
+                            ))
+                    if not cards_to_register and tx.last_4_digits:
+                        cards_to_register.append((tx.last_4_digits, tx.bank_issuer, tx.network, tx.card_variant))
+                    for raw_l4, raw_bk, raw_net, raw_var in cards_to_register:
+                        last4_clean = ''.join(c for c in str(raw_l4 or '') if c.isdigit())[-4:]
+                        bank_clean = str(raw_bk or '').strip().upper()
+                        if len(last4_clean) == 4 and bank_clean and not reg_cust.cards.filter(last_4_digits__iexact=last4_clean).exists():
+                            RegisteredCustomerCard.objects.create(
+                                customer=reg_cust,
+                                bank_name=bank_clean,
+                                card_network=str(raw_net or 'RUPAY').strip().upper(),
+                                card_variant=str(raw_var or '').strip(),
+                                last_4_digits=last4_clean,
+                                added_by=_resolve_session_staff_name(self.request),
+                            )
         except Exception:
             pass
 
@@ -1871,7 +1889,7 @@ def my_permissions_view(request):
 @api_view(['GET', 'POST', 'PATCH'])
 def admin_password_view(request):
     """
-    Allows Admin to inspect and update their master login password.
+    Allows Admin to inspect and update their master login password and recovery code.
     """
     admin_rec = Directory.objects.filter(
         models.Q(username__iexact='admin') | models.Q(category__iexact='Admin')
@@ -1883,18 +1901,81 @@ def admin_password_view(request):
             'username': 'admin',
             'password': current_pwd,
             'is_customized': bool(admin_rec),
+            'has_recovery_code': bool(admin_rec and admin_rec.recovery_code),
+            'recovery_code': admin_rec.recovery_code if admin_rec else '',
             'name': admin_rec.name if admin_rec else 'Administrator',
         })
 
     new_password = str(request.data.get('new_password') or request.data.get('password') or '').strip()
-    if not new_password:
+    recovery_code = request.data.get('recovery_code')
+    if not new_password and recovery_code is None:
         return Response({'detail': 'New password cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
 
     if not admin_rec:
         admin_rec = Directory.objects.create(
             name='Administrator',
             username='admin',
+            password=new_password or 'admin123',
+            recovery_code=str(recovery_code or '').strip(),
+            category='Admin',
+            branch='Vijayawada',
+            is_active=True,
+        )
+    else:
+        if new_password:
+            admin_rec.password = new_password
+        if recovery_code is not None:
+            admin_rec.recovery_code = str(recovery_code).strip()
+        admin_rec.category = 'Admin'
+        admin_rec.save()
+
+    return Response({
+        'success': True,
+        'detail': 'Admin master password updated successfully.',
+        'username': 'admin',
+        'password': admin_rec.password,
+        'has_recovery_code': bool(admin_rec.recovery_code),
+        'recovery_code': admin_rec.recovery_code,
+    })
+
+
+@api_view(['POST'])
+def admin_password_reset_view(request):
+    """
+    Resets Admin master password from the Login screen using the configured Recovery Code
+    (either saved on the Admin record or ADMIN_RECOVERY_KEY env var).
+    """
+    provided_code = str(request.data.get('recovery_code') or '').strip()
+    new_password = str(request.data.get('new_password') or request.data.get('password') or '').strip()
+    if not provided_code:
+        return Response({'detail': 'Recovery Code is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not new_password:
+        return Response({'detail': 'New password cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    admin_rec = Directory.objects.filter(
+        models.Q(username__iexact='admin') | models.Q(category__iexact='Admin')
+    ).first()
+    env_code = os.environ.get('ADMIN_RECOVERY_KEY', '').strip()
+    saved_code = (admin_rec.recovery_code or '').strip() if admin_rec else ''
+
+    valid_codes = [c for c in (saved_code, env_code) if c]
+    if not valid_codes:
+        return Response(
+            {
+                'detail': 'No Recovery Code is set yet. Run "python manage.py reset_admin_password <new_password>" on the server terminal, then set a Recovery Code under Employee Management.'
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if provided_code not in valid_codes:
+        return Response({'detail': 'Invalid Recovery Code.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    if not admin_rec:
+        admin_rec = Directory.objects.create(
+            name='Administrator',
+            username='admin',
             password=new_password,
+            recovery_code=saved_code,
             category='Admin',
             branch='Vijayawada',
             is_active=True,
@@ -1906,9 +1987,7 @@ def admin_password_view(request):
 
     return Response({
         'success': True,
-        'detail': 'Admin master password updated successfully.',
-        'username': 'admin',
-        'password': admin_rec.password,
+        'detail': 'Admin password reset successfully! You can now sign in with your new password.',
     })
 
 
@@ -3019,6 +3098,7 @@ def gateway_wallet_topup_view(request):
     ifsc = str(request.data.get('ifsc_code') or '').strip().upper()
     holder = str(request.data.get('account_holder_name') or '').strip().upper()
     bank_nm = str(request.data.get('bank_name') or '').strip().upper()
+    qr_account_details = str(request.data.get('qr_account_details') or '').strip()
 
     bank_account_id = request.data.get('bank_account_id') or request.data.get('bank_account')
     if bank_account_id:
@@ -3030,6 +3110,9 @@ def gateway_wallet_topup_view(request):
         holder = bank_acc.account_holder_name
         bank_nm = bank_acc.bank_name
 
+    if wallet_scope == 'QR' and qr_account_details and not bank_nm:
+        bank_nm = qr_account_details
+
     default_note = 'Money Added to Wallet'
     if entry_type == 'DEDUCT':
         if bank_nm and acc_no:
@@ -3037,6 +3120,7 @@ def gateway_wallet_topup_view(request):
         else:
             default_note = 'Transferred to Bank Account'
 
+    store_account_meta = (entry_type == 'DEDUCT') or (wallet_scope == 'QR')
     entry = WalletLedgerEntry.objects.create(
         branch=branch_val,
         wallet_scope=wallet_scope,
@@ -3044,10 +3128,10 @@ def gateway_wallet_topup_view(request):
         entry_type=entry_type,
         amount=amt,
         bank_account=bank_acc,
-        account_no=acc_no if entry_type == 'DEDUCT' else '',
-        ifsc_code=ifsc if entry_type == 'DEDUCT' else '',
-        account_holder_name=holder if entry_type == 'DEDUCT' else '',
-        bank_name=bank_nm if entry_type == 'DEDUCT' else '',
+        account_no=acc_no if store_account_meta else '',
+        ifsc_code=ifsc if store_account_meta else '',
+        account_holder_name=holder if store_account_meta else '',
+        bank_name=bank_nm if store_account_meta else '',
         note=note or default_note,
         created_by=str(request.data.get('created_by') or username or role or '').strip(),
         date=date_val,
@@ -3481,6 +3565,7 @@ def record_debt_payment_view(request):
         payment_time = datetime.datetime.now().time().replace(microsecond=0)
 
     payment_mode = str(request.data.get('payment_mode') or 'CASH').strip().upper()
+    qr_account_details = str(request.data.get('qr_account_details') or '').strip()
     remark = str(request.data.get('remark') or '').strip()
     staff_name = _resolve_session_staff_name(request, fallback=request.data.get('staff_name'))
 
@@ -3498,6 +3583,7 @@ def record_debt_payment_view(request):
         payment_date=payment_date,
         payment_time=payment_time,
         payment_mode=payment_mode,
+        qr_account_details=qr_account_details,
         remark=remark,
     )
     return Response(CustomerDebtPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)

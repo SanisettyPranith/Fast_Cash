@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { API_BASE_URL, getGatewayWallets } from '../api';
+import { API_BASE_URL, getGatewayWallets, getBankAccounts } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
 const isWithChargesSwipe = (sw) =>
@@ -868,7 +868,7 @@ export default function BillingManager({
                   type="date"
                   aria-label="Filter by Date"
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => setSelectedDate(e.target.value || todayStr)}
                   className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
                 />
                 {selectedDate !== todayStr && (
@@ -879,16 +879,6 @@ export default function BillingManager({
                     title="Jump to today's bills"
                   >
                     Today
-                  </button>
-                )}
-                {selectedDate && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDate('')}
-                    className="ml-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
-                    title="Show all dates"
-                  >
-                    ✕ All Dates
                   </button>
                 )}
               </div>
@@ -1099,9 +1089,16 @@ export default function BillingManager({
                                 🌐 {swipeGatewayList || 'WEB GATEWAY'}
                               </span>
                             ) : mode === 'CENTRAL_QR' ? (
-                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-blue-100 text-blue-800 border border-blue-300">
-                                📱 CENTRAL QR
-                              </span>
+                              <div>
+                                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-blue-100 text-blue-800 border border-blue-300">
+                                  📱 CENTRAL QR
+                                </span>
+                                {item.charges_qr_account && (
+                                  <span className="block text-[9px] font-semibold text-blue-700 mt-0.5">
+                                    {item.charges_qr_account}
+                                  </span>
+                                )}
+                              </div>
                             ) : mode === 'CASH' ? (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">
                                 💵 CASH
@@ -1166,7 +1163,7 @@ export default function BillingManager({
                   <p className="text-xs mt-1">
                     Click &quot;+ New Billing Case&quot; above to record credit card bill payment and rolling entries.
                   </p>
-                  {(selectedDate || selectedYear !== 'ALL' || searchQuery || statusFilter !== 'ALL') && (
+                  {isAdmin && (selectedDate || selectedYear !== 'ALL' || searchQuery || statusFilter !== 'ALL') && (
                     <button
                       onClick={() => {
                         setSelectedDate('');
@@ -1178,6 +1175,18 @@ export default function BillingManager({
                     >
                       <span>✕</span>
                       <span>Clear All Filters (Show All {activeBranch} Records)</span>
+                    </button>
+                  )}
+                  {!isAdmin && (searchQuery || statusFilter !== 'ALL') && (
+                    <button
+                      onClick={() => {
+                        setSearchQuery('');
+                        setStatusFilter('ALL');
+                      }}
+                      className="mt-3 inline-flex items-center space-x-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold transition"
+                    >
+                      <span>✕</span>
+                      <span>Reset Search &amp; Status Filters</span>
                     </button>
                   )}
                 </td>
@@ -2347,6 +2356,22 @@ function EditBillingModal({
     }
     return item.charges_payment_mode || 'CASH';
   });
+  const [chargesQrAccount, setChargesQrAccount] = useState(item.charges_qr_account || '');
+  const [savedQrAccounts, setSavedQrAccounts] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getBankAccounts({ branch: item.branch || 'Vijayawada' })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.data)) {
+          setSavedQrAccounts(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [item.branch]);
   const [editingStep, setEditingStep] = useState(initialStep);
 
   useEffect(() => {
@@ -2524,6 +2549,7 @@ function EditBillingModal({
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         total_customer_charges: amtToSave,
         charges_payment_mode: newMode,
+        charges_qr_account: newMode === 'CENTRAL_QR' ? chargesQrAccount.trim() : '',
         include_pending_swipe: Boolean(swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01),
       });
       setSaveStatus('✓ Autosaved');
@@ -2813,6 +2839,7 @@ function EditBillingModal({
         swipe_splits: swipeSplits,
         total_customer_charges: finalChargesAmt,
         charges_payment_mode: finalChargesMode,
+        charges_qr_account: finalChargesMode === 'CENTRAL_QR' ? chargesQrAccount.trim() : '',
         include_pending_swipe: Boolean(swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01),
         cc_bank: bank.trim(),
         card_type: cardType,
@@ -3824,6 +3851,35 @@ function EditBillingModal({
                       📝 Debts
                     </button>
                   </div>
+                  {chargesPaymentMode === 'CENTRAL_QR' && (
+                    <div className="mt-2 bg-blue-50 border border-blue-200 rounded-xl p-2.5 space-y-1">
+                      <label htmlFor="billing-qr-account-input" className="block text-[11px] font-bold uppercase text-blue-900">
+                        QR Account Details (Transferred To) *
+                      </label>
+                      <input
+                        id="billing-qr-account-input"
+                        type="text"
+                        list="billing-qr-accounts-list"
+                        value={chargesQrAccount}
+                        onChange={(e) => setChargesQrAccount(e.target.value)}
+                        onBlur={() => {
+                          if (item?.id) {
+                            handleChargesPaymentModeChange('CENTRAL_QR');
+                          }
+                        }}
+                        placeholder="e.g. HDFC Business QR - A/c 1234 / PhonePe QR"
+                        className="w-full px-3 py-1.5 bg-white border border-blue-300 rounded-lg text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                      />
+                      <datalist id="billing-qr-accounts-list">
+                        {savedQrAccounts.map((acc) => (
+                          <option
+                            key={acc.id}
+                            value={`${acc.bank_name} - ${acc.account_no} (${acc.account_holder_name})`}
+                          />
+                        ))}
+                      </datalist>
+                    </div>
+                  )}
                   {chargesPaymentMode === 'DEBTS' && (
                     <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg mt-2">
                       📒 Saved to Debts page automatically for {customer || 'Customer'} ({phone || 'No Phone'})!

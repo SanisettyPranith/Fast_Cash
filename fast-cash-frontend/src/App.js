@@ -14,7 +14,7 @@ import ExpensesManager from './components/ExpensesManager';
 import CardToCardPayment from './components/CardToCardPayment';
 import DebtsManager from './components/DebtsManager';
 import RegistrationManager from './components/RegistrationManager';
-import PendingTransactions from './components/PendingTransactions';
+import PendingTransactions, { computePendingTransactionsSummary } from './components/PendingTransactions';
 import CashManager from './components/CashManager';
 import QrManager from './components/QrManager';
 import WalletToAccountManager from './components/WalletToAccountManager';
@@ -389,24 +389,16 @@ export default function App() {
     });
   }, [pendingDrafts, currentSheet, userRole, matchesLoggedInUser]);
 
-  const pendingTransactionsCount = useMemo(() => {
-    const incompleteSwipes = branchTransactions.filter((tx) => {
-      const pendingPay = Number(tx.pending_customer_payout || 0) > 0.01;
-      const splits = Array.isArray(tx.swipe_splits) ? tx.swipe_splits : [];
-      const swipedAmt = splits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
-      const pendingSwipe = splits.length > 0 && Number(tx.amount || 0) - swipedAmt > 0.01;
-      return pendingPay || pendingSwipe;
-    }).length;
-    const incompleteBills =
-      userRole !== 'staff' || canAccessBilling
-        ? branchBillingTransactions.filter((b) => {
-            const pendDue = Number(b.pending_amount || 0) > 0.01;
-            const pendSwipe = Math.max(0, Number(b.total_bill_amount || 0) - Number(b.total_swipe_amount || 0)) > 0.01;
-            return pendDue || pendSwipe;
-          }).length
-        : 0;
-    return branchPendingDrafts.length + incompleteSwipes + incompleteBills;
-  }, [branchPendingDrafts, branchTransactions, branchBillingTransactions, userRole, canAccessBilling]);
+  const pendingTransactionsCount = useMemo(
+    () =>
+      computePendingTransactionsSummary({
+        drafts: branchPendingDrafts,
+        transactions: branchTransactions,
+        billingTransactions: branchBillingTransactions,
+        showBillingItems: userRole !== 'staff' || canAccessBilling,
+      }).totalPendingCount,
+    [branchPendingDrafts, branchTransactions, branchBillingTransactions, userRole, canAccessBilling]
+  );
 
   const handleLogout = useCallback(() => {
     try {
