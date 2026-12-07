@@ -62,8 +62,9 @@ export function computeLocalSalarySummary(employee, monthStr, records = []) {
   const monthlySalary = Number(employee?.monthly_salary || 0);
   const perDaySalary = Number((monthlySalary / daysInMonth).toFixed(2));
   const halfDaySalary = Number((perDaySalary / 2).toFixed(2));
+  const paidFullDays = presentDays + holidayDays + weekOffDays;
   const earnedSalaryTillDate = Number(
-    (presentDays * perDaySalary + halfDays * halfDaySalary - debits + bonus + otWages).toFixed(2)
+    (paidFullDays * perDaySalary + halfDays * halfDaySalary - debits + bonus + otWages).toFixed(2)
   );
 
   return {

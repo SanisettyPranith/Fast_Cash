@@ -2492,6 +2492,175 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             'password': 'CmdResetPass99',
         }, format='json')
         self.assertEqual(login_cmd.status_code, status.HTTP_200_OK)
+        self.assertIn('token', login_cmd.data)
+
+    def test_qa_enhancements_slabs_reversals_cash_qr_payroll_comms_audit(self):
+        # 1. Non-admin blocked from /api/admin-password/ & staff blocked from /api/platform-charges/
+        lead_headers = {'HTTP_X_USER_ROLE': 'team_lead', 'HTTP_X_USER_BRANCH': 'Vijayawada', 'HTTP_X_USER_NAME': 'kiran'}
+        staff_headers = {'HTTP_X_USER_ROLE': 'staff', 'HTTP_X_USER_BRANCH': 'Vijayawada', 'HTTP_X_USER_NAME': 'nithin'}
+        self.assertEqual(self.client.get('/api/admin-password/', **lead_headers).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post('/api/admin-password/', {'password': 'x'}, format='json', **staff_headers).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            self.client.post('/api/platform-charges/', {'name': 'HACKGW', 'charge_value': 10}, format='json', **staff_headers).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # 2. Slab MDR & International Surcharge + Reversal zeroing profit & creating AuditLog
+        gw_res = self.client.post('/api/platform-charges/', {
+            'name': 'GLOBALPAY',
+            'charge_type': 'flat',
+            'charge_value': '20.00',
+            'sub_gateways': [{'name': 'STD', 'charge_percent': 1.50}],
+            'network_rates': {'AMEX': 2.50, 'INTERNATIONAL_SURCHARGE': 1.00},
+            'slab_rules': [{'min_amount': 50000, 'max_amount': 200000, 'extra_percent': 0.25, 'flat_fee': 10.00}],
+        }, format='json', **self.admin_headers)
+        self.assertEqual(gw_res.status_code, status.HTTP_201_CREATED)
+
+        tx_res = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Nithin',
+            'customer_name': 'Intl Swipe',
+            'payment_mode': 'GLOBALPAY',
+            'sub_gateway': 'STD',
+            'network': 'VISA',
+            'card_region': 'INTERNATIONAL',
+            'terminal_mode': 'TAP_NFC',
+            'amount': '100000.00',
+            'rate': '4.00',
+            'wallet_settled': True,
+        }, format='json', **staff_headers)
+        self.assertEqual(tx_res.status_code, status.HTTP_201_CREATED)
+        # 1.50 (STD) + 1.00 (INTL) + 0.25 (SLAB) = 2.75%; fee = 20 + 10 = 30
+        self.assertEqual(tx_res.data['original_charges'], '2.75')
+        self.assertEqual(tx_res.data['card_region'], 'INTERNATIONAL')
+        self.assertEqual(tx_res.data['terminal_mode'], 'TAP_NFC')
+
+        rev_res = self.client.post(f"/api/transactions/{tx_res.data['id']}/set-settlement/", {
+            'settlement_status': 'REVERSED',
+            'utr_reference': 'UTR-REV-101',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(rev_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(rev_res.data['settlement_status'], 'REVERSED')
+        self.assertEqual(rev_res.data['profit_made'], '0.00')
+        self.assertFalse(rev_res.data['wallet_settled'])
+
+        # 3. Utility Billing category & refund status
+        bill_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'employee_name': 'Kiran',
+            'customer_name': 'Utility Cust',
+            'customer_phone': '9988776655',
+            'bill_category': 'ELECTRICITY',
+            'biller_name': 'APSPDCL',
+            'consumer_id': 'SC-998811',
+            'billing_cycle': 'Dec 2026',
+            'receipt_ref': 'BBPS-1122',
+            'total_bill_amount': '5000.00',
+            'cc_last_4': '4321',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(bill_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(bill_res.data['bill_category'], 'ELECTRICITY')
+        self.assertEqual(bill_res.data['consumer_id'], 'SC-998811')
+
+        # 4. Expenses default PENDING for staff/team lead -> Admin approves -> deducts Cash Drawer
+        emp = Directory.objects.create(name='Nithin', username='nithin', branch='Vijayawada', category='Staff', monthly_salary='31000.00')
+        exp_res = self.client.post('/api/expenses/', {
+            'branch': 'Vijayawada',
+            'amount': '500.00',
+            'category': 'TRAVEL',
+            'payment_source': 'CASH_DRAWER',
+            'remark': 'Fuel',
+        }, format='json', **staff_headers)
+        self.assertEqual(exp_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(exp_res.data['status'], 'PENDING')
+        app_exp = self.client.post(f"/api/expenses/{exp_res.data['id']}/set-status/", {'status': 'APPROVED'}, format='json', **self.admin_headers)
+        self.assertEqual(app_exp.status_code, status.HTTP_200_OK)
+        self.assertEqual(app_exp.data['status'], 'APPROVED')
+
+        # Debt cash inflow + Cash Shift Close variance + QR UTR reconcile
+        self.client.post('/api/debts/record-payment/', {
+            'branch': 'Vijayawada',
+            'customer_name': 'Debt User',
+            'customer_phone': '9123456780',
+            'amount_paid': '2000.00',
+            'payment_mode': 'CASH',
+            'payment_date': str(datetime.date.today()),
+        }, format='json', **staff_headers)
+        cash_w = self.client.get(f'/api/gateway-wallets/?branch=Vijayawada&wallet_scope=CASH&date={datetime.date.today()}', **self.admin_headers)
+        self.assertEqual(cash_w.data['debt_cash_inflow'], 2000.0)
+        self.assertEqual(cash_w.data['expense_cash_debit'], 500.0)
+        self.assertEqual(cash_w.data['total_balance'], 1500.0)
+
+        shift_res = self.client.post('/api/cash-shifts/', {
+            'branch': 'Vijayawada',
+            'opening_balance': '0.00',
+            'expected_closing': '1500.00',
+            'physical_counted': '1400.00',
+            'remarks': '₹100 short',
+        }, format='json', **staff_headers)
+        self.assertEqual(shift_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(shift_res.data['status'], 'VARIANCE_ALERT')
+        self.assertEqual(shift_res.data['variance'], '-100.00')
+
+        qr_top = self.client.post('/api/gateway-wallets/topup/', {
+            'branch': 'Vijayawada',
+            'wallet_scope': 'QR',
+            'gateway': 'CENTRAL_QR',
+            'entry_type': 'ADD',
+            'amount': '3000.00',
+            'qr_account_details': 'HDFC QR',
+        }, format='json', **staff_headers)
+        self.assertEqual(qr_top.data['reconciliation_status'], 'PENDING')
+        rec_res = self.client.post(f"/api/wallet-ledger/{qr_top.data['id']}/reconcile/", {
+            'reconciliation_status': 'MATCHED',
+            'utr_reference': 'UTR654321',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(rec_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(rec_res.data['reconciled'])
+
+        # 5. Salary Payout generation (with paid HOLIDAY) & payout + Consolidated Profit Report
+        AttendanceRecord.objects.create(employee=emp, branch='Vijayawada', date=datetime.date(2026, 12, 1), status='PRESENT')
+        AttendanceRecord.objects.create(employee=emp, branch='Vijayawada', date=datetime.date(2026, 12, 2), status='HOLIDAY')
+        gen_sal = self.client.post('/api/salary-payouts/generate-month/', {
+            'branch': 'Vijayawada',
+            'month': '2026-12',
+            'commission_percent': 0,
+        }, format='json', **self.admin_headers)
+        self.assertEqual(gen_sal.status_code, status.HTTP_200_OK)
+        nithin_row = next(r for r in gen_sal.data if r['employee_name'] == 'Nithin')
+        self.assertEqual(nithin_row['base_earned'], '2000.00')
+        pay_sal = self.client.post(f"/api/salary-payouts/{nithin_row['id']}/record-payment/", {
+            'amount': '1000.00',
+            'payment_mode': 'CASH',
+            'paid_date': str(datetime.date.today()),
+        }, format='json', **self.admin_headers)
+        self.assertEqual(pay_sal.status_code, status.HTTP_200_OK)
+        self.assertEqual(pay_sal.data['payout_status'], 'PARTIAL')
+
+        pnl_res = self.client.get('/api/profit-report/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(pnl_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(pnl_res.data['total_expenses'], 500.0)
+        self.assertEqual(pnl_res.data['total_salaries_paid'], 1000.0)
+
+        # 6. Communications + AuditLog
+        msg_res = self.client.post('/api/messages/', {
+            'branch': 'Vijayawada',
+            'message_type': 'CLARIFICATION',
+            'recipient_role': 'TEAM_LEAD',
+            'subject': 'Need approval #1',
+            'body': 'Customer waiting',
+            'requires_ack': True,
+        }, format='json', **staff_headers)
+        self.assertEqual(msg_res.status_code, status.HTTP_201_CREATED)
+        ack_res = self.client.post(f"/api/messages/{msg_res.data['id']}/acknowledge/", {}, format='json', **lead_headers)
+        self.assertEqual(ack_res.status_code, status.HTTP_200_OK)
+        self.assertIn('kiran', ack_res.data['acknowledged_by'])
+        rep_res = self.client.post(f"/api/messages/{msg_res.data['id']}/reply/", {'text': 'Approved now'}, format='json', **lead_headers)
+        self.assertEqual(len(rep_res.data['replies']), 1)
+
+        audit_res = self.client.get('/api/audit-logs/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(audit_res.status_code, status.HTTP_200_OK)
+        self.assertGreater(len(audit_res.data), 0)
 
 
 

@@ -16,6 +16,10 @@ from .models import (
     RegisteredCustomer,
     RegisteredCustomerCard,
     PendingTransactionDraft,
+    CashShiftClose,
+    SalaryPayout,
+    InternalMessage,
+    AuditLog,
 )
 
 
@@ -82,6 +86,7 @@ class DirectorySerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         role, req_username = _requester_meta(self.context)
         if role in ('staff', 'team_lead'):
+            data.pop('recovery_code', None)
             own_user = (instance.username or '').strip().lower()
             own_name = (instance.name or '').strip().lower()
             req_clean = (req_username or '').strip().lower()
@@ -121,6 +126,46 @@ class PlatformChargeSerializer(serializers.ModelSerializer):
                 'name': name,
                 'charge_percent': round(pct, 4),
             })
+        return cleaned
+
+    def validate_slab_rules(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise serializers.ValidationError("slab_rules must be a list.")
+        cleaned = []
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            try:
+                min_amt = float(item.get('min_amount', 0) or 0)
+                max_amt = float(item.get('max_amount', 0) or 0)
+                extra_pct = float(item.get('extra_percent', 0) or 0)
+                flat_fee = float(item.get('flat_fee', 0) or 0)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError("Invalid numeric values in slab_rules.")
+            cleaned.append({
+                'min_amount': round(max(0.0, min_amt), 2),
+                'max_amount': round(max(0.0, max_amt), 2),
+                'extra_percent': round(extra_pct, 4),
+                'flat_fee': round(flat_fee, 2),
+            })
+        return cleaned
+
+    def validate_network_rates(self, value):
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("network_rates must be an object.")
+        cleaned = {}
+        for k, v in value.items():
+            key = str(k or '').strip().upper()
+            if not key or v in ('', None):
+                continue
+            try:
+                cleaned[key] = round(float(v), 4)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError(f"Invalid rate for network '{key}'.")
         return cleaned
 
 
@@ -383,6 +428,35 @@ class RegisteredCustomerSerializer(serializers.ModelSerializer):
 class PendingTransactionDraftSerializer(serializers.ModelSerializer):
     class Meta:
         model = PendingTransactionDraft
+        fields = '__all__'
+
+
+class CashShiftCloseSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CashShiftClose
+        fields = '__all__'
+
+
+class SalaryPayoutSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source='employee.name', read_only=True)
+    employee_username = serializers.CharField(source='employee.username', read_only=True)
+    employee_category = serializers.CharField(source='employee.category', read_only=True)
+
+    class Meta:
+        model = SalaryPayout
+        fields = '__all__'
+
+
+class InternalMessageSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InternalMessage
+        fields = '__all__'
+        read_only_fields = ('sender_name', 'sender_role', 'acknowledged_by', 'replies', 'created_at', 'updated_at')
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AuditLog
         fields = '__all__'
 
 

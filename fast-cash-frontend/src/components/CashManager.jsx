@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { getGatewayWallets, topUpGatewayWallet } from '../api';
+import { getGatewayWallets, topUpGatewayWallet, getCashShifts, createCashShiftClose } from '../api';
 
 const EMPTY_LIST = [];
 
@@ -189,7 +189,15 @@ export default function CashManager({
   const [savingInflow, setSavingInflow] = useState(false);
   const [inflowError, setInflowError] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [shiftHistory, setShiftHistory] = useState([]);
+  const [showShiftModal, setShowShiftModal] = useState(false);
+  const [physicalCounted, setPhysicalCounted] = useState('');
+  const [openingCashInput, setOpeningCashInput] = useState('');
+  const [shiftNotes, setShiftNotes] = useState('');
+  const [savingShift, setSavingShift] = useState(false);
 
+  const isAdmin = (role || '').toLowerCase() === 'admin';
+  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
   const canAccessBilling = role !== 'staff';
 
   useEffect(() => {
@@ -209,6 +217,14 @@ export default function CashManager({
         }
       } catch {
         if (!cancelled) setServerTotals(null);
+      }
+      try {
+        const shiftRes = await getCashShifts({ branch: activeBranch });
+        if (!cancelled && Array.isArray(shiftRes?.data)) {
+          setShiftHistory(shiftRes.data);
+        }
+      } catch {
+        // ignore if offline / mocked
       }
     };
     loadCashWallet();
@@ -235,9 +251,42 @@ export default function CashManager({
       : localSummary.cashWalletBalance;
 
   const effectiveInflow =
-    serverTotals && (Number(serverTotals.added_inflow || 0) + Number(serverTotals.bill_cash_inflow || 0) !== 0 || localSummary.totalInflow === 0)
-      ? Number((Number(serverTotals.added_inflow || 0) + Number(serverTotals.bill_cash_inflow || 0)).toFixed(2))
+    serverTotals && (Number(serverTotals.added_inflow || 0) + Number(serverTotals.bill_cash_inflow || 0) + Number(serverTotals.debt_cash_inflow || 0) !== 0 || localSummary.totalInflow === 0)
+      ? Number((Number(serverTotals.added_inflow || 0) + Number(serverTotals.bill_cash_inflow || 0) + Number(serverTotals.debt_cash_inflow || 0)).toFixed(2))
       : localSummary.totalInflow;
+
+  const effectiveDebtCashInflow = Number(serverTotals?.debt_cash_inflow || 0);
+  const effectiveExpenseAndSalaryCashDebit = Number((Number(serverTotals?.expense_cash_debit || 0) + Number(serverTotals?.salary_cash_debit || 0)).toFixed(2));
+
+  const handleSaveShiftClose = async (e) => {
+    e.preventDefault();
+    const counted = parseFloat(physicalCounted);
+    if (isNaN(counted) || counted < 0) {
+      alert('Please enter a valid physical cash count (₹0 or above).');
+      return;
+    }
+    setSavingShift(true);
+    try {
+      await createCashShiftClose({
+        branch: activeBranch || 'Vijayawada',
+        shift_date: dateFilter || todayStr,
+        opening_balance: parseFloat(openingCashInput) || 0,
+        expected_closing: effectiveBalance,
+        physical_counted: counted,
+        closed_by: currentUser || role,
+        remarks: shiftNotes.trim(),
+      });
+      setShowShiftModal(false);
+      setPhysicalCounted('');
+      setShiftNotes('');
+      setRefreshTick((t) => t + 1);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      alert(err?.response?.data?.detail || 'Could not record cash shift reconciliation.');
+    } finally {
+      setSavingShift(false);
+    }
+  };
 
   const effectiveSwipeDebit =
     serverTotals && (Number(serverTotals.swipe_cash_debit || 0) !== 0 || localSummary.swipeCashDebit === 0)
@@ -304,19 +353,33 @@ export default function CashManager({
             Tracks cash inflows, physical cash paid to customers from Credit Swipe, and cash transactions from Bill Payments.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setInflowType('ADD');
-            setInflowAmount('');
-            setInflowNote('');
-            setInflowError('');
-            setShowInflowModal(true);
-          }}
-          className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer"
-        >
-          + Add Cash Inflow
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setOpeningCashInput(String(shiftHistory[0]?.physical_counted ?? 0));
+              setPhysicalCounted(String(effectiveBalance));
+              setShiftNotes('');
+              setShowShiftModal(true);
+            }}
+            className="px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-extrabold transition cursor-pointer"
+          >
+            🧾 Close Shift &amp; Reconcile Cash
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInflowType('ADD');
+              setInflowAmount('');
+              setInflowNote('');
+              setInflowError('');
+              setShowInflowModal(true);
+            }}
+            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer"
+          >
+            + Add Cash Inflow
+          </button>
+        </div>
       </div>
 
       {/* KPI Summary Cards */}
@@ -337,13 +400,13 @@ export default function CashManager({
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
           <p className="text-[11px] font-bold uppercase text-slate-500">Total Cash Inflow</p>
           <p className="text-2xl font-black text-indigo-700 mt-1">+{formatINR(effectiveInflow)}</p>
-          <p className="text-[11px] text-slate-500 mt-1">Added Cash Inflow + Bill Cash Charges</p>
+          <p className="text-[11px] text-slate-500 mt-1">Added + Bill Charges + Debt Cash ({formatINR(effectiveDebtCashInflow)})</p>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
           <p className="text-[11px] font-bold uppercase text-slate-500">Swipe Cash Debited (Customer Payout)</p>
           <p className="text-2xl font-black text-rose-700 mt-1">-{formatINR(effectiveSwipeDebit)}</p>
-          <p className="text-[11px] text-slate-500 mt-1">Debited when customer is paid by Cash</p>
+          <p className="text-[11px] text-slate-500 mt-1">Expenses &amp; Salary Cash Out: {formatINR(effectiveExpenseAndSalaryCashDebit)}</p>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
@@ -496,6 +559,114 @@ export default function CashManager({
           </p>
         )}
       </div>
+
+      {/* Cash Shift Reconciliation History */}
+      {shiftHistory.length > 0 && (
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-3">
+          <h4 className="text-sm font-extrabold uppercase tracking-wider text-slate-800">
+            🧾 Drawer Shift Close &amp; Variance Log
+          </h4>
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-100 text-slate-700 uppercase text-[10px]">
+                <tr>
+                  <th className="p-2.5">Date</th>
+                  <th className="p-2.5 text-right">Opening</th>
+                  <th className="p-2.5 text-right">Expected Closing</th>
+                  <th className="p-2.5 text-right">Physical Counted</th>
+                  <th className="p-2.5 text-right">Variance</th>
+                  <th className="p-2.5">Status</th>
+                  <th className="p-2.5">Closed By</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {shiftHistory.slice(0, 10).map((sh) => (
+                  <tr key={sh.id} className="hover:bg-slate-50">
+                    <td className="p-2.5 font-mono">{sh.shift_date}</td>
+                    <td className="p-2.5 text-right">{formatINR(sh.opening_balance)}</td>
+                    <td className="p-2.5 text-right">{formatINR(sh.expected_closing)}</td>
+                    <td className="p-2.5 text-right font-bold">{formatINR(sh.physical_counted)}</td>
+                    <td className={`p-2.5 text-right font-black ${Number(sh.variance) === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {Number(sh.variance) > 0 ? '+' : ''}{formatINR(sh.variance)}
+                    </td>
+                    <td className="p-2.5">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${sh.status === 'VARIANCE_ALERT' ? 'bg-rose-50 text-rose-700 border-rose-300' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
+                        {sh.status === 'VARIANCE_ALERT' ? '⚠️ Variance Alert' : '✓ Matched'}
+                      </span>
+                    </td>
+                    <td className="p-2.5">{sh.closed_by || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Cash Shift Close Modal */}
+      {showShiftModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h4 className="text-base font-bold text-slate-900">🧾 Cash Drawer Shift Reconciliation</h4>
+              <button type="button" onClick={() => setShowShiftModal(false)} className="text-slate-400 hover:text-slate-600 text-xl font-bold leading-none">&times;</button>
+            </div>
+            <form onSubmit={handleSaveShiftClose} className="space-y-3">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-600">Expected Drawer Balance:</span>
+                <span className="font-black text-indigo-700 text-sm">{formatINR(effectiveBalance)}</span>
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Opening Cash Float (₹)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={openingCashInput}
+                  onChange={(e) => setOpeningCashInput(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="physicalCashCountedInput" className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                  Physical Cash Counted in Drawer (₹) *
+                </label>
+                <input
+                  id="physicalCashCountedInput"
+                  aria-label="Physical Cash Counted"
+                  type="number"
+                  step="0.01"
+                  value={physicalCounted}
+                  onChange={(e) => setPhysicalCounted(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
+                  required
+                />
+                {physicalCounted !== '' && (
+                  <p className={`text-xs font-bold mt-1 ${Math.abs((parseFloat(physicalCounted) || 0) - effectiveBalance) <= 1 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    Variance: {(parseFloat(physicalCounted) - effectiveBalance) >= 0 ? '+' : ''}
+                    {formatINR((parseFloat(physicalCounted) || 0) - effectiveBalance)}
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Denomination / Handover Remarks</label>
+                <input
+                  type="text"
+                  value={shiftNotes}
+                  onChange={(e) => setShiftNotes(e.target.value)}
+                  placeholder="e.g. 500x100 + 200x50, handed over to Team Lead"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button type="button" onClick={() => setShowShiftModal(false)} className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-bold text-slate-700">Cancel</button>
+                <button type="submit" disabled={savingShift} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-extrabold disabled:opacity-50">
+                  {savingShift ? 'Saving...' : 'Confirm Shift Close'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Add Cash Inflow Modal */}
       {showInflowModal && (

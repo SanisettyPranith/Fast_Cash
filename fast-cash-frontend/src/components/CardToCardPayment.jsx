@@ -9,6 +9,7 @@ import {
   discardPendingDraft,
   saveLocalPendingDraft,
   removeLocalPendingDraft,
+  setCardToCardSettlement,
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
@@ -1089,6 +1090,28 @@ export default function CardToCardPayment({
                     )}
                     <button
                       type="button"
+                      onClick={async () => {
+                        const cur = String(rec.settlement_status || 'SETTLED').toUpperCase();
+                        const next = cur === 'SETTLED' ? 'REVERSED' : 'SETTLED';
+                        if (!window.confirm(`Mark C2C #${rec.id} as ${next}?`)) return;
+                        try {
+                          await setCardToCardSettlement(rec.id, { settlement_status: next });
+                          if (reloadData) await reloadData();
+                        } catch (err) {
+                          alert(err?.response?.data?.detail || 'Failed to update settlement status.');
+                        }
+                      }}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                        ['FAILED', 'REVERSED', 'CHARGEBACK'].includes(String(rec.settlement_status || '').toUpperCase())
+                          ? 'bg-rose-50 text-rose-700 border-rose-300'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                      title="Toggle C2C Settlement Status"
+                    >
+                      {rec.settlement_status || 'SETTLED'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEditModal(rec)}
                       className="text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 px-2 py-1 rounded text-xs font-semibold cursor-pointer"
                       title="Edit Card to Card Payment"
@@ -1218,6 +1241,7 @@ export default function CardToCardPayment({
                       <option value="VISA">VISA</option>
                       <option value="MASTER">MASTER</option>
                       <option value="AMEX">AMEX</option>
+                      <option value="DINERS">DINERS</option>
                     </select>
                     <input
                       type="text"
@@ -1335,6 +1359,7 @@ export default function CardToCardPayment({
                       <option value="MASTER">MASTER</option>
                       <option value="RUPAY">RUPAY</option>
                       <option value="AMEX">AMEX</option>
+                      <option value="DINERS">DINERS</option>
                     </select>
                     <input
                       type="text"

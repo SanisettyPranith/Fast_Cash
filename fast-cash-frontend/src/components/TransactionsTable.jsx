@@ -8,6 +8,7 @@ import {
   discardPendingDraft,
   saveLocalPendingDraft,
   removeLocalPendingDraft,
+  setTransactionSettlement,
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import { computeCashLedgerSummary } from './CashManager';
@@ -138,6 +139,9 @@ export default function TransactionsTable({
   const [bankIssuer, setBankIssuer] = useState('HDFC');
   const [network, setNetwork] = useState('RUPAY');
   const [cardVariant, setCardVariant] = useState('');
+  const [cardRegion, setCardRegion] = useState('DOMESTIC');
+  const [terminalMode, setTerminalMode] = useState('POS_SWIPE');
+  const [utrReference, setUtrReference] = useState('');
   const [last4Digits, setLast4Digits] = useState('');
   const [payoutDest, setPayoutDest] = useState('');
   const [isVerified, setIsVerified] = useState(true);
@@ -617,6 +621,9 @@ export default function TransactionsTable({
     setBankIssuer('HDFC');
     setNetwork('RUPAY');
     setCardVariant('');
+    setCardRegion('DOMESTIC');
+    setTerminalMode('POS_SWIPE');
+    setUtrReference('');
     setLookupFeedback(null);
     setCustomerSavedCards([]);
     setIsAddingNewCard(false);
@@ -931,6 +938,9 @@ export default function TransactionsTable({
     setBankIssuer('HDFC');
     setNetwork('RUPAY');
     setCardVariant('');
+    setCardRegion('DOMESTIC');
+    setTerminalMode('POS_SWIPE');
+    setUtrReference('');
     setIsVerified(true);
     setLookupFeedback(null);
     setCustomerSavedCards([]);
@@ -1024,6 +1034,9 @@ export default function TransactionsTable({
     setBankIssuer(tx.bank_issuer || 'HDFC');
     setNetwork(tx.network || 'RUPAY');
     setCardVariant(tx.card_variant || '');
+    setCardRegion(tx.card_region || 'DOMESTIC');
+    setTerminalMode(tx.terminal_mode || 'POS_SWIPE');
+    setUtrReference(tx.utr_reference || '');
     setPayoutDest(tx.payout_dest || '');
     setIsVerified(tx.is_verified !== false);
 
@@ -1367,6 +1380,9 @@ export default function TransactionsTable({
       bank_issuer: derivedBankIssuer,
       network: derivedNetwork,
       card_variant: derivedVariant,
+      card_region: cardRegion || 'DOMESTIC',
+      terminal_mode: terminalMode || 'POS_SWIPE',
+      utr_reference: String(utrReference || '').trim(),
       last_4_digits: derivedLast4,
       payout_dest: payoutDest || '',
       wallet_settled: true,
@@ -2013,6 +2029,21 @@ export default function TransactionsTable({
     }
   };
 
+  const handleToggleSettlement = async (tx) => {
+    const currentSt = String(tx.settlement_status || 'SETTLED').toUpperCase();
+    const nextSt = currentSt === 'SETTLED' ? 'REVERSED' : 'SETTLED';
+    const label = nextSt === 'REVERSED'
+      ? 'Mark this swipe as REVERSED / REFUNDED? This zeroes profit & wallet credit.'
+      : 'Mark this swipe as SETTLED again?';
+    if (!window.confirm(label)) return;
+    try {
+      await setTransactionSettlement(tx.id, { settlement_status: nextSt });
+      if (reloadData) await reloadData();
+    } catch (err) {
+      alert(err?.response?.data?.detail || 'Could not update settlement status.');
+    }
+  };
+
   const handleToggleVerification = async (tx) => {
     try {
       await axios.patch(`${API_BASE_URL}transactions/${tx.id}/`, {
@@ -2436,6 +2467,26 @@ export default function TransactionsTable({
                       <span>{tx.is_verified ? '✓' : '⚠️'}</span>
                       <span>{tx.is_verified ? 'Verified' : 'Unchecked'}</span>
                     </button>
+                    {(() => {
+                      const st = String(tx.settlement_status || 'SETTLED').toUpperCase();
+                      const isRev = ['FAILED', 'REVERSED', 'CHARGEBACK'].includes(st);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSettlement(tx)}
+                          className={`mt-1 block px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                            isRev
+                              ? 'bg-rose-50 text-rose-700 border-rose-300'
+                              : st === 'PENDING'
+                              ? 'bg-amber-50 text-amber-700 border-amber-300'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                          title="Click to toggle Settled / Reversed status"
+                        >
+                          {isRev ? `↩ ${st}` : st}
+                        </button>
+                      );
+                    })()}
                   </td>
                   <td className="p-3 text-right whitespace-nowrap space-x-1">
                     <button
@@ -2968,6 +3019,8 @@ export default function TransactionsTable({
                           <option value="RUPAY">RUPAY</option>
                           <option value="VISA">VISA</option>
                           <option value="MASTER">MASTER</option>
+                          <option value="AMEX">AMEX</option>
+                          <option value="DINERS">DINERS</option>
                         </select>
                       </div>
 
@@ -2979,6 +3032,46 @@ export default function TransactionsTable({
                           onChange={(e) => setCardVariant(e.target.value)}
                           placeholder="e.g. SIMPLESAVE / MILLENNIA / CORAL"
                           className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Region</label>
+                        <select
+                          aria-label="Card Region"
+                          value={cardRegion}
+                          onChange={(e) => setCardRegion(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-medium"
+                        >
+                          <option value="DOMESTIC">Domestic (India)</option>
+                          <option value="INTERNATIONAL">International</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Terminal / Mode</label>
+                        <select
+                          aria-label="Terminal Mode"
+                          value={terminalMode}
+                          onChange={(e) => setTerminalMode(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-medium"
+                        >
+                          <option value="POS_SWIPE">POS Swipe</option>
+                          <option value="TAP_NFC">Tap / NFC</option>
+                          <option value="ONLINE_CNP">Online / CNP</option>
+                          <option value="EMI">EMI Swipe</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">UTR / RRN Ref</label>
+                        <input
+                          type="text"
+                          aria-label="UTR Reference"
+                          value={utrReference}
+                          onChange={(e) => setUtrReference(e.target.value)}
+                          placeholder="Optional UTR / RRN"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-mono"
                         />
                       </div>
 
@@ -3079,6 +3172,8 @@ export default function TransactionsTable({
                                 <option value="RUPAY">RUPAY</option>
                                 <option value="VISA">VISA</option>
                                 <option value="MASTER">MASTER</option>
+                                <option value="AMEX">AMEX</option>
+                                <option value="DINERS">DINERS</option>
                               </select>
                               <input
                                 type="text"

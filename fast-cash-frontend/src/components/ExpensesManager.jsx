@@ -23,6 +23,8 @@ export default function ExpensesManager({
   const [expenseDate, setExpenseDate] = useState(todayStr);
   const [expenseTime, setExpenseTime] = useState(getCurrentTimeHHMM);
   const [branch, setBranch] = useState(activeBranch);
+  const [category, setCategory] = useState('LOCAL_OPS');
+  const [paymentSource, setPaymentSource] = useState('CASH_DRAWER');
   const [remark, setRemark] = useState('');
   const [receiptFile, setReceiptFile] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -78,6 +80,8 @@ export default function ExpensesManager({
       formData.append('expense_date', expenseDate || todayStr);
       formData.append('expense_time', expenseTime || getCurrentTimeHHMM());
       formData.append('branch', effectiveBranch);
+      formData.append('category', category || 'LOCAL_OPS');
+      formData.append('payment_source', paymentSource || 'CASH_DRAWER');
       formData.append('remark', remark.trim());
       if (receiptFile) {
         formData.append('receipt', receiptFile);
@@ -286,6 +290,45 @@ export default function ExpensesManager({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="expense-category-select" className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                Expense Category
+              </label>
+              <select
+                id="expense-category-select"
+                aria-label="Expense Category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800"
+              >
+                <option value="LOCAL_OPS">Local Operations / Courier / Supplies</option>
+                <option value="TRAVEL">Travel / Conveyance</option>
+                <option value="FOOD">Food / Tea &amp; Snacks</option>
+                <option value="UTILITY">Utility / Internet / Electricity</option>
+                <option value="RENT_OVERHEAD">Rent &amp; Branch Overhead</option>
+                <option value="MISC">Miscellaneous</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="expense-source-select" className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                Paid From (Source)
+              </label>
+              <select
+                id="expense-source-select"
+                aria-label="Payment Source"
+                value={paymentSource}
+                onChange={(e) => setPaymentSource(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-semibold text-slate-800"
+              >
+                <option value="CASH_DRAWER">Cash Drawer</option>
+                <option value="BANK_TRANSFER">Bank Account</option>
+                <option value="CENTRAL_QR">Central QR</option>
+                <option value="STAFF_REIMBURSE">Staff Out-of-Pocket (Reimburse)</option>
+              </select>
+            </div>
+          </div>
+
           <div>
             <label
               htmlFor="expense-remark-input"
@@ -361,7 +404,7 @@ export default function ExpensesManager({
               onChange={(e) => setFilterDate(e.target.value)}
               className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700"
             />
-            {filterDate && (
+            {isAdmin && filterDate && (
               <button
                 type="button"
                 onClick={() => setFilterDate('')}
@@ -386,6 +429,7 @@ export default function ExpensesManager({
               <tr>
                 <th className="p-3">Date &amp; Time</th>
                 <th className="p-3">Branch</th>
+                <th className="p-3">Category / Source</th>
                 <th className="p-3">Logged By</th>
                 <th className="p-3 text-right">Amount (₹)</th>
                 <th className="p-3">Remark</th>
@@ -408,6 +452,14 @@ export default function ExpensesManager({
                         </div>
                       </td>
                       <td className="p-3 font-semibold">{exp.branch}</td>
+                      <td className="p-3">
+                        <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                          {exp.category || 'LOCAL_OPS'}
+                        </span>
+                        <span className="block text-[10px] text-slate-500 mt-0.5">
+                          {exp.payment_source || 'CASH_DRAWER'}
+                        </span>
+                      </td>
                       <td className="p-3">
                         <span className="font-bold text-slate-900 uppercase">{exp.logged_by}</span>
                         <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 uppercase font-semibold">

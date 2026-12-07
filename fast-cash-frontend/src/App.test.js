@@ -5556,6 +5556,141 @@ test('1-7: QR account details, Team Lead no Clear All Filters, Pending count par
   }
 });
 
+test('QA enhancements: Sidebar tabs, Credit Swipe options, Utility Bill categories, Expenses categories, Cash Shift Close, Comms, Audit Logs & Reports P&L', async () => {
+  const API = require('./api').default;
+  const Sidebar = require('./components/Sidebar').default;
+  const TransactionsTable = require('./components/TransactionsTable').default;
+  const BillingManager = require('./components/BillingManager').default;
+  const ExpensesManager = require('./components/ExpensesManager').default;
+  const CashManager = require('./components/CashManager').default;
+  const CommunicationsManager = require('./components/CommunicationsManager').default;
+  const AuditLogViewer = require('./components/AuditLogViewer').default;
+
+  // 1. Sidebar includes Team Comms for Staff/Lead, Expenses for Lead/Admin, and Audit Logs for Admin
+  const { unmount: unmountStaffSb } = render(
+    <Sidebar role="staff" user="Nithin" currentTab="transactions" setCurrentTab={jest.fn()} currentSheet="Vijayawada" setCurrentSheet={jest.fn()} onLogout={jest.fn()} />
+  );
+  expect(screen.getByText('Team Comms')).toBeInTheDocument();
+  expect(screen.queryByText('Expenses')).not.toBeInTheDocument();
+  expect(screen.queryByText('Audit Logs')).not.toBeInTheDocument();
+  unmountStaffSb();
+
+  const { unmount: unmountAdminSb } = render(
+    <Sidebar role="admin" user="Admin" currentTab="dashboard" setCurrentTab={jest.fn()} currentSheet="Vijayawada" setCurrentSheet={jest.fn()} onLogout={jest.fn()} />
+  );
+  expect(screen.getByText('Audit Logs')).toBeInTheDocument();
+  unmountAdminSb();
+
+  // 2. TransactionsTable renders Card Region, Terminal Mode, UTR, and AMEX/DINERS
+  const getTxSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: [] });
+  const getTxApiSpy = jest.spyOn(API, 'get').mockResolvedValue({ data: { wallets: [] } });
+  try {
+    const { unmount: unmountTx } = render(
+      <TransactionsTable transactions={[]} currentSheet="Vijayawada" role="admin" currentUser="Admin" reloadData={jest.fn()} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    expect(screen.getByLabelText('Card Region')).toBeInTheDocument();
+    expect(screen.getByLabelText('Terminal Mode')).toBeInTheDocument();
+    expect(screen.getByLabelText('UTR Reference')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'AMEX' })).toBeInTheDocument();
+    unmountTx();
+  } finally {
+    getTxSpy.mockRestore();
+    getTxApiSpy.mockRestore();
+  }
+
+  // 3. BillingManager renders Utility Bill Categories & Consumer ID + Receipt Ref
+  const getBillSpy = jest.spyOn(axios, 'get').mockResolvedValue({ data: [] });
+  const getBillApiSpy = jest.spyOn(API, 'get').mockResolvedValue({ data: [] });
+  try {
+    const { unmount: unmountBill } = render(
+      <BillingManager billingTransactions={[]} activeBranch="Vijayawada" role="admin" currentUser="Admin" reloadData={jest.fn()} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Credit Card Bill Payment/i }));
+    expect(screen.getByLabelText('Receipt Reference')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Bill Category'), { target: { value: 'ELECTRICITY' } });
+    expect(screen.getByLabelText('Biller Name')).toBeInTheDocument();
+    expect(screen.getByLabelText('Consumer ID')).toBeInTheDocument();
+    expect(screen.getByLabelText('Billing Cycle')).toBeInTheDocument();
+    unmountBill();
+  } finally {
+    getBillSpy.mockRestore();
+    getBillApiSpy.mockRestore();
+  }
+
+  // 4. ExpensesManager renders Expense Category & Payment Source
+  const { unmount: unmountExp } = render(
+    <ExpensesManager expenses={[]} activeBranch="Vijayawada" role="staff" currentUser="Nithin" reloadData={jest.fn()} />
+  );
+  expect(screen.getByLabelText('Expense Category')).toBeInTheDocument();
+  expect(screen.getByLabelText('Payment Source')).toBeInTheDocument();
+  unmountExp();
+
+  // 5. CashManager opens Drawer Shift Reconciliation Modal
+  const getCashApiSpy = jest.spyOn(API, 'get').mockResolvedValue({ data: { total_balance: 5000, added_inflow: 5000, recent_topups: [] } });
+  try {
+    const { unmount: unmountCash } = render(
+      <CashManager transactions={[]} billingTransactions={[]} activeBranch="Vijayawada" role="admin" currentUser="Admin" reloadData={jest.fn()} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Close Shift & Reconcile Cash/i }));
+    expect(screen.getByLabelText(/Physical Cash Counted/i)).toBeInTheDocument();
+    unmountCash();
+  } finally {
+    getCashApiSpy.mockRestore();
+  }
+
+  // 6. CommunicationsManager & AuditLogViewer render and submit cleanly
+  const msgGetSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (String(url).includes('audit-logs')) {
+      return Promise.resolve({
+        data: [{ id: 1, created_at: '2026-12-07T10:00:00Z', branch: 'Vijayawada', actor_name: 'admin', actor_role: 'admin', action: 'CREATE', entity_type: 'Transaction', entity_id: '9', summary: 'Created swipe ₹50,000' }],
+      });
+    }
+    return Promise.resolve({
+      data: [{ id: 10, message_type: 'ANNOUNCEMENT', recipient_role: 'ALL', sender_name: 'Admin', sender_role: 'admin', subject: 'Daily Cutoff 8 PM', body: 'Close cash drawer before 8 PM', requires_ack: true, acknowledged_by: [], replies: [] }],
+    });
+  });
+  const msgPostSpy = jest.spyOn(API, 'post').mockResolvedValue({ data: { id: 11 } });
+  try {
+    const { unmount: unmountComm } = render(
+      <CommunicationsManager activeBranch="Vijayawada" role="staff" currentUser="Nithin" />
+    );
+    expect(await screen.findByText(/Daily Cutoff 8 PM/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Message Subject'), { target: { value: 'Need clarification' } });
+    fireEvent.change(screen.getByLabelText('Message Body'), { target: { value: 'Checking UTR ref' } });
+    fireEvent.click(screen.getByRole('button', { name: /Post Message/i }));
+    await waitFor(() => expect(msgPostSpy).toHaveBeenCalled());
+    unmountComm();
+
+    const { unmount: unmountAudit } = render(<AuditLogViewer activeBranch="Vijayawada" role="admin" />);
+    expect(await screen.findByText(/Created swipe ₹50,000/i)).toBeInTheDocument();
+    unmountAudit();
+  } finally {
+    msgGetSpy.mockRestore();
+    msgPostSpy.mockRestore();
+  }
+
+  // 7. Reports includes Card-to-Card profit & Salary Payouts in Net P&L + Staff/Gateway filters
+  render(
+    <Reports
+      transactions={[{ id: 1, date: '2026-12-07', client_name: 'Nithin', payment_mode: 'N1 PAY', amount: '50000', profit_made: '2000', platform_charge: '20' }]}
+      billingTransactions={[]}
+      cardToCardPayments={[{ id: 2, date: '2026-12-07', staff_name: 'Nithin', gateway: 'BANKPAY', principal_amount: '20000', profit_made: '500', platform_charge: '30' }]}
+      expenses={[{ id: 3, expense_date: '2026-12-07', logged_by: 'Nithin', amount: '300', status: 'APPROVED' }]}
+      salaryPayouts={[{ id: 4, paid_date: '2026-12-07', employee_name: 'Nithin', amount_paid: '1000' }]}
+      activeBranch="Vijayawada"
+      role="admin"
+    />
+  );
+  expect(screen.getByLabelText('Filter Report by Staff')).toBeInTheDocument();
+  expect(screen.getByLabelText('Filter Report by Gateway or Mode')).toBeInTheDocument();
+  expect(screen.getByText(/C2C: ₹500/i)).toBeInTheDocument();
+  expect(screen.getByText(/Salaries Paid: ₹1,000\.00/i)).toBeInTheDocument();
+  expect(screen.getByText(/After Expenses & Salaries:/i)).toBeInTheDocument();
+  expect(screen.getByText('₹1,200.00')).toBeInTheDocument(); // 2000 + 500 - 300 - 1000
+});
+
+
 
 
 

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { API_BASE_URL, getGatewayWallets, getBankAccounts } from '../api';
+import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 
 const isWithChargesSwipe = (sw) =>
@@ -1128,6 +1128,38 @@ export default function BillingManager({
                       <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700 uppercase">
                         {item.remarks || 'NOT ANSWER'}
                       </span>
+                      {item.bill_category && item.bill_category !== 'CREDIT_CARD' && (
+                        <span className="block text-[9px] font-bold text-indigo-700 mt-0.5">
+                          {item.bill_category}{item.consumer_id ? ` • ${item.consumer_id}` : ''}
+                        </span>
+                      )}
+                      {(() => {
+                        const sst = String(item.settlement_status || 'SUCCESS').toUpperCase();
+                        const bad = sst === 'FAILED' || sst === 'REFUNDED';
+                        return (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const next = bad ? 'SUCCESS' : 'REFUNDED';
+                              if (!window.confirm(`Mark bill #${item.id} as ${next}?`)) return;
+                              try {
+                                await setBillingSettlement(item.id, { settlement_status: next });
+                                if (reloadData) await reloadData();
+                              } catch (err) {
+                                alert(err?.response?.data?.detail || 'Failed to update status.');
+                              }
+                            }}
+                            className={`mt-1 block px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                              bad
+                                ? 'bg-rose-50 text-rose-700 border-rose-300'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                            title="Toggle Bill Settlement Status (Success / Refunded)"
+                          >
+                            {sst}
+                          </button>
+                        );
+                      })()}
                     </td>
 
                     {/* Actions */}
@@ -1315,7 +1347,12 @@ function AddBillingModal({
     seed?.total_bill_amount && Number(seed.total_bill_amount) > 0 ? String(seed.total_bill_amount) : ''
   );
 
-  // Row 5: Card Bank (Manual Text Input) & Card Network
+  // Row 5: Bill Category & Card Bank (Manual Text Input) & Card Network
+  const [billCategory, setBillCategory] = useState(() => seed?.bill_category || 'CREDIT_CARD');
+  const [billerName, setBillerName] = useState(() => seed?.biller_name || '');
+  const [consumerId, setConsumerId] = useState(() => seed?.consumer_id || '');
+  const [billingCycle, setBillingCycle] = useState(() => seed?.billing_cycle || '');
+  const [receiptRef, setReceiptRef] = useState(() => seed?.receipt_ref || '');
   const [bank, setBank] = useState(() => seed?.cc_bank || '');
   const [cardType, setCardType] = useState(() => seed?.card_type || 'MASTER');
   const [variant, setVariant] = useState(() => seed?.cc_variant || '');
@@ -1747,6 +1784,11 @@ function AddBillingModal({
             employee_name: employee,
             customer_name: customer.trim(),
             customer_phone: phone.trim(),
+            bill_category: billCategory || 'CREDIT_CARD',
+            biller_name: billerName.trim(),
+            consumer_id: consumerId.trim(),
+            billing_cycle: billingCycle.trim(),
+            receipt_ref: receiptRef.trim(),
             total_bill_amount: billAmt,
             cc_bank: bank.trim(),
             card_type: cardType,
@@ -1766,6 +1808,11 @@ function AddBillingModal({
             employee_name: employee,
             customer_name: customer.trim(),
             customer_phone: phone.trim(),
+            bill_category: billCategory || 'CREDIT_CARD',
+            biller_name: billerName.trim(),
+            consumer_id: consumerId.trim(),
+            billing_cycle: billingCycle.trim(),
+            receipt_ref: receiptRef.trim(),
             total_bill_amount: billAmt,
             bill_splits: [],
             swipe_splits: [],
@@ -2097,6 +2144,76 @@ function AddBillingModal({
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm uppercase font-medium"
               />
             </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Bill Category</label>
+              <select
+                aria-label="Bill Category"
+                value={billCategory}
+                onChange={(e) => setBillCategory(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white font-semibold"
+              >
+                <option value="CREDIT_CARD">Credit Card Bill</option>
+                <option value="ELECTRICITY">Electricity Bill</option>
+                <option value="WATER">Water Bill</option>
+                <option value="GAS">Gas / Piped Gas</option>
+                <option value="TELECOM">Telecom / Postpaid</option>
+                <option value="BROADBAND">Broadband / Fiber</option>
+                <option value="DTH">DTH / Cable</option>
+                <option value="MUNICIPAL">Municipal / Tax</option>
+                <option value="OTHER">Other Utility</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Receipt / BBPS Ref No</label>
+              <input
+                type="text"
+                aria-label="Receipt Reference"
+                value={receiptRef}
+                onChange={(e) => setReceiptRef(e.target.value)}
+                placeholder="Optional receipt / bank ref"
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono"
+              />
+            </div>
+
+            {billCategory !== 'CREDIT_CARD' && (
+              <>
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Biller / Operator Name</label>
+                  <input
+                    type="text"
+                    aria-label="Biller Name"
+                    value={billerName}
+                    onChange={(e) => setBillerName(e.target.value)}
+                    placeholder="e.g. APSPDCL / Airtel / Tata Play"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-medium"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Consumer ID / Account No</label>
+                  <input
+                    type="text"
+                    aria-label="Consumer ID"
+                    value={consumerId}
+                    onChange={(e) => setConsumerId(e.target.value)}
+                    placeholder="Service No / Consumer ID"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Billing Cycle</label>
+                  <input
+                    type="text"
+                    aria-label="Billing Cycle"
+                    value={billingCycle}
+                    onChange={(e) => setBillingCycle(e.target.value)}
+                    placeholder="e.g. Dec 2026 / Monthly"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                  />
+                </div>
+              </>
+            )}
 
             <div>
               <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Status / Remarks</label>

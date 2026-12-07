@@ -16,6 +16,10 @@ from .views import (
     CustomerDebtPaymentViewSet,
     RegisteredCustomerViewSet,
     PendingTransactionDraftViewSet,
+    CashShiftCloseViewSet,
+    SalaryPayoutViewSet,
+    InternalMessageViewSet,
+    AuditLogViewSet,
     login_view,
     my_permissions_view,
     customer_lookup_view,
@@ -26,6 +30,7 @@ from .views import (
     debts_summary_view,
     record_debt_payment_view,
     add_debt_charge_view,
+    profit_report_view,
 )
 
 router = DefaultRouter()
@@ -44,6 +49,10 @@ router.register(r'debt-charges', CustomerDebtChargeViewSet, basename='debt-charg
 router.register(r'debt-payments', CustomerDebtPaymentViewSet, basename='debt-payment')
 router.register(r'registrations', RegisteredCustomerViewSet, basename='registration')
 router.register(r'pending-drafts', PendingTransactionDraftViewSet, basename='pending-draft')
+router.register(r'cash-shifts', CashShiftCloseViewSet, basename='cash-shift')
+router.register(r'salary-payouts', SalaryPayoutViewSet, basename='salary-payout')
+router.register(r'messages', InternalMessageViewSet, basename='internal-message')
+router.register(r'audit-logs', AuditLogViewSet, basename='audit-log')
 
 urlpatterns = [
     path('', include(router.urls)),
@@ -57,6 +66,7 @@ urlpatterns = [
     path('debts/summary/', debts_summary_view, name='debts-summary'),
     path('debts/record-payment/', record_debt_payment_view, name='debts-record-payment'),
     path('debts/add-charge/', add_debt_charge_view, name='debts-add-charge'),
+    path('profit-report/', profit_report_view, name='profit-report'),
 ]
 
 

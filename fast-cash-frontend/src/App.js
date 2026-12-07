@@ -18,6 +18,8 @@ import PendingTransactions, { computePendingTransactionsSummary } from './compon
 import CashManager from './components/CashManager';
 import QrManager from './components/QrManager';
 import WalletToAccountManager from './components/WalletToAccountManager';
+import CommunicationsManager from './components/CommunicationsManager';
+import AuditLogViewer from './components/AuditLogViewer';
 import { 
   getTransactions, 
   getDirectory, 
@@ -28,6 +30,7 @@ import {
   getCardToCardPayments,
   getPendingDrafts,
   getMyPermissions,
+  getSalaryPayouts,
   readLocalPendingDrafts,
   setAuthHeaders 
 } from './api';
@@ -39,9 +42,9 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'expenses', 'debts', 'charges'].includes(tab);
+    return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'expenses', 'communications', 'debts', 'charges'].includes(tab);
   }
-  const staffTabs = ['transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'debts'];
+  const staffTabs = ['transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'communications', 'debts'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -93,6 +96,7 @@ export default function App() {
         role: savedSession.userRole,
         branch: savedSession.currentSheet || 'Vijayawada',
         username: savedSession.loginUsername || savedSession.currentUser || 'Administrator',
+        token: savedSession.userProfile?.token || '',
       });
     }
   }, [savedSession]);
@@ -103,6 +107,7 @@ export default function App() {
   const [platformCharges, setPlatformCharges] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [cardToCardPayments, setCardToCardPayments] = useState([]);
+  const [salaryPayouts, setSalaryPayouts] = useState([]);
   const [pendingDrafts, setPendingDrafts] = useState(() => readLocalPendingDrafts());
   const [resumeRequest, setResumeRequest] = useState(null);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
@@ -253,6 +258,18 @@ export default function App() {
       }
     } catch (c2cErr) {
       console.warn('Could not fetch card-to-card payments:', c2cErr);
+    }
+
+    // 7b. Fetch Salary Payouts (Admin only for P&L / Payroll overview)
+    if (userRole === 'admin') {
+      try {
+        const salRes = await getSalaryPayouts({ branch: currentSheet });
+        if (Array.isArray(salRes?.data)) {
+          setSalaryPayouts(salRes.data);
+        }
+      } catch {
+        // ignore if offline
+      }
     }
 
     // 8. Fetch Pending Transaction Drafts (merged with localStorage power-cut drafts)
@@ -477,6 +494,7 @@ export default function App() {
       role: assignedRole,
       branch: assignedBranch,
       username: loginUser,
+      token: profile?.token || '',
     });
     try {
       window.localStorage.setItem(
@@ -558,6 +576,7 @@ export default function App() {
             <Dashboard 
               transactions={branchTransactions} 
               billingTransactions={branchBillingTransactions}
+              cardToCardPayments={branchCardToCard}
               activeBranch={currentSheet} 
             />
           )}
@@ -679,6 +698,17 @@ export default function App() {
               reloadData={loadData}
             />
           )}
+          {currentTab === 'communications' && (
+            <CommunicationsManager
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              loginUsername={loginUsername}
+            />
+          )}
+          {currentTab === 'audit-logs' && userRole === 'admin' && (
+            <AuditLogViewer activeBranch={currentSheet} role={userRole} />
+          )}
           {currentTab === 'debts' && (
             <DebtsManager
               billingTransactions={branchBillingTransactions}
@@ -718,7 +748,9 @@ export default function App() {
             <Reports 
               transactions={branchTransactions} 
               billingTransactions={branchBillingTransactions}
+              cardToCardPayments={branchCardToCard}
               expenses={branchExpenses}
+              salaryPayouts={salaryPayouts}
               activeBranch={currentSheet}
               role={userRole}
             />

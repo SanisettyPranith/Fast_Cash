@@ -38,12 +38,16 @@ function formatCurrency(val) {
 export default function Reports({
   transactions = [],
   billingTransactions = [],
+  cardToCardPayments = [],
   expenses = [],
+  salaryPayouts = [],
   activeBranch = 'Vijayawada',
   role = 'admin',
 }) {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [staffFilter, setStaffFilter] = useState('');
+  const [modeFilter, setModeFilter] = useState('');
   const [sortOrder, setSortOrder] = useState('desc'); // 'desc' | 'asc'
 
   const todayStr = useMemo(() => toLocalDateStr(new Date()), []);
@@ -87,7 +91,12 @@ export default function Reports({
   const filteredSwipes = useMemo(() => {
     if (isInvalidRange) return [];
     const hasFilter = Boolean(fromDate || toDate);
+    const sQ = staffFilter.trim().toLowerCase();
+    const mQ = modeFilter.trim().toLowerCase();
     return (transactions || []).filter((tx) => {
+      if (['FAILED', 'REVERSED', 'CHARGEBACK'].includes(String(tx.settlement_status || 'SETTLED').toUpperCase())) return false;
+      if (sQ && !String(tx.client_name || '').toLowerCase().includes(sQ)) return false;
+      if (mQ && !`${tx.payment_mode || ''} ${tx.payout_dest || ''}`.toLowerCase().includes(mQ)) return false;
       if (!hasFilter) return true;
       const key = extractDateKey(tx.date || tx.created_at);
       if (!key) return false;
@@ -95,12 +104,17 @@ export default function Reports({
       if (toDate && key > toDate) return false;
       return true;
     });
-  }, [transactions, fromDate, toDate, isInvalidRange]);
+  }, [transactions, fromDate, toDate, isInvalidRange, staffFilter, modeFilter]);
 
   const filteredBills = useMemo(() => {
     if (isInvalidRange) return [];
     const hasFilter = Boolean(fromDate || toDate);
+    const sQ = staffFilter.trim().toLowerCase();
+    const mQ = modeFilter.trim().toLowerCase();
     return (billingTransactions || []).filter((b) => {
+      if (['FAILED', 'REFUNDED'].includes(String(b.settlement_status || 'SUCCESS').toUpperCase())) return false;
+      if (sQ && !String(b.employee_name || '').toLowerCase().includes(sQ)) return false;
+      if (mQ && !`${b.mode_of_pay || ''} ${b.charges_payment_mode || ''}`.toLowerCase().includes(mQ)) return false;
       if (!hasFilter) return true;
       const key = extractDateKey(b.date || b.created_at);
       if (!key) return false;
@@ -108,13 +122,48 @@ export default function Reports({
       if (toDate && key > toDate) return false;
       return true;
     });
-  }, [billingTransactions, fromDate, toDate, isInvalidRange]);
+  }, [billingTransactions, fromDate, toDate, isInvalidRange, staffFilter, modeFilter]);
+
+  const filteredC2C = useMemo(() => {
+    if (isInvalidRange) return [];
+    const hasFilter = Boolean(fromDate || toDate);
+    const sQ = staffFilter.trim().toLowerCase();
+    const mQ = modeFilter.trim().toLowerCase();
+    return (cardToCardPayments || []).filter((c) => {
+      if (['FAILED', 'REVERSED', 'CHARGEBACK'].includes(String(c.settlement_status || 'SETTLED').toUpperCase())) return false;
+      if (sQ && !String(c.staff_name || '').toLowerCase().includes(sQ)) return false;
+      if (mQ && !`${c.gateway || ''} ${c.payment_method || ''}`.toLowerCase().includes(mQ)) return false;
+      if (!hasFilter) return true;
+      const key = extractDateKey(c.date || c.created_at);
+      if (!key) return false;
+      if (fromDate && key < fromDate) return false;
+      if (toDate && key > toDate) return false;
+      return true;
+    });
+  }, [cardToCardPayments, fromDate, toDate, isInvalidRange, staffFilter, modeFilter]);
+
+  const filteredSalaries = useMemo(() => {
+    if (isInvalidRange) return [];
+    const hasFilter = Boolean(fromDate || toDate);
+    const sQ = staffFilter.trim().toLowerCase();
+    return (salaryPayouts || []).filter((s) => {
+      if (sQ && !String(s.employee_name || '').toLowerCase().includes(sQ)) return false;
+      if (!hasFilter) return true;
+      const key = extractDateKey(s.paid_date || (s.month ? `${s.month}-01` : ''));
+      if (!key) return true;
+      if (fromDate && key < fromDate) return false;
+      if (toDate && key > toDate) return false;
+      return true;
+    });
+  }, [salaryPayouts, fromDate, toDate, isInvalidRange, staffFilter]);
 
   const filteredExpenses = useMemo(() => {
     if (isInvalidRange) return [];
     const hasFilter = Boolean(fromDate || toDate);
+    const sQ = staffFilter.trim().toLowerCase();
     return (expenses || []).filter((e) => {
       if (String(e.status || 'APPROVED').toUpperCase() === 'REJECTED') return false;
+      if (sQ && !String(e.logged_by || '').toLowerCase().includes(sQ)) return false;
       if (!hasFilter) return true;
       const key = extractDateKey(e.expense_date || e.date || e.created_at);
       if (!key) return false;
@@ -122,7 +171,7 @@ export default function Reports({
       if (toDate && key > toDate) return false;
       return true;
     });
-  }, [expenses, fromDate, toDate, isInvalidRange]);
+  }, [expenses, fromDate, toDate, isInvalidRange, staffFilter]);
 
   const summary = useMemo(() => {
     const swipeVolume = filteredSwipes.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
@@ -134,26 +183,39 @@ export default function Reports({
           : Number(curr.total_bill_amount || 0)),
       0
     );
-    const totalVolume = swipeVolume + billVolume;
+    const c2cVolume = filteredC2C.reduce((acc, curr) => acc + (Number(curr.principal_amount) || 0), 0);
+    const totalVolume = swipeVolume + billVolume + c2cVolume;
     const swipeProfit = filteredSwipes.reduce((acc, curr) => acc + (Number(curr.profit_made) || 0), 0);
     const billProfit = filteredBills.reduce((acc, curr) => acc + (Number(curr.total_profit) || 0), 0);
-    const totalProfit = swipeProfit + billProfit;
+    const c2cProfit = filteredC2C.reduce((acc, curr) => acc + (Number(curr.profit_made) || 0), 0);
+    const totalProfit = swipeProfit + billProfit + c2cProfit;
+    const totalPgCosts =
+      filteredSwipes.reduce((acc, curr) => acc + (Number(curr.platform_charge) || 0), 0) +
+      filteredBills.reduce((acc, curr) => acc + (Number(curr.total_pg_charges) || 0), 0) +
+      filteredC2C.reduce((acc, curr) => acc + (Number(curr.platform_charge) || 0), 0);
     const totalExpenses = filteredExpenses.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+    const totalSalariesPaid = filteredSalaries.reduce((acc, curr) => acc + (Number(curr.amount_paid) || 0), 0);
     const netProfitAfterExpenses = totalProfit - totalExpenses;
-    const totalRecords = filteredSwipes.length + filteredBills.length;
+    const netProfitAfterAll = totalProfit - totalExpenses - totalSalariesPaid;
+    const totalRecords = filteredSwipes.length + filteredBills.length + filteredC2C.length;
 
     return {
       swipeVolume,
       billVolume,
+      c2cVolume,
       totalVolume,
       swipeProfit,
       billProfit,
+      c2cProfit,
       totalProfit,
+      totalPgCosts,
       totalExpenses,
+      totalSalariesPaid,
       netProfitAfterExpenses,
+      netProfitAfterAll,
       totalRecords,
     };
-  }, [filteredSwipes, filteredBills, filteredExpenses]);
+  }, [filteredSwipes, filteredBills, filteredC2C, filteredExpenses, filteredSalaries]);
 
   const dateWiseRows = useMemo(() => {
     const map = {};
@@ -211,6 +273,20 @@ export default function Reports({
       day.totalCount += 1;
     });
 
+    filteredC2C.forEach((c) => {
+      const key = extractDateKey(c.date || c.created_at);
+      const day = ensureDay(key);
+      const vol = Number(c.principal_amount) || 0;
+      const prof = Number(c.profit_made) || 0;
+      day.swipeCount += 1;
+      day.swipeVolume += vol;
+      day.swipeProfit += prof;
+      day.totalVolume += vol;
+      day.totalProfit += prof;
+      day.netProfitAfterExpenses += prof;
+      day.totalCount += 1;
+    });
+
     filteredExpenses.forEach((exp) => {
       const key = extractDateKey(exp.expense_date || exp.date || exp.created_at);
       const day = ensureDay(key);
@@ -230,7 +306,7 @@ export default function Reports({
         : a.dateKey.localeCompare(b.dateKey);
     });
     return rows;
-  }, [filteredSwipes, filteredBills, filteredExpenses, sortOrder]);
+  }, [filteredSwipes, filteredBills, filteredC2C, filteredExpenses, sortOrder]);
 
   const activeRangeLabel = useMemo(() => {
     if (isInvalidRange) return 'Invalid Date Range';
@@ -438,6 +514,39 @@ export default function Reports({
             )}
           </div>
 
+          {!isRoleRestricted && (
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <input
+                type="text"
+                aria-label="Filter Report by Staff"
+                value={staffFilter}
+                onChange={(e) => setStaffFilter(e.target.value)}
+                placeholder="Filter by Staff / Employee..."
+                className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 w-52"
+              />
+              <input
+                type="text"
+                aria-label="Filter Report by Gateway or Mode"
+                value={modeFilter}
+                onChange={(e) => setModeFilter(e.target.value)}
+                placeholder="Filter Gateway / Mode (e.g. N1 PAY, CASH)..."
+                className="bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs text-slate-800 w-64"
+              />
+              {(staffFilter || modeFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStaffFilter('');
+                    setModeFilter('');
+                  }}
+                  className="text-xs font-bold text-indigo-700 hover:underline cursor-pointer"
+                >
+                  Clear Dimension Filters
+                </button>
+              )}
+            </div>
+          )}
+
           {isInvalidRange && (
             <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
               From Date cannot be later than To Date. Please adjust the range to view profit figures.
@@ -474,7 +583,7 @@ export default function Reports({
             </h4>
             <span className="text-[11px] text-emerald-700 mt-1 block">
               Swipes: ₹{summary.swipeProfit.toLocaleString('en-IN')} • Bills: ₹
-              {summary.billProfit.toLocaleString('en-IN')}
+              {summary.billProfit.toLocaleString('en-IN')} • C2C: ₹{summary.c2cProfit.toLocaleString('en-IN')}
             </span>
           </div>
           <div className="p-4 bg-rose-50/70 rounded-lg border border-rose-200">
@@ -485,7 +594,7 @@ export default function Reports({
               {formatCurrency(summary.totalExpenses)}
             </h4>
             <span className="text-[11px] text-rose-600 mt-1 block">
-              {filteredExpenses.length} Recorded {filteredExpenses.length === 1 ? 'Expense' : 'Expenses'}
+              {filteredExpenses.length} {filteredExpenses.length === 1 ? 'Expense' : 'Expenses'} • Salaries Paid: {formatCurrency(summary.totalSalariesPaid)}
             </span>
           </div>
           <div className="p-4 bg-emerald-50/70 rounded-lg border border-emerald-200">
@@ -496,7 +605,7 @@ export default function Reports({
               {formatCurrency(summary.netProfitAfterExpenses)}
             </h4>
             <span className="text-[11px] text-emerald-700 mt-1 block">
-              Gross Profit minus Expenses
+              After Expenses &amp; Salaries: <strong>{formatCurrency(summary.netProfitAfterAll)}</strong> • PG Costs: {formatCurrency(summary.totalPgCosts)}
             </span>
           </div>
           <div className="p-4 bg-slate-50 rounded-lg border border-slate-200">
@@ -507,7 +616,7 @@ export default function Reports({
               {summary.totalRecords} Entries
             </h4>
             <span className="text-[11px] text-slate-500 mt-1 block">
-              {filteredSwipes.length} Swipes • {filteredBills.length} Bills
+              {filteredSwipes.length} Swipes • {filteredBills.length} Bills • {filteredC2C.length} C2C
             </span>
           </div>
         </div>

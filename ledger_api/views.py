@@ -14,6 +14,7 @@ from rest_framework.decorators import api_view, action
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from django.core import signing
 from django.core.files.base import ContentFile
 from django.db import models
 from django.db.models.functions import Lower, Replace
@@ -35,6 +36,10 @@ from .models import (
     RegisteredCustomer,
     RegisteredCustomerCard,
     PendingTransactionDraft,
+    CashShiftClose,
+    SalaryPayout,
+    InternalMessage,
+    AuditLog,
 )
 from .serializers import (
     TransactionSerializer,
@@ -53,6 +58,10 @@ from .serializers import (
     RegisteredCustomerSerializer,
     RegisteredCustomerCardSerializer,
     PendingTransactionDraftSerializer,
+    CashShiftCloseSerializer,
+    SalaryPayoutSerializer,
+    InternalMessageSerializer,
+    AuditLogSerializer,
 )
 
 def normalize_col(header):
@@ -219,7 +228,44 @@ def extract_rows_from_file(uploaded_file, filename=''):
         reader = csv.reader(io.StringIO(text))
         return [row for row in reader if any(str(c).strip() != '' for c in row)]
 
+AUTH_TOKEN_SALT = 'fastcash-auth-token-v1'
+
+
+def issue_auth_token(role, branch, username):
+    return signing.dumps(
+        {
+            'role': (role or 'staff').strip().lower(),
+            'branch': (branch or 'Vijayawada').strip(),
+            'username': (username or '').strip(),
+        },
+        salt=AUTH_TOKEN_SALT,
+    )
+
+
 def get_requester_info(request):
+    auth_header = (request.headers.get('Authorization') or '').strip()
+    if auth_header.lower().startswith('bearer '):
+        raw_token = auth_header[7:].strip()
+        if raw_token:
+            try:
+                payload = signing.loads(raw_token, salt=AUTH_TOKEN_SALT, max_age=86400)
+                role = str(payload.get('role') or '').strip().lower()
+                user_branch = str(payload.get('branch') or '').strip()
+                username = str(payload.get('username') or '').strip()
+                if role == 'staff' and username:
+                    staff_member = Directory.objects.filter(
+                        models.Q(username__iexact=username) | models.Q(name__iexact=username)
+                    ).first()
+                    if staff_member and staff_member.branch:
+                        user_branch = staff_member.branch
+                elif role in ('admin', 'team_lead'):
+                    req_branch = (request.headers.get('X-User-Branch') or request.query_params.get('user_branch') or '').strip()
+                    if req_branch:
+                        user_branch = req_branch
+                return role, user_branch, username
+            except Exception:
+                pass
+
     role = (request.headers.get('X-User-Role') or request.query_params.get('role') or '').strip().lower()
     user_branch = (request.headers.get('X-User-Branch') or request.query_params.get('user_branch') or '').strip()
     username = (request.headers.get('X-User-Name') or request.query_params.get('username') or '').strip()
@@ -230,6 +276,25 @@ def get_requester_info(request):
         if staff_member and staff_member.branch:
             user_branch = staff_member.branch
     return role, user_branch, username
+
+
+def log_audit_event(request, action, entity_type, entity_id='', summary='', branch='', details=None):
+    try:
+        role, user_branch, username = get_requester_info(request)
+        actor = username or ('Administrator' if role == 'admin' else (role or 'System'))
+        AuditLog.objects.create(
+            branch=(branch or user_branch or 'Vijayawada').strip(),
+            actor_name=str(actor)[:150],
+            actor_role=str(role or 'system')[:30],
+            action=str(action)[:40],
+            entity_type=str(entity_type)[:60],
+            entity_id=str(entity_id or '')[:60],
+            summary=str(summary or '')[:300],
+            details=details if isinstance(details, dict) else {},
+            ip_address=get_client_ip(request) if request else '',
+        )
+    except Exception:
+        pass
 
 
 def get_user_identity_tokens(username):
@@ -277,14 +342,16 @@ def resolve_user_billing_access(role, username):
         return bool(emp and emp.can_access_billing)
     return False
 
-def resolve_gateway_charges(gateway_name, sub_gateway_name='', payment_method='', principal=Decimal('0.00')):
+def resolve_gateway_charges(gateway_name, sub_gateway_name='', payment_method='', principal=Decimal('0.00'), network='', card_region='DOMESTIC'):
     """
-    Look up Our Charge (%) from the selected Gateway + Sub-Gateway and
-    IMPS/Platform fee from the Gateway configuration.
+    Look up Our Charge (%) from the selected Gateway + Sub-Gateway + optional
+    Network/Slab/International rules and IMPS/Platform fee from Gateway config.
     """
     gw_clean = (gateway_name or '').strip()
     sub_clean = (sub_gateway_name or '').strip().lower()
     pm_clean = (payment_method or '').strip().upper()
+    net_clean = (network or '').strip().upper()
+    region_clean = (card_region or 'DOMESTIC').strip().upper()
     principal_dec = Decimal(str(principal or 0))
 
     our_rate = Decimal('0.00')
@@ -306,6 +373,18 @@ def resolve_gateway_charges(gateway_name, sub_gateway_name='', payment_method=''
                     our_rate = Decimal('0.00')
                 break
 
+    if isinstance(pc.network_rates, dict) and pc.network_rates:
+        if our_rate == Decimal('0.00') and net_clean and net_clean in pc.network_rates:
+            try:
+                our_rate = Decimal(str(pc.network_rates[net_clean] or 0)).quantize(Decimal('0.01'))
+            except Exception:
+                pass
+        if region_clean == 'INTERNATIONAL' and 'INTERNATIONAL_SURCHARGE' in pc.network_rates:
+            try:
+                our_rate = (our_rate + Decimal(str(pc.network_rates['INTERNATIONAL_SURCHARGE'] or 0))).quantize(Decimal('0.01'))
+            except Exception:
+                pass
+
     # Apply IMPS / gateway fee unless payment method explicitly specifies a non-IMPS rail
     # (and the gateway itself is not that named rail)
     non_imps_methods = {'NEFT', 'RTGS', 'UPI', 'CASH'}
@@ -317,6 +396,22 @@ def resolve_gateway_charges(gateway_name, sub_gateway_name='', payment_method=''
             gateway_fee = (principal_dec * (val / Decimal('100'))).quantize(Decimal('0.01'))
         else:
             gateway_fee = val.quantize(Decimal('0.01'))
+
+    # Optional amount slab rules
+    if isinstance(pc.slab_rules, list) and principal_dec > Decimal('0.00'):
+        p_float = float(principal_dec)
+        for slab in pc.slab_rules:
+            if not isinstance(slab, dict):
+                continue
+            min_a = float(slab.get('min_amount') or 0)
+            max_a = float(slab.get('max_amount') or 0)
+            if p_float >= min_a and (max_a <= 0 or p_float <= max_a):
+                try:
+                    our_rate = (our_rate + Decimal(str(slab.get('extra_percent') or 0))).quantize(Decimal('0.01'))
+                    gateway_fee = (gateway_fee + Decimal(str(slab.get('flat_fee') or 0))).quantize(Decimal('0.01'))
+                except Exception:
+                    pass
+                break
 
     return our_rate, gateway_fee
 
@@ -388,6 +483,10 @@ class TransactionViewSet(viewsets.ModelViewSet):
         gateway_name = validated_data.get('payment_mode') or ''
         sub_gateway_name = validated_data.get('sub_gateway') or ''
         payment_method = validated_data.get('payout_dest') or ''
+        card_network = validated_data.get('network') or ''
+        card_region = validated_data.get('card_region') or 'DOMESTIC'
+        settlement_st = str(validated_data.get('settlement_status') or 'SETTLED').strip().upper()
+        is_failed_or_rev = settlement_st in ('FAILED', 'REVERSED', 'CHARGEBACK')
 
         is_restricted = role in ('staff', 'team_lead')
         raw_swipe_splits = validated_data.get('swipe_splits')
@@ -418,10 +517,11 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 sp_gw = str(s.get('gateway') or gateway_name or '').strip().upper()
                 sp_sub = str(s.get('sub_gateway') or '').strip()
                 sp_pm = str(s.get('payment_method') or payment_method or '').strip()
+                sp_net = str(s.get('network') or card_network or '').strip()
 
                 explicit_split_orig = s.get('orig_rate')
                 if is_restricted or explicit_split_orig is None:
-                    sp_our_rate, sp_fee = resolve_gateway_charges(sp_gw, sp_sub, sp_pm, sp_amt)
+                    sp_our_rate, sp_fee = resolve_gateway_charges(sp_gw, sp_sub, sp_pm, sp_amt, network=sp_net, card_region=card_region)
                 else:
                     sp_our_rate = Decimal(str(explicit_split_orig or 0))
                     sp_fee = (
@@ -431,8 +531,8 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     )
 
                 sp_gross = sp_amt * ((rate - sp_our_rate) / Decimal('100'))
-                sp_profit = (sp_gross - sp_fee).quantize(Decimal('0.01'))
-                sp_settled = max(
+                sp_profit = Decimal('0.00') if is_failed_or_rev else (sp_gross - sp_fee).quantize(Decimal('0.01'))
+                sp_settled = Decimal('0.00') if is_failed_or_rev else max(
                     Decimal('0.00'),
                     (sp_amt - (sp_amt * (sp_our_rate / Decimal('100'))) - sp_fee).quantize(Decimal('0.01')),
                 )
@@ -481,8 +581,11 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     else Decimal('0.00')
                 )
                 validated_data['platform_charge'] = total_pg_fee.quantize(Decimal('0.01'))
-                validated_data['profit_made'] = total_profit.quantize(Decimal('0.01'))
-                if validated_data.get('wallet_settled'):
+                validated_data['profit_made'] = Decimal('0.00') if is_failed_or_rev else total_profit.quantize(Decimal('0.01'))
+                if is_failed_or_rev:
+                    validated_data['wallet_settled'] = False
+                    validated_data['settled_wallet_amount'] = Decimal('0.00')
+                elif validated_data.get('wallet_settled'):
                     validated_data['settled_wallet_amount'] = total_settled.quantize(Decimal('0.01'))
                 return validated_data
 
@@ -493,10 +596,10 @@ class TransactionViewSet(viewsets.ModelViewSet):
         explicit_orig = validated_data.get('original_charges')
         if is_restricted or explicit_orig is None:
             our_rate, gateway_fee = resolve_gateway_charges(
-                gateway_name, sub_gateway_name, payment_method, amount
+                gateway_name, sub_gateway_name, payment_method, amount, network=card_network, card_region=card_region
             )
             gross_profit = amount * ((rate - our_rate) / Decimal('100'))
-            net_profit = (gross_profit - gateway_fee).quantize(Decimal('0.01'))
+            net_profit = Decimal('0.00') if is_failed_or_rev else (gross_profit - gateway_fee).quantize(Decimal('0.01'))
             validated_data['original_charges'] = our_rate
             validated_data['platform_charge'] = gateway_fee
             validated_data['profit_made'] = net_profit
@@ -505,8 +608,13 @@ class TransactionViewSet(viewsets.ModelViewSet):
         else:
             effective_our_rate = Decimal(str(explicit_orig or 0))
             effective_gateway_fee = Decimal(str(validated_data.get('platform_charge') or 0))
+            if is_failed_or_rev:
+                validated_data['profit_made'] = Decimal('0.00')
 
-        if validated_data.get('wallet_settled'):
+        if is_failed_or_rev:
+            validated_data['wallet_settled'] = False
+            validated_data['settled_wallet_amount'] = Decimal('0.00')
+        elif validated_data.get('wallet_settled'):
             settled_amt = (
                 amount - (amount * (effective_our_rate / Decimal('100'))) - effective_gateway_fee
             ).quantize(Decimal('0.01'))
@@ -574,6 +682,15 @@ class TransactionViewSet(viewsets.ModelViewSet):
             if methods:
                 enriched['payout_dest'] = ', '.join(dict.fromkeys(methods))
         tx = serializer.save(**enriched)
+        log_audit_event(
+            self.request,
+            'CREATE',
+            'Transaction',
+            entity_id=tx.id,
+            branch=tx.branch,
+            summary=f"Created Credit Swipe ₹{tx.amount} for {tx.customer_name or tx.title}",
+            details={'amount': float(tx.amount or 0), 'gateway': tx.payment_mode, 'status': tx.settlement_status},
+        )
 
         # Auto-save any new card (including another card from the same bank or multi-card swipe splits) onto RegisteredCustomer if matched by phone
         try:
@@ -678,9 +795,78 @@ class TransactionViewSet(viewsets.ModelViewSet):
             save_kwargs['pending_customer_payout'] = max(Decimal('0.00'), (cust_amt - existing_paid).quantize(Decimal('0.01')))
 
         if save_kwargs:
-            serializer.save(**save_kwargs)
+            tx = serializer.save(**save_kwargs)
         else:
-            serializer.save()
+            tx = serializer.save()
+        log_audit_event(
+            self.request,
+            'UPDATE',
+            'Transaction',
+            entity_id=tx.id,
+            branch=tx.branch,
+            summary=f"Updated Credit Swipe #{tx.id} (₹{tx.amount})",
+            details={'amount': float(tx.amount or 0), 'settlement_status': tx.settlement_status},
+        )
+
+    def perform_destroy(self, instance):
+        log_audit_event(
+            self.request,
+            'DELETE',
+            'Transaction',
+            entity_id=instance.id,
+            branch=instance.branch,
+            summary=f"Deleted Credit Swipe #{instance.id} (₹{instance.amount} • {instance.customer_name})",
+            details={'amount': float(instance.amount or 0), 'customer_name': instance.customer_name},
+        )
+        instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='set-settlement')
+    def set_settlement(self, request, pk=None):
+        tx = self.get_object()
+        new_status = str(request.data.get('settlement_status') or '').strip().upper()
+        if new_status not in ('PENDING', 'SETTLED', 'FAILED', 'REVERSED', 'CHARGEBACK'):
+            return Response({'detail': 'Invalid settlement_status.'}, status=status.HTTP_400_BAD_REQUEST)
+        utr = str(request.data.get('utr_reference') or '').strip()
+        old_status = tx.settlement_status
+        tx.settlement_status = new_status
+        if utr:
+            tx.utr_reference = utr
+        if new_status in ('FAILED', 'REVERSED', 'CHARGEBACK'):
+            tx.wallet_settled = False
+            tx.settled_wallet_amount = Decimal('0.00')
+            tx.profit_made = Decimal('0.00')
+        elif new_status == 'SETTLED':
+            role, _, _ = get_requester_info(request)
+            merged = {
+                'amount': tx.amount,
+                'rate': tx.rate,
+                'payment_mode': tx.payment_mode,
+                'sub_gateway': tx.sub_gateway,
+                'payout_dest': tx.payout_dest,
+                'network': tx.network,
+                'card_region': tx.card_region,
+                'settlement_status': 'SETTLED',
+                'wallet_settled': True,
+                'swipe_splits': tx.swipe_splits,
+                'date': tx.date,
+            }
+            recalc = self._enrich_transaction_data(merged, role)
+            tx.wallet_settled = True
+            tx.profit_made = recalc.get('profit_made', tx.profit_made)
+            tx.settled_wallet_amount = recalc.get('settled_wallet_amount', tx.settled_wallet_amount)
+            if recalc.get('swipe_splits') is not None:
+                tx.swipe_splits = recalc['swipe_splits']
+        tx.save()
+        log_audit_event(
+            request,
+            'REVERSE' if new_status in ('REVERSED', 'CHARGEBACK', 'FAILED') else 'SETTLE',
+            'Transaction',
+            entity_id=tx.id,
+            branch=tx.branch,
+            summary=f"Changed Swipe #{tx.id} settlement {old_status} -> {new_status}",
+            details={'old_status': old_status, 'new_status': new_status, 'utr_reference': tx.utr_reference},
+        )
+        return Response(TransactionSerializer(tx, context={'request': request}).data, status=status.HTTP_200_OK)
 
     def get_queryset(self):
         queryset = Transaction.objects.all().order_by('-date', '-id')
@@ -948,6 +1134,26 @@ def ensure_default_platform_charges():
 class PlatformChargeViewSet(viewsets.ModelViewSet):
     serializer_class = PlatformChargeSerializer
 
+    def _require_charge_manager(self, request):
+        role, _, _ = get_requester_info(request)
+        if role == 'staff':
+            raise PermissionDenied('Only Administrators and Team Leads can modify gateway charges.')
+
+    def perform_create(self, serializer):
+        self._require_charge_manager(self.request)
+        obj = serializer.save()
+        log_audit_event(self.request, 'CREATE', 'PlatformCharge', entity_id=obj.id, summary=f"Added gateway {obj.name}")
+
+    def perform_update(self, serializer):
+        self._require_charge_manager(self.request)
+        obj = serializer.save()
+        log_audit_event(self.request, 'UPDATE', 'PlatformCharge', entity_id=obj.id, summary=f"Updated gateway {obj.name}")
+
+    def perform_destroy(self, instance):
+        self._require_charge_manager(self.request)
+        log_audit_event(self.request, 'DELETE', 'PlatformCharge', entity_id=instance.id, summary=f"Deleted gateway {instance.name}")
+        instance.delete()
+
     def get_queryset(self):
         try:
             ensure_default_platform_charges()
@@ -957,6 +1163,7 @@ class PlatformChargeViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='restore-defaults')
     def restore_defaults(self, request):
+        self._require_charge_manager(request)
         restored = 0
         for item in DEFAULT_GATEWAYS:
             existing = PlatformCharge.objects.filter(name__iexact=item['name']).first()
@@ -1166,6 +1373,15 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
         obj = serializer.save(**extra_kwargs)
         explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
         self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
+        log_audit_event(
+            self.request,
+            'CREATE',
+            'BillingTransaction',
+            entity_id=obj.id,
+            branch=obj.branch,
+            summary=f"Created Bill Payment #{obj.id} ({obj.bill_category}) ₹{obj.total_bill_amount}",
+            details={'category': obj.bill_category, 'amount': float(obj.total_bill_amount or 0)},
+        )
 
     def perform_update(self, serializer):
         self._ensure_billing_access(self.request)
@@ -1202,6 +1418,14 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
         obj = serializer.save(**extra_kwargs)
         explicit_total = 'total_customer_charges' in self.request.data and self.request.data.get('total_customer_charges') not in (None, '')
         self._sync_customer_charges_and_debt(obj, explicit_total_charges=explicit_total)
+        log_audit_event(
+            self.request,
+            'UPDATE',
+            'BillingTransaction',
+            entity_id=obj.id,
+            branch=obj.branch,
+            summary=f"Updated Bill Payment #{obj.id}",
+        )
 
     @action(detail=True, methods=['post'], url_path='add-payout')
     def add_payout(self, request, pk=None):
@@ -1268,8 +1492,46 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(bill)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['post'], url_path='set-settlement')
+    def set_settlement(self, request, pk=None):
+        self._ensure_billing_access(request)
+        bill = self.get_object()
+        new_status = str(request.data.get('settlement_status') or '').strip().upper()
+        if new_status not in ('PENDING', 'SUCCESS', 'FAILED', 'REFUNDED'):
+            return Response({'detail': 'Invalid settlement_status.'}, status=status.HTTP_400_BAD_REQUEST)
+        old_status = bill.settlement_status
+        bill.settlement_status = new_status
+        if request.data.get('receipt_ref'):
+            bill.receipt_ref = str(request.data.get('receipt_ref')).strip()
+        if new_status in ('FAILED', 'REFUNDED'):
+            bill.total_profit = Decimal('0.00')
+            if isinstance(bill.swipe_splits, list):
+                bill.swipe_splits = [
+                    {**sw, 'profit': 0.0, 'settled_amount': 0.0} if isinstance(sw, dict) else sw
+                    for sw in bill.swipe_splits
+                ]
+        bill.save()
+        log_audit_event(
+            request,
+            'REVERSE' if new_status in ('FAILED', 'REFUNDED') else 'SETTLE',
+            'BillingTransaction',
+            entity_id=bill.id,
+            branch=bill.branch,
+            summary=f"Bill #{bill.id} settlement {old_status} -> {new_status}",
+            details={'old_status': old_status, 'new_status': new_status, 'receipt_ref': bill.receipt_ref},
+        )
+        return Response(self.get_serializer(bill).data, status=status.HTTP_200_OK)
+
     def perform_destroy(self, instance):
         self._ensure_billing_access(self.request)
+        log_audit_event(
+            self.request,
+            'DELETE',
+            'BillingTransaction',
+            entity_id=instance.id,
+            branch=instance.branch,
+            summary=f"Deleted Bill #{instance.id} (₹{instance.total_bill_amount})",
+        )
         instance.delete()
 
     def get_queryset(self):
@@ -1799,14 +2061,16 @@ def login_view(request):
         ).first()
         valid_password = admin_rec.password if (admin_rec and admin_rec.password) else 'admin123'
         if password == valid_password:
+            branch_val = admin_rec.branch if admin_rec else 'Vijayawada'
             return Response({
                 'authenticated': True,
                 'role': 'admin',
                 'username': 'admin',
                 'name': admin_rec.name if admin_rec else 'Administrator',
-                'branch': admin_rec.branch if admin_rec else 'Vijayawada',
+                'branch': branch_val,
                 'category': 'Admin',
                 'can_access_billing': True,
+                'token': issue_auth_token('admin', branch_val, 'admin'),
             })
         else:
             return Response({'detail': 'Invalid admin password.'}, status=status.HTTP_401_UNAUTHORIZED)
@@ -1832,6 +2096,7 @@ def login_view(request):
                 'is_active': lead_user.is_active,
                 'category': 'Team Lead',
                 'can_access_billing': True,
+                'token': issue_auth_token('team_lead', lead_user.branch or 'Vijayawada', lead_user.username or 'teamlead'),
             })
         return Response({
             'authenticated': True,
@@ -1841,6 +2106,7 @@ def login_view(request):
             'branch': 'Vijayawada',
             'category': 'Team Lead',
             'can_access_billing': True,
+            'token': issue_auth_token('team_lead', 'Vijayawada', 'teamlead'),
         })
 
     # 2. Staff & Team Lead directory authentication (created by Admin in Employee Management)
@@ -1871,6 +2137,7 @@ def login_view(request):
             'is_active': staff.is_active,
             'category': staff.category or ('Team Lead' if is_lead else 'Staff'),
             'can_access_billing': True if is_lead else bool(staff.can_access_billing),
+            'token': issue_auth_token(assigned_role, staff.branch or 'Vijayawada', staff.username or staff.name),
         })
 
     return Response({
@@ -1891,6 +2158,10 @@ def admin_password_view(request):
     """
     Allows Admin to inspect and update their master login password and recovery code.
     """
+    role, _, _ = get_requester_info(request)
+    if role in ('staff', 'team_lead'):
+        raise PermissionDenied('Only Administrators can inspect or update the Admin master password.')
+
     admin_rec = Directory.objects.filter(
         models.Q(username__iexact='admin') | models.Q(category__iexact='Admin')
     ).first()
@@ -2070,7 +2341,8 @@ def compute_monthly_salary_summary(employee, year, month):
     monthly_salary = Decimal(str(employee.monthly_salary or 0)).quantize(Decimal('0.01'))
     per_day_salary = (monthly_salary / Decimal(days_in_month)).quantize(Decimal('0.01'))
     half_day_salary = (per_day_salary / Decimal('2')).quantize(Decimal('0.01'))
-    earned_base = (Decimal(present_days) * per_day_salary) + (Decimal(half_days) * half_day_salary)
+    paid_full_days = present_days + holiday_days + week_off_days
+    earned_base = (Decimal(paid_full_days) * per_day_salary) + (Decimal(half_days) * half_day_salary)
     earned_salary_till_date = (earned_base - total_debits + total_bonus + total_ot_wages).quantize(Decimal('0.01'))
 
     return {
@@ -2543,32 +2815,46 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             branch_val = serializer.validated_data.get('branch') or user_branch or 'Vijayawada'
 
         expense_time = serializer.validated_data.get('expense_time') or timezone.localtime().time().replace(microsecond=0)
-        expense_status = serializer.validated_data.get('status') if role == 'admin' else 'APPROVED'
+        expense_status = serializer.validated_data.get('status') if role == 'admin' else 'PENDING'
+        category_val = str(serializer.validated_data.get('category') or 'LOCAL_OPS').strip().upper()
+        pay_source_val = str(serializer.validated_data.get('payment_source') or 'CASH_DRAWER').strip().upper()
 
-        serializer.save(
+        exp = serializer.save(
             branch=branch_val,
             logged_by=resolved_name,
             logged_by_username=resolved_user,
             logged_by_role=role or 'staff',
+            category=category_val,
+            payment_source=pay_source_val,
             expense_time=expense_time,
-            status=expense_status or 'APPROVED',
+            status=expense_status or ('APPROVED' if role == 'admin' else 'PENDING'),
+        )
+        log_audit_event(
+            self.request,
+            'CREATE',
+            'Expense',
+            entity_id=exp.id,
+            branch=exp.branch,
+            summary=f"Logged expense ₹{exp.amount} ({exp.category}) [{exp.status}]",
         )
 
     def perform_update(self, serializer):
         role, _, _ = get_requester_info(self.request)
         if role != 'admin':
             raise PermissionDenied('Only Administrators can edit or approve/reject expenses.')
-        serializer.save()
+        exp = serializer.save()
+        log_audit_event(self.request, 'UPDATE', 'Expense', entity_id=exp.id, branch=exp.branch, summary=f"Updated expense #{exp.id}")
 
     def perform_destroy(self, instance):
         role, _, _ = get_requester_info(self.request)
         if role != 'admin':
             raise PermissionDenied('Only Administrators can delete expense records.')
+        log_audit_event(self.request, 'DELETE', 'Expense', entity_id=instance.id, branch=instance.branch, summary=f"Deleted expense ₹{instance.amount}")
         instance.delete()
 
     @action(detail=True, methods=['post'], url_path='set-status')
     def set_status(self, request, pk=None):
-        role, _, _ = get_requester_info(request)
+        role, _, username = get_requester_info(request)
         if role != 'admin':
             raise PermissionDenied('Only Administrators can approve or reject expenses.')
         exp = self.get_object()
@@ -2576,7 +2862,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         if new_status not in ('APPROVED', 'PENDING', 'REJECTED'):
             return Response({'detail': 'Invalid status.'}, status=status.HTTP_400_BAD_REQUEST)
         exp.status = new_status
-        exp.save(update_fields=['status'])
+        exp.reviewed_by = username or 'Administrator'
+        exp.reviewed_at = timezone.now()
+        exp.save(update_fields=['status', 'reviewed_by', 'reviewed_at'])
+        log_audit_event(request, new_status, 'Expense', entity_id=exp.id, branch=exp.branch, summary=f"Expense #{exp.id} marked {new_status}")
         return Response(ExpenseSerializer(exp, context={'request': request}).data, status=status.HTTP_200_OK)
 
 
@@ -2603,28 +2892,43 @@ def gateway_wallets_view(request):
     date_param = (request.query_params.get('date') or '').strip()
     year_param = (request.query_params.get('year') or '').strip()
 
-    tx_qs = Transaction.objects.all()
-    c2c_qs = CardToCardPayment.objects.all()
-    bill_qs = BillingTransaction.objects.all()
+    tx_qs = Transaction.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    c2c_qs = CardToCardPayment.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    bill_qs = BillingTransaction.objects.exclude(settlement_status__in=['FAILED', 'REFUNDED'])
     wallet_qs = WalletLedgerEntry.objects.filter(wallet_scope=wallet_scope)
-    branch_tx_for_splits = Transaction.objects.all()
+    branch_tx_for_splits = Transaction.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    branch_c2c_for_splits = CardToCardPayment.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    debt_pay_qs = CustomerDebtPayment.objects.all().order_by('-payment_date', '-payment_time', '-id')
+    exp_qs = Expense.objects.filter(status='APPROVED')
+    sal_qs = SalaryPayout.objects.filter(amount_paid__gt=Decimal('0.00'))
     if branch_val:
         tx_qs = tx_qs.filter(branch__iexact=branch_val)
         c2c_qs = c2c_qs.filter(branch__iexact=branch_val)
         bill_qs = bill_qs.filter(branch__iexact=branch_val)
         wallet_qs = wallet_qs.filter(branch__iexact=branch_val)
         branch_tx_for_splits = branch_tx_for_splits.filter(branch__iexact=branch_val)
+        branch_c2c_for_splits = branch_c2c_for_splits.filter(branch__iexact=branch_val)
+        debt_pay_qs = debt_pay_qs.filter(branch__iexact=branch_val)
+        exp_qs = exp_qs.filter(branch__iexact=branch_val)
+        sal_qs = sal_qs.filter(branch__iexact=branch_val)
 
     if date_param:
         tx_qs = tx_qs.filter(date=date_param)
         c2c_qs = c2c_qs.filter(date=date_param)
         bill_qs = bill_qs.filter(date=date_param)
         wallet_qs = wallet_qs.filter(date=date_param)
+        debt_pay_qs = debt_pay_qs.filter(payment_date=date_param)
+        exp_qs = exp_qs.filter(expense_date=date_param)
+        sal_qs = sal_qs.filter(paid_date=date_param)
     elif year_param and year_param.upper() != 'ALL' and year_param.isdigit():
-        tx_qs = tx_qs.filter(date__year=int(year_param))
-        c2c_qs = c2c_qs.filter(date__year=int(year_param))
-        bill_qs = bill_qs.filter(date__year=int(year_param))
-        wallet_qs = wallet_qs.filter(date__year=int(year_param))
+        y_int = int(year_param)
+        tx_qs = tx_qs.filter(date__year=y_int)
+        c2c_qs = c2c_qs.filter(date__year=y_int)
+        bill_qs = bill_qs.filter(date__year=y_int)
+        wallet_qs = wallet_qs.filter(date__year=y_int)
+        debt_pay_qs = debt_pay_qs.filter(payment_date__year=y_int)
+        exp_qs = exp_qs.filter(expense_date__year=y_int)
+        sal_qs = sal_qs.filter(paid_date__year=y_int)
 
     if wallet_scope == 'CASH':
         added_inflow = 0.0
@@ -2674,24 +2978,71 @@ def gateway_wallets_view(request):
             for sp in b_splits:
                 if isinstance(sp, dict) and str(sp.get('gateway') or '').strip().upper() == 'CASH':
                     bill_cash_debit += float(sp.get('amount') or 0)
+            p_splits = bill.payout_splits if isinstance(bill.payout_splits, list) else []
+            for sp in p_splits:
+                if isinstance(sp, dict) and (str(sp.get('gateway') or '').strip().upper() == 'CASH' or str(sp.get('payment_method') or '').strip().upper() == 'CASH'):
+                    bill_cash_debit += float(sp.get('amount') or 0)
 
-        total_cash_balance = round(added_inflow + bill_cash_inflow - swipe_cash_debit - bill_cash_debit, 2)
-        recent_topups = WalletLedgerEntrySerializer(wallet_qs[:30], many=True).data
+        c2c_cash_debit = 0.0
+        for c2c in branch_c2c_for_splits:
+            c2c_splits = c2c.payout_splits if isinstance(c2c.payout_splits, list) else []
+            fallback_dt = str(c2c.date or '')
+            for sp in c2c_splits:
+                if not isinstance(sp, dict):
+                    continue
+                sp_date = str(sp.get('date') or fallback_dt).strip()
+                if date_param and sp_date != date_param:
+                    continue
+                if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit() and not sp_date.startswith(year_param):
+                    continue
+                if str(sp.get('gateway') or '').strip().upper() == 'CASH' or str(sp.get('payment_method') or '').strip().upper() == 'CASH':
+                    c2c_cash_debit += float(sp.get('amount') or 0)
+
+        debt_cash_inflow = 0.0
+        debt_cash_payments = []
+        for dp in debt_pay_qs:
+            if str(dp.payment_mode or '').strip().upper() == 'CASH':
+                debt_cash_inflow += float(dp.amount_paid or 0)
+                debt_cash_payments.append(CustomerDebtPaymentSerializer(dp).data)
+
+        expense_cash_debit = 0.0
+        for exp in exp_qs:
+            if str(exp.payment_source or 'CASH_DRAWER').strip().upper() == 'CASH_DRAWER':
+                expense_cash_debit += float(exp.amount or 0)
+
+        salary_cash_debit = 0.0
+        for sal in sal_qs:
+            if str(sal.payment_mode or 'CASH').strip().upper() == 'CASH':
+                salary_cash_debit += float(sal.amount_paid or 0)
+
+        total_cash_debit = swipe_cash_debit + bill_cash_debit + c2c_cash_debit + expense_cash_debit + salary_cash_debit
+        total_cash_balance = round(added_inflow + bill_cash_inflow + debt_cash_inflow - total_cash_debit, 2)
+        recent_topups = WalletLedgerEntrySerializer(wallet_qs[:200], many=True).data
+        shift_qs = CashShiftClose.objects.all()
+        if branch_val:
+            shift_qs = shift_qs.filter(branch__iexact=branch_val)
+        latest_shift = shift_qs.order_by('-shift_date', '-id').first()
         return Response({
             'branch': branch_val or 'All Branches',
             'wallet_scope': 'CASH',
             'total_balance': total_cash_balance,
             'added_inflow': round(added_inflow, 2),
             'bill_cash_inflow': round(bill_cash_inflow, 2),
+            'debt_cash_inflow': round(debt_cash_inflow, 2),
+            'debt_cash_payments': debt_cash_payments,
             'swipe_cash_debit': round(swipe_cash_debit, 2),
             'bill_cash_debit': round(bill_cash_debit, 2),
+            'c2c_cash_debit': round(c2c_cash_debit, 2),
+            'expense_cash_debit': round(expense_cash_debit, 2),
+            'salary_cash_debit': round(salary_cash_debit, 2),
+            'latest_shift_close': CashShiftCloseSerializer(latest_shift).data if latest_shift else None,
             'wallets': [{
                 'gateway': 'CASH',
                 'wallet_title': 'Cash Wallet',
                 'wallet_scope': 'CASH',
                 'added_balance': round(added_inflow, 2),
-                'earned_balance': round(bill_cash_inflow, 2),
-                'paid_out': round(swipe_cash_debit + bill_cash_debit, 2),
+                'earned_balance': round(bill_cash_inflow + debt_cash_inflow, 2),
+                'paid_out': round(total_cash_debit, 2),
                 'total_balance': total_cash_balance,
             }],
             'recent_topups': recent_topups,
@@ -2751,25 +3102,47 @@ def gateway_wallets_view(request):
                 if isinstance(sp, dict) and _is_central_qr(sp.get('gateway')):
                     bill_qr_debit += float(sp.get('amount') or 0)
 
-        debt_qs = CustomerDebtPayment.objects.all().order_by('-payment_date', '-payment_time', '-id')
-        if branch_val:
-            debt_qs = debt_qs.filter(branch__iexact=branch_val)
-        if date_param:
-            debt_qs = debt_qs.filter(payment_date=date_param)
-        elif year_param and year_param.upper() != 'ALL' and year_param.isdigit():
-            debt_qs = debt_qs.filter(payment_date__year=int(year_param))
-
         debt_qr_inflow = 0.0
         debt_qr_payments = []
-        for dp in debt_qs:
+        for dp in debt_pay_qs:
             if _is_central_qr(dp.payment_mode):
                 debt_qr_inflow += float(dp.amount_paid or 0)
                 debt_qr_payments.append(CustomerDebtPaymentSerializer(dp).data)
 
+        c2c_qr_debit = 0.0
+        for c2c in branch_c2c_for_splits:
+            c2c_splits = c2c.payout_splits if isinstance(c2c.payout_splits, list) else []
+            fallback_dt = str(c2c.date or '')
+            for sp in c2c_splits:
+                if not isinstance(sp, dict):
+                    continue
+                sp_date = str(sp.get('date') or fallback_dt).strip()
+                if date_param and sp_date != date_param:
+                    continue
+                if not date_param and year_param and year_param.upper() != 'ALL' and year_param.isdigit() and not sp_date.startswith(year_param):
+                    continue
+                if _is_central_qr(sp.get('gateway')) or _is_central_qr(sp.get('payment_method')):
+                    c2c_qr_debit += float(sp.get('amount') or 0)
+
+        expense_qr_debit = 0.0
+        for exp in exp_qs:
+            if _is_central_qr(exp.payment_source):
+                expense_qr_debit += float(exp.amount or 0)
+
+        salary_qr_debit = 0.0
+        for sal in sal_qs:
+            if _is_central_qr(sal.payment_mode):
+                salary_qr_debit += float(sal.amount_paid or 0)
+
+        total_qr_debit = swipe_qr_debit + bill_qr_debit + c2c_qr_debit + expense_qr_debit + salary_qr_debit
         total_qr_balance = round(
-            added_inflow + bill_qr_inflow + debt_qr_inflow - swipe_qr_debit - bill_qr_debit, 2
+            added_inflow + bill_qr_inflow + debt_qr_inflow - total_qr_debit, 2
         )
-        recent_topups = WalletLedgerEntrySerializer(wallet_qs[:30], many=True).data
+        qr_list = list(wallet_qs[:200])
+        reconciled_count = sum(1 for w in qr_list if w.reconciled or w.reconciliation_status == 'MATCHED')
+        pending_rec_count = sum(1 for w in qr_list if w.reconciliation_status == 'PENDING')
+        disputed_rec_count = sum(1 for w in qr_list if w.reconciliation_status == 'DISPUTED')
+        recent_topups = WalletLedgerEntrySerializer(qr_list, many=True).data
         return Response({
             'branch': branch_val or 'All Branches',
             'wallet_scope': 'QR',
@@ -2779,14 +3152,22 @@ def gateway_wallets_view(request):
             'debt_qr_inflow': round(debt_qr_inflow, 2),
             'swipe_qr_debit': round(swipe_qr_debit, 2),
             'bill_qr_debit': round(bill_qr_debit, 2),
+            'c2c_qr_debit': round(c2c_qr_debit, 2),
+            'expense_qr_debit': round(expense_qr_debit, 2),
+            'salary_qr_debit': round(salary_qr_debit, 2),
             'debt_qr_payments': debt_qr_payments,
+            'reconciliation': {
+                'matched': reconciled_count,
+                'pending': pending_rec_count,
+                'disputed': disputed_rec_count,
+            },
             'wallets': [{
                 'gateway': 'CENTRAL_QR',
                 'wallet_title': 'Central QR Wallet',
                 'wallet_scope': 'QR',
                 'added_balance': round(added_inflow, 2),
                 'earned_balance': round(bill_qr_inflow + debt_qr_inflow, 2),
-                'paid_out': round(swipe_qr_debit + bill_qr_debit, 2),
+                'paid_out': round(total_qr_debit, 2),
                 'total_balance': total_qr_balance,
             }],
             'recent_topups': recent_topups,
@@ -3099,6 +3480,10 @@ def gateway_wallet_topup_view(request):
     holder = str(request.data.get('account_holder_name') or '').strip().upper()
     bank_nm = str(request.data.get('bank_name') or '').strip().upper()
     qr_account_details = str(request.data.get('qr_account_details') or '').strip()
+    utr_reference = str(request.data.get('utr_reference') or '').strip()
+    rec_status = str(request.data.get('reconciliation_status') or ('PENDING' if wallet_scope == 'QR' and utr_reference == '' and entry_type == 'ADD' else 'MATCHED')).strip().upper()
+    if rec_status not in ('MATCHED', 'PENDING', 'DISPUTED'):
+        rec_status = 'MATCHED'
 
     bank_account_id = request.data.get('bank_account_id') or request.data.get('bank_account')
     if bank_account_id:
@@ -3132,15 +3517,33 @@ def gateway_wallet_topup_view(request):
         ifsc_code=ifsc if store_account_meta else '',
         account_holder_name=holder if store_account_meta else '',
         bank_name=bank_nm if store_account_meta else '',
+        utr_reference=utr_reference,
+        reconciled=(rec_status == 'MATCHED'),
+        reconciliation_status=rec_status,
         note=note or default_note,
         created_by=str(request.data.get('created_by') or username or role or '').strip(),
         date=date_val,
     )
+    log_audit_event(request, entry_type, f'WalletLedger:{wallet_scope}', entity_id=entry.id, branch=branch_val, summary=f"{gateway} {entry_type} ₹{amt}")
     return Response(WalletLedgerEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
 
 
 class WalletLedgerEntryViewSet(viewsets.ModelViewSet):
     serializer_class = WalletLedgerEntrySerializer
+
+    @action(detail=True, methods=['post'], url_path='reconcile')
+    def reconcile(self, request, pk=None):
+        entry = self.get_object()
+        rec_status = str(request.data.get('reconciliation_status') or 'MATCHED').strip().upper()
+        if rec_status not in ('MATCHED', 'PENDING', 'DISPUTED'):
+            return Response({'detail': 'Invalid reconciliation_status.'}, status=status.HTTP_400_BAD_REQUEST)
+        entry.reconciliation_status = rec_status
+        entry.reconciled = (rec_status == 'MATCHED')
+        if request.data.get('utr_reference') is not None:
+            entry.utr_reference = str(request.data.get('utr_reference') or '').strip()
+        entry.save()
+        log_audit_event(request, 'RECONCILE', 'WalletLedgerEntry', entity_id=entry.id, branch=entry.branch, summary=f"Wallet #{entry.id} -> {rec_status}")
+        return Response(WalletLedgerEntrySerializer(entry).data, status=status.HTTP_200_OK)
 
     def get_queryset(self):
         role, user_branch, _ = get_requester_info(self.request)
@@ -3171,6 +3574,9 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         gateway_name = validated_data.get('gateway') or ''
         sub_gateway_name = validated_data.get('sub_gateway') or ''
         payment_method = validated_data.get('payment_method') or ''
+        card_network = validated_data.get('source_card_network') or ''
+        settlement_st = str(validated_data.get('settlement_status') or 'SETTLED').strip().upper()
+        is_failed_or_rev = settlement_st in ('FAILED', 'REVERSED', 'CHARGEBACK')
 
         payout = (principal - (principal * (rate / Decimal('100')))).quantize(Decimal('0.01'))
         validated_data['customer_payout_amount'] = payout
@@ -3179,10 +3585,10 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         explicit_orig = validated_data.get('our_charge_rate')
         if is_restricted or explicit_orig is None:
             our_rate, gateway_fee = resolve_gateway_charges(
-                gateway_name, sub_gateway_name, payment_method, principal
+                gateway_name, sub_gateway_name, payment_method, principal, network=card_network
             )
             gross_profit = principal * ((rate - our_rate) / Decimal('100'))
-            net_profit = (gross_profit - gateway_fee).quantize(Decimal('0.01'))
+            net_profit = Decimal('0.00') if is_failed_or_rev else (gross_profit - gateway_fee).quantize(Decimal('0.01'))
             validated_data['our_charge_rate'] = our_rate
             validated_data['platform_charge'] = gateway_fee
             validated_data['profit_made'] = net_profit
@@ -3192,21 +3598,21 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
             effective_our_rate = Decimal(str(explicit_orig or 0))
             if validated_data.get('platform_charge') is None:
                 _, gateway_fee = resolve_gateway_charges(
-                    gateway_name, sub_gateway_name, payment_method, principal
+                    gateway_name, sub_gateway_name, payment_method, principal, network=card_network
                 )
                 validated_data['platform_charge'] = gateway_fee
                 effective_gateway_fee = gateway_fee
             else:
                 effective_gateway_fee = Decimal(str(validated_data.get('platform_charge') or 0))
             gross_profit = principal * ((rate - effective_our_rate) / Decimal('100'))
-            validated_data['profit_made'] = (gross_profit - effective_gateway_fee).quantize(Decimal('0.01'))
+            validated_data['profit_made'] = Decimal('0.00') if is_failed_or_rev else (gross_profit - effective_gateway_fee).quantize(Decimal('0.01'))
 
-        settled = max(
+        settled = Decimal('0.00') if is_failed_or_rev else max(
             Decimal('0.00'),
             (principal - (principal * (effective_our_rate / Decimal('100'))) - effective_gateway_fee).quantize(Decimal('0.01')),
         )
         validated_data['settled_wallet_amount'] = settled
-        validated_data['wallet_settled'] = True
+        validated_data['wallet_settled'] = not is_failed_or_rev
         if not str(validated_data.get('payout_gateway') or '').strip():
             validated_data['payout_gateway'] = str(gateway_name or '').strip().upper()
         else:
@@ -3280,7 +3686,44 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         enriched['payout_splits'] = clean_splits
         enriched['total_customer_paid'] = total_paid
         enriched['pending_customer_payout'] = pending
-        serializer.save(**enriched)
+        c2c = serializer.save(**enriched)
+        log_audit_event(self.request, 'CREATE', 'CardToCardPayment', entity_id=c2c.id, branch=c2c.branch, summary=f"Created C2C ₹{c2c.principal_amount}")
+
+    def perform_destroy(self, instance):
+        log_audit_event(self.request, 'DELETE', 'CardToCardPayment', entity_id=instance.id, branch=instance.branch, summary=f"Deleted C2C #{instance.id}")
+        instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='set-settlement')
+    def set_settlement(self, request, pk=None):
+        c2c = self.get_object()
+        new_status = str(request.data.get('settlement_status') or '').strip().upper()
+        if new_status not in ('PENDING', 'SETTLED', 'FAILED', 'REVERSED', 'CHARGEBACK'):
+            return Response({'detail': 'Invalid settlement_status.'}, status=status.HTTP_400_BAD_REQUEST)
+        old_status = c2c.settlement_status
+        c2c.settlement_status = new_status
+        if request.data.get('utr_reference'):
+            c2c.utr_reference = str(request.data.get('utr_reference')).strip()
+        if new_status in ('FAILED', 'REVERSED', 'CHARGEBACK'):
+            c2c.wallet_settled = False
+            c2c.settled_wallet_amount = Decimal('0.00')
+            c2c.profit_made = Decimal('0.00')
+        elif new_status == 'SETTLED':
+            role, _, _ = get_requester_info(request)
+            recalc = self._enrich_data({
+                'principal_amount': c2c.principal_amount,
+                'customer_charge_rate': c2c.customer_charge_rate,
+                'gateway': c2c.gateway,
+                'sub_gateway': c2c.sub_gateway,
+                'payment_method': c2c.payment_method,
+                'source_card_network': c2c.source_card_network,
+                'settlement_status': 'SETTLED',
+            }, role)
+            c2c.wallet_settled = True
+            c2c.settled_wallet_amount = recalc['settled_wallet_amount']
+            c2c.profit_made = recalc['profit_made']
+        c2c.save()
+        log_audit_event(request, 'REVERSE' if new_status in ('REVERSED', 'CHARGEBACK', 'FAILED') else 'SETTLE', 'CardToCardPayment', entity_id=c2c.id, branch=c2c.branch, summary=f"C2C #{c2c.id} {old_status} -> {new_status}")
+        return Response(CardToCardPaymentSerializer(c2c, context={'request': request}).data, status=status.HTTP_200_OK)
 
     def perform_update(self, serializer):
         role, _, username = get_requester_info(self.request)
@@ -3360,7 +3803,8 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
                 existing_paid = Decimal(str(instance.total_customer_paid or 0)).quantize(Decimal('0.01'))
                 enriched['pending_customer_payout'] = max(Decimal('0.00'), (payout_amt - existing_paid).quantize(Decimal('0.01')))
 
-        serializer.save(**enriched)
+        c2c = serializer.save(**enriched)
+        log_audit_event(self.request, 'UPDATE', 'CardToCardPayment', entity_id=c2c.id, branch=c2c.branch, summary=f"Updated C2C #{c2c.id}")
 
     @action(detail=True, methods=['post'], url_path='add-payout')
     def add_payout(self, request, pk=None):
@@ -3850,6 +4294,372 @@ class PendingTransactionDraftViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'draft_key is required.'}, status=status.HTTP_400_BAD_REQUEST)
         deleted_count, _ = PendingTransactionDraft.objects.filter(draft_key=draft_key).delete()
         return Response({'deleted': deleted_count}, status=status.HTTP_200_OK)
+
+
+class CashShiftCloseViewSet(viewsets.ModelViewSet):
+    serializer_class = CashShiftCloseSerializer
+
+    def get_queryset(self):
+        role, user_branch, _ = get_requester_info(self.request)
+        qs = CashShiftClose.objects.all().order_by('-shift_date', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if role == 'staff' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param:
+            qs = qs.filter(branch__iexact=branch_param)
+        date_param = (self.request.query_params.get('date') or '').strip()
+        if date_param:
+            qs = qs.filter(shift_date=date_param)
+        return qs
+
+    def perform_create(self, serializer):
+        role, user_branch, username = get_requester_info(self.request)
+        branch_val = (
+            user_branch
+            if role == 'staff' and user_branch
+            else (serializer.validated_data.get('branch') or user_branch or 'Vijayawada')
+        ).strip()
+        opening = Decimal(str(serializer.validated_data.get('opening_balance') or 0)).quantize(Decimal('0.01'))
+        expected = Decimal(str(serializer.validated_data.get('expected_closing') or 0)).quantize(Decimal('0.01'))
+        physical = Decimal(str(serializer.validated_data.get('physical_counted') or 0)).quantize(Decimal('0.01'))
+        variance = (physical - expected).quantize(Decimal('0.01'))
+        shift_status = 'CLOSED' if abs(variance) <= Decimal('1.00') else 'VARIANCE_ALERT'
+        obj = serializer.save(
+            branch=branch_val,
+            opening_balance=opening,
+            expected_closing=expected,
+            physical_counted=physical,
+            variance=variance,
+            status=shift_status,
+            closed_by=str(serializer.validated_data.get('closed_by') or username or role or '').strip(),
+        )
+        log_audit_event(
+            self.request,
+            'CREATE',
+            'CashShiftClose',
+            entity_id=obj.id,
+            branch=obj.branch,
+            summary=f"Shift close {obj.shift_date} Expected ₹{expected} vs Counted ₹{physical} (Var ₹{variance})",
+            details={'variance': float(variance), 'status': shift_status},
+        )
+
+
+class SalaryPayoutViewSet(viewsets.ModelViewSet):
+    serializer_class = SalaryPayoutSerializer
+
+    def get_queryset(self):
+        role, user_branch, username = get_requester_info(self.request)
+        qs = SalaryPayout.objects.select_related('employee').all().order_by('-month', '-id')
+        if role != 'admin':
+            emp = resolve_logged_in_employee(username)
+            if not emp:
+                return SalaryPayout.objects.none()
+            qs = qs.filter(employee=emp)
+        else:
+            branch_param = (self.request.query_params.get('branch') or '').strip()
+            if branch_param:
+                qs = qs.filter(branch__iexact=branch_param)
+        month_param = (self.request.query_params.get('month') or '').strip()
+        if month_param:
+            qs = qs.filter(month=month_param)
+        return qs
+
+    def perform_create(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can create salary payout records.')
+        obj = serializer.save()
+        log_audit_event(self.request, 'CREATE', 'SalaryPayout', entity_id=obj.id, branch=obj.branch, summary=f"Salary record {obj.employee.name} ({obj.month})")
+
+    def perform_update(self, serializer):
+        role, _, _ = get_requester_info(self.request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can modify salary payout records.')
+        obj = serializer.save()
+        log_audit_event(self.request, 'UPDATE', 'SalaryPayout', entity_id=obj.id, branch=obj.branch, summary=f"Updated salary {obj.employee.name} ({obj.month})")
+
+    @action(detail=False, methods=['post'], url_path='generate-month')
+    def generate_month(self, request):
+        role, _, _ = get_requester_info(request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can generate monthly salary payouts.')
+        month_str = str(request.data.get('month') or datetime.date.today().strftime('%Y-%m')).strip()
+        branch = str(request.data.get('branch') or '').strip()
+        commission_pct = parse_decimal_safe(request.data.get('commission_percent'))
+        year, month = _parse_year_month(month_str)
+        norm_month = f"{year:04d}-{month:02d}"
+
+        emps = Directory.objects.exclude(category__iexact='Admin').filter(is_active=True)
+        if branch:
+            emps = emps.filter(branch__iexact=branch)
+
+        results = []
+        for emp in emps:
+            sal_sum = compute_monthly_salary_summary(emp, year, month)
+            base_earned = Decimal(str(sal_sum['earned_salary_till_date'] or 0)).quantize(Decimal('0.01'))
+            commission_amt = Decimal('0.00')
+            if commission_pct > Decimal('0.00'):
+                emp_txs = filter_queryset_by_user_field(
+                    Transaction.objects.filter(date__year=year, date__month=month).exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK']),
+                    'client_name',
+                    emp.username or emp.name,
+                )
+                emp_bills = filter_queryset_by_user_field(
+                    BillingTransaction.objects.filter(date__year=year, date__month=month).exclude(settlement_status__in=['FAILED', 'REFUNDED']),
+                    'employee_name',
+                    emp.username or emp.name,
+                )
+                emp_c2c = filter_queryset_by_user_field(
+                    CardToCardPayment.objects.filter(date__year=year, date__month=month).exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK']),
+                    'staff_name',
+                    emp.username or emp.name,
+                )
+                total_prof = (
+                    sum((Decimal(str(t.profit_made or 0)) for t in emp_txs), Decimal('0.00'))
+                    + sum((Decimal(str(b.total_profit or 0)) for b in emp_bills), Decimal('0.00'))
+                    + sum((Decimal(str(c.profit_made or 0)) for c in emp_c2c), Decimal('0.00'))
+                )
+                commission_amt = max(Decimal('0.00'), (total_prof * (commission_pct / Decimal('100'))).quantize(Decimal('0.01')))
+
+            payout_obj, _ = SalaryPayout.objects.get_or_create(
+                employee=emp,
+                month=norm_month,
+                defaults={
+                    'branch': emp.branch or branch or 'Vijayawada',
+                    'base_earned': base_earned,
+                    'commission_amount': commission_amt,
+                },
+            )
+            payout_obj.branch = emp.branch or payout_obj.branch
+            payout_obj.base_earned = base_earned
+            if commission_pct > Decimal('0.00'):
+                payout_obj.commission_amount = commission_amt
+            payout_obj.save()
+            results.append(SalaryPayoutSerializer(payout_obj).data)
+
+        log_audit_event(request, 'GENERATE', 'SalaryPayout', branch=branch or 'All', summary=f"Generated {len(results)} salary payouts for {norm_month}")
+        return Response(results, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='record-payment')
+    def record_payment(self, request, pk=None):
+        role, _, username = get_requester_info(request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can record salary payments.')
+        obj = self.get_object()
+        add_amt = parse_decimal_safe(request.data.get('amount')).quantize(Decimal('0.01'))
+        if add_amt <= Decimal('0.00'):
+            return Response({'detail': 'Payment amount must be greater than ₹0.'}, status=status.HTTP_400_BAD_REQUEST)
+        if request.data.get('commission_amount') is not None:
+            obj.commission_amount = parse_decimal_safe(request.data.get('commission_amount')).quantize(Decimal('0.01'))
+        if request.data.get('advance_deducted') is not None:
+            obj.advance_deducted = parse_decimal_safe(request.data.get('advance_deducted')).quantize(Decimal('0.01'))
+        if request.data.get('other_deductions') is not None:
+            obj.other_deductions = parse_decimal_safe(request.data.get('other_deductions')).quantize(Decimal('0.01'))
+        if request.data.get('bonus_amount') is not None:
+            obj.bonus_amount = parse_decimal_safe(request.data.get('bonus_amount')).quantize(Decimal('0.01'))
+        obj.amount_paid = (Decimal(str(obj.amount_paid or 0)) + add_amt).quantize(Decimal('0.01'))
+        obj.payment_mode = str(request.data.get('payment_mode') or obj.payment_mode or 'CASH').strip().upper()
+        if request.data.get('utr_reference'):
+            obj.utr_reference = str(request.data.get('utr_reference')).strip()
+        obj.paid_date = parse_date_str(request.data.get('paid_date')) or datetime.date.today()
+        obj.paid_by = str(username or 'Administrator').strip()
+        if request.data.get('remarks'):
+            obj.remarks = str(request.data.get('remarks')).strip()
+        obj.save()
+        log_audit_event(request, 'PAYOUT', 'SalaryPayout', entity_id=obj.id, branch=obj.branch, summary=f"Paid ₹{add_amt} salary to {obj.employee.name} ({obj.month}) via {obj.payment_mode}")
+        return Response(SalaryPayoutSerializer(obj).data, status=status.HTTP_200_OK)
+
+
+class InternalMessageViewSet(viewsets.ModelViewSet):
+    serializer_class = InternalMessageSerializer
+
+    def get_queryset(self):
+        role, user_branch, username = get_requester_info(self.request)
+        qs = InternalMessage.objects.all().order_by('-created_at', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if role == 'staff' and user_branch:
+            qs = qs.filter(branch__iexact=user_branch)
+        elif branch_param and branch_param.upper() != 'ALL':
+            qs = qs.filter(branch__iexact=branch_param)
+
+        if role == 'staff':
+            role_q = models.Q(recipient_role__in=['ALL', 'STAFF']) | models.Q(sender_name__iexact=username)
+            if username:
+                role_q |= models.Q(recipient_username__iexact=username)
+            qs = qs.filter(role_q)
+        return qs
+
+    def perform_create(self, serializer):
+        role, user_branch, username = get_requester_info(self.request)
+        emp = resolve_logged_in_employee(username) if username else None
+        sender_name = str(
+            (emp.name if emp and emp.name else '')
+            or username
+            or ('Administrator' if role == 'admin' else 'Staff')
+        ).strip()
+        branch_val = (
+            user_branch
+            if role == 'staff' and user_branch
+            else (serializer.validated_data.get('branch') or user_branch or 'Vijayawada')
+        ).strip()
+        msg_type = str(serializer.validated_data.get('message_type') or 'CLARIFICATION').strip().upper()
+        if msg_type == 'ANNOUNCEMENT' and role == 'staff':
+            raise PermissionDenied('Only Team Leads and Administrators can post branch announcements.')
+        obj = serializer.save(
+            branch=branch_val,
+            sender_name=sender_name,
+            sender_role=role or 'staff',
+            recipient_role=str(serializer.validated_data.get('recipient_role') or 'ALL').strip().upper(),
+        )
+        log_audit_event(self.request, 'CREATE', 'InternalMessage', entity_id=obj.id, branch=obj.branch, summary=f"{obj.message_type}: {obj.subject}")
+
+    @action(detail=True, methods=['post'], url_path='acknowledge')
+    def acknowledge(self, request, pk=None):
+        role, _, username = get_requester_info(request)
+        obj = self.get_object()
+        actor = (username or ('Administrator' if role == 'admin' else 'Staff')).strip()
+        acks = list(obj.acknowledged_by) if isinstance(obj.acknowledged_by, list) else []
+        if actor and actor not in acks:
+            acks.append(actor)
+            obj.acknowledged_by = acks
+            obj.save(update_fields=['acknowledged_by', 'updated_at'])
+        return Response(InternalMessageSerializer(obj).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='reply')
+    def reply(self, request, pk=None):
+        role, _, username = get_requester_info(request)
+        obj = self.get_object()
+        text = str(request.data.get('text') or '').strip()
+        if not text:
+            return Response({'detail': 'Reply text is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        emp = resolve_logged_in_employee(username) if username else None
+        sender = str((emp.name if emp and emp.name else '') or username or ('Administrator' if role == 'admin' else 'Staff')).strip()
+        replies = list(obj.replies) if isinstance(obj.replies, list) else []
+        replies.append({
+            'sender': sender,
+            'role': role or 'staff',
+            'text': text,
+            'timestamp': timezone.now().isoformat(),
+        })
+        obj.replies = replies
+        obj.save(update_fields=['replies', 'updated_at'])
+        return Response(InternalMessageSerializer(obj).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='resolve')
+    def resolve(self, request, pk=None):
+        role, _, _ = get_requester_info(request)
+        if role not in ('admin', 'team_lead', ''):
+            raise PermissionDenied('Only Team Lead or Admin can mark an escalation/thread resolved.')
+        obj = self.get_object()
+        obj.is_resolved = not bool(obj.is_resolved)
+        obj.save(update_fields=['is_resolved', 'updated_at'])
+        return Response(InternalMessageSerializer(obj).data, status=status.HTTP_200_OK)
+
+
+class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = AuditLogSerializer
+
+    def get_queryset(self):
+        role, _, _ = get_requester_info(self.request)
+        if role in ('staff', 'team_lead'):
+            raise PermissionDenied('Audit logs are strictly restricted to Administrators.')
+        qs = AuditLog.objects.all().order_by('-created_at', '-id')
+        branch_param = (self.request.query_params.get('branch') or '').strip()
+        if branch_param and branch_param.upper() != 'ALL':
+            qs = qs.filter(branch__iexact=branch_param)
+        entity_type = (self.request.query_params.get('entity_type') or '').strip()
+        if entity_type:
+            qs = qs.filter(entity_type__iexact=entity_type)
+        return qs[:250]
+
+
+@api_view(['GET'])
+def profit_report_view(request):
+    """
+    Consolidated P&L analytics across Swipes, Billing, Card-to-Card, Expenses, and Salary Payouts.
+    Supports filtering by branch ('ALL' or specific), from_date, to_date, staff, and gateway/mode.
+    """
+    role, _, _ = get_requester_info(request)
+    if role in ('staff', 'team_lead'):
+        raise PermissionDenied('Financial P&L reports are restricted to Administrators.')
+
+    branch = (request.query_params.get('branch') or '').strip()
+    from_date = (request.query_params.get('from_date') or '').strip()
+    to_date = (request.query_params.get('to_date') or '').strip()
+    staff_filter = (request.query_params.get('staff') or '').strip().lower()
+    mode_filter = (request.query_params.get('mode') or '').strip().upper()
+
+    tx_qs = Transaction.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    bill_qs = BillingTransaction.objects.exclude(settlement_status__in=['FAILED', 'REFUNDED'])
+    c2c_qs = CardToCardPayment.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    exp_qs = Expense.objects.exclude(status='REJECTED')
+    sal_qs = SalaryPayout.objects.all()
+
+    if branch and branch.upper() != 'ALL':
+        tx_qs = tx_qs.filter(branch__iexact=branch)
+        bill_qs = bill_qs.filter(branch__iexact=branch)
+        c2c_qs = c2c_qs.filter(branch__iexact=branch)
+        exp_qs = exp_qs.filter(branch__iexact=branch)
+        sal_qs = sal_qs.filter(branch__iexact=branch)
+
+    if from_date:
+        tx_qs = tx_qs.filter(date__gte=from_date)
+        bill_qs = bill_qs.filter(date__gte=from_date)
+        c2c_qs = c2c_qs.filter(date__gte=from_date)
+        exp_qs = exp_qs.filter(expense_date__gte=from_date)
+        sal_qs = sal_qs.filter(month__gte=from_date[:7])
+    if to_date:
+        tx_qs = tx_qs.filter(date__lte=to_date)
+        bill_qs = bill_qs.filter(date__lte=to_date)
+        c2c_qs = c2c_qs.filter(date__lte=to_date)
+        exp_qs = exp_qs.filter(expense_date__lte=to_date)
+        sal_qs = sal_qs.filter(month__lte=to_date[:7])
+
+    if staff_filter:
+        tx_qs = tx_qs.filter(client_name__icontains=staff_filter)
+        bill_qs = bill_qs.filter(employee_name__icontains=staff_filter)
+        c2c_qs = c2c_qs.filter(staff_name__icontains=staff_filter)
+        exp_qs = exp_qs.filter(logged_by__icontains=staff_filter)
+    if mode_filter:
+        tx_qs = tx_qs.filter(models.Q(payment_mode__iexact=mode_filter) | models.Q(payout_dest__icontains=mode_filter))
+        bill_qs = bill_qs.filter(models.Q(mode_of_pay__iexact=mode_filter) | models.Q(charges_payment_mode__iexact=mode_filter))
+        c2c_qs = c2c_qs.filter(models.Q(gateway__iexact=mode_filter) | models.Q(payment_method__iexact=mode_filter))
+
+    swipe_vol = sum((float(t.amount or 0) for t in tx_qs), 0.0)
+    swipe_prof = sum((float(t.profit_made or 0) for t in tx_qs), 0.0)
+    swipe_pg = sum((float(t.platform_charge or 0) for t in tx_qs), 0.0)
+
+    bill_vol = sum((float(b.total_swipe_amount or 0) if float(b.total_swipe_amount or 0) > 0 else float(b.total_bill_amount or 0) for b in bill_qs), 0.0)
+    bill_prof = sum((float(b.total_profit or 0) for b in bill_qs), 0.0)
+    bill_pg = sum((float(b.total_pg_charges or 0) for b in bill_qs), 0.0)
+
+    c2c_vol = sum((float(c.principal_amount or 0) for c in c2c_qs), 0.0)
+    c2c_prof = sum((float(c.profit_made or 0) for c in c2c_qs), 0.0)
+    c2c_pg = sum((float(c.platform_charge or 0) for c in c2c_qs), 0.0)
+
+    total_expenses = sum((float(e.amount or 0) for e in exp_qs), 0.0)
+    total_salaries_paid = sum((float(s.amount_paid or 0) for s in sal_qs), 0.0)
+    total_salaries_payable = sum((float(s.net_payable or 0) for s in sal_qs), 0.0)
+
+    gross_profit = round(swipe_prof + bill_prof + c2c_prof, 2)
+    net_profit = round(gross_profit - total_expenses - total_salaries_paid, 2)
+
+    return Response({
+        'branch': branch or 'ALL',
+        'swipe_volume': round(swipe_vol, 2),
+        'swipe_profit': round(swipe_prof, 2),
+        'bill_volume': round(bill_vol, 2),
+        'bill_profit': round(bill_prof, 2),
+        'c2c_volume': round(c2c_vol, 2),
+        'c2c_profit': round(c2c_prof, 2),
+        'total_pg_costs': round(swipe_pg + bill_pg + c2c_pg, 2),
+        'gross_profit': gross_profit,
+        'total_expenses': round(total_expenses, 2),
+        'total_salaries_paid': round(total_salaries_paid, 2),
+        'total_salaries_payable': round(total_salaries_payable, 2),
+        'net_profit': net_profit,
+    }, status=status.HTTP_200_OK)
+
 
 
 

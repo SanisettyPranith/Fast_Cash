@@ -3,6 +3,7 @@ import React, { useState, useMemo } from 'react';
 export default function Dashboard({
   transactions = [],
   billingTransactions = [],
+  cardToCardPayments = [],
   activeBranch = 'Vijayawada',
 }) {
   const [activityFilter, setActivityFilter] = useState('all'); // 'all', 'swipes', 'bills'
@@ -39,6 +40,11 @@ export default function Dashboard({
   const todayBills = useMemo(
     () => (billingTransactions || []).filter((b) => isToday(b.date || b.created_at)),
     [billingTransactions]
+  );
+
+  const todayC2C = useMemo(
+    () => (cardToCardPayments || []).filter((c) => isToday(c.date || c.created_at)),
+    [cardToCardPayments]
   );
 
   // Card Swipes progress aggregated by staff
@@ -122,8 +128,23 @@ export default function Dashboard({
       });
     }
 
+    if (activityFilter === 'all') {
+      todayC2C.forEach((c) => {
+        const staff = c.staff_name || 'UNASSIGNED';
+        list.push({
+          id: `c2c-${c.id}`,
+          type: 'c2c',
+          staffName: String(staff).trim().toUpperCase(),
+          customerName: c.customer_name || 'Customer',
+          volume: Number(c.principal_amount || 0),
+          profit: Number(c.profit_made || 0),
+          date: c.date || c.created_at,
+        });
+      });
+    }
+
     return list;
-  }, [activityFilter, todaySwipes, todayBills]);
+  }, [activityFilter, todaySwipes, todayBills, todayC2C]);
 
   // Combined client progress for leaderboard
   const clientProgress = useMemo(() => {

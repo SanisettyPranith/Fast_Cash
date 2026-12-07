@@ -11,6 +11,9 @@ import {
   getAttendanceSummary,
   resetEmployeeDevice,
   resolveMediaUrl,
+  getSalaryPayouts,
+  generateSalaryPayouts,
+  recordSalaryPayment,
 } from '../api';
 import AttendanceSalarySummaryCard from './AttendanceSalarySummaryCard';
 
@@ -107,6 +110,19 @@ export default function AttendanceManager({
   // Audit selfie preview modal
   const [previewSelfieUrl, setPreviewSelfieUrl] = useState('');
 
+  // Salary Payouts state
+  const [salaryPayouts, setSalaryPayouts] = useState([]);
+  const [commissionPct, setCommissionPct] = useState('0');
+  const [generatingPayouts, setGeneratingPayouts] = useState(false);
+  const [payModalRow, setPayModalRow] = useState(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMode, setPayMode] = useState('CASH');
+  const [payUtr, setPayUtr] = useState('');
+  const [payAdvanceDed, setPayAdvanceDed] = useState('');
+  const [payBonusAmt, setPayBonusAmt] = useState('');
+  const [payRemarks, setPayRemarks] = useState('');
+  const [savingPayout, setSavingPayout] = useState(false);
+
   const loggedInEmployee = useMemo(() => {
     const clean = (currentUser || '').trim().toLowerCase();
     const matched = (directory || []).find(
@@ -186,6 +202,16 @@ export default function AttendanceManager({
         } catch {
           setBranchSummaries([]);
         }
+      }
+      try {
+        const payRes = await getSalaryPayouts(
+          isAdmin ? { branch: activeBranch, month: selectedMonth } : { month: selectedMonth }
+        );
+        if (Array.isArray(payRes?.data)) {
+          setSalaryPayouts(payRes.data);
+        }
+      } catch {
+        // ignore if offline / mocked
       }
     } finally {
       setLoading(false);
@@ -1265,6 +1291,204 @@ export default function AttendanceManager({
           </table>
         </div>
       </div>
+
+      {/* Monthly Salary Payouts Ledger (Pending / Partial / Paid + Commission & Advances) */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div>
+            <h4 className="text-base font-extrabold text-slate-900">
+              💰 Salary Payouts, Commission &amp; Advance Ledger ({selectedMonth})
+            </h4>
+            <p className="text-xs text-slate-500">
+              Track net payable salary, sales commissions, advance deductions, and Cash/Bank/QR payouts.
+            </p>
+          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+                <label htmlFor="salaryCommissionPctInput" className="text-[11px] font-bold text-slate-600">
+                  Comm %:
+                </label>
+                <input
+                  id="salaryCommissionPctInput"
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={commissionPct}
+                  onChange={(e) => setCommissionPct(e.target.value)}
+                  className="w-14 px-1.5 py-0.5 border border-slate-300 rounded text-xs font-bold bg-white"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={generatingPayouts}
+                onClick={async () => {
+                  setGeneratingPayouts(true);
+                  try {
+                    await generateSalaryPayouts({
+                      branch: activeBranch,
+                      month: selectedMonth,
+                      commission_percent: parseFloat(commissionPct) || 0,
+                    });
+                    setRefreshTick((t) => t + 1);
+                  } catch (err) {
+                    alert(err?.response?.data?.detail || 'Failed to generate salary payouts.');
+                  } finally {
+                    setGeneratingPayouts(false);
+                  }
+                }}
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-extrabold shadow-xs disabled:opacity-50 cursor-pointer"
+              >
+                {generatingPayouts ? 'Generating...' : '🔄 Generate / Sync Month Payroll'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {salaryPayouts.length > 0 ? (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-900 text-white uppercase text-[10px]">
+                <tr>
+                  <th className="p-2.5">Employee</th>
+                  <th className="p-2.5 text-right">Base Earned</th>
+                  <th className="p-2.5 text-right">Commission</th>
+                  <th className="p-2.5 text-right">Bonus</th>
+                  <th className="p-2.5 text-right">Advance Ded.</th>
+                  <th className="p-2.5 text-right">Net Payable</th>
+                  <th className="p-2.5 text-right">Paid</th>
+                  <th className="p-2.5 text-right">Pending</th>
+                  <th className="p-2.5">Status</th>
+                  {isAdmin && <th className="p-2.5 text-center">Action</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {salaryPayouts.map((sp) => (
+                  <tr key={sp.id} className="hover:bg-slate-50">
+                    <td className="p-2.5 font-bold text-slate-900">{sp.employee_name}</td>
+                    <td className="p-2.5 text-right">₹{Number(sp.base_earned || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                    <td className="p-2.5 text-right text-indigo-700 font-semibold">+₹{Number(sp.commission_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                    <td className="p-2.5 text-right text-emerald-700 font-semibold">+₹{Number(sp.bonus_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                    <td className="p-2.5 text-right text-rose-600">-₹{Number(sp.advance_deducted || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                    <td className="p-2.5 text-right font-extrabold">₹{Number(sp.net_payable || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                    <td className="p-2.5 text-right text-emerald-700 font-bold">₹{Number(sp.amount_paid || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                    <td className="p-2.5 text-right text-amber-700 font-bold">₹{Number(sp.pending_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                    <td className="p-2.5">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        sp.payout_status === 'PAID'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : sp.payout_status === 'PARTIAL'
+                          ? 'bg-amber-50 text-amber-800 border-amber-300'
+                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}>
+                        {sp.payout_status}
+                      </span>
+                    </td>
+                    {isAdmin && (
+                      <td className="p-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayModalRow(sp);
+                            setPayAmount(String(sp.pending_amount || sp.net_payable || ''));
+                            setPayMode(sp.payment_mode || 'CASH');
+                            setPayUtr('');
+                            setPayAdvanceDed(String(sp.advance_deducted || 0));
+                            setPayBonusAmt(String(sp.bonus_amount || 0));
+                            setPayRemarks('');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          💸 Pay
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400">
+            {isAdmin
+              ? 'Click "Generate / Sync Month Payroll" above to calculate net payable salaries, commissions, and track payouts.'
+              : 'No salary payout records generated yet for this month.'}
+          </p>
+        )}
+      </div>
+
+      {/* Record Salary Payment Modal */}
+      {payModalRow && isAdmin && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h4 className="text-base font-bold text-slate-900">💸 Record Salary Payout — {payModalRow.employee_name}</h4>
+              <button type="button" onClick={() => setPayModalRow(null)} className="text-slate-400 hover:text-slate-700 text-xl font-bold">&times;</button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingPayout(true);
+                try {
+                  await recordSalaryPayment(payModalRow.id, {
+                    amount: parseFloat(payAmount) || 0,
+                    payment_mode: payMode,
+                    utr_reference: payUtr.trim(),
+                    advance_deducted: parseFloat(payAdvanceDed) || 0,
+                    bonus_amount: parseFloat(payBonusAmt) || 0,
+                    remarks: payRemarks.trim(),
+                  });
+                  setPayModalRow(null);
+                  setRefreshTick((t) => t + 1);
+                  if (reloadData) await reloadData();
+                } catch (err) {
+                  alert(err?.response?.data?.detail || 'Failed to record salary payment.');
+                } finally {
+                  setSavingPayout(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Pay Amount (₹) *</label>
+                  <input type="number" step="0.01" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold" required />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Payment Mode</label>
+                  <select value={payMode} onChange={(e) => setPayMode(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-white">
+                    <option value="CASH">Cash Drawer</option>
+                    <option value="BANK_TRANSFER">Bank Transfer</option>
+                    <option value="CENTRAL_QR">Central QR</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Advance Deducted (₹)</label>
+                  <input type="number" step="0.01" value={payAdvanceDed} onChange={(e) => setPayAdvanceDed(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Bonus / Incentive (₹)</label>
+                  <input type="number" step="0.01" value={payBonusAmt} onChange={(e) => setPayBonusAmt(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-700 mb-1">UTR / Reference</label>
+                <input type="text" value={payUtr} onChange={(e) => setPayUtr(e.target.value)} placeholder="Optional bank / UPI ref" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono" />
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Remarks</label>
+                <input type="text" value={payRemarks} onChange={(e) => setPayRemarks(e.target.value)} placeholder="Optional note" className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button type="button" onClick={() => setPayModalRow(null)} className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-bold">Cancel</button>
+                <button type="submit" disabled={savingPayout} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-extrabold disabled:opacity-50">
+                  {savingPayout ? 'Saving...' : 'Confirm Salary Payment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Selfie Audit Lightbox Modal */}
       {previewSelfieUrl && (

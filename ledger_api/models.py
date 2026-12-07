@@ -19,6 +19,8 @@ class Transaction(models.Model):
     bank_issuer = models.CharField(max_length=255, blank=True, default='')
     network = models.CharField(max_length=100, blank=True, default='')
     card_variant = models.CharField(max_length=255, blank=True, default='')
+    card_region = models.CharField(max_length=20, blank=True, default='DOMESTIC')
+    terminal_mode = models.CharField(max_length=30, blank=True, default='POS_SWIPE')
     last_4_digits = models.CharField(max_length=120, blank=True, default='')
     payout_dest = models.CharField(max_length=150, blank=True, default='')
     swipe_splits = models.JSONField(default=list, blank=True)
@@ -27,6 +29,8 @@ class Transaction(models.Model):
     pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     wallet_settled = models.BooleanField(default=False)
     settled_wallet_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    settlement_status = models.CharField(max_length=20, blank=True, default='SETTLED')
+    utr_reference = models.CharField(max_length=120, blank=True, default='')
     date = models.DateField(default=datetime.date.today, blank=True)
     is_verified = models.BooleanField(default=False)
 
@@ -56,6 +60,8 @@ class PlatformCharge(models.Model):
     charge_type = models.CharField(max_length=20, default='flat', choices=[('flat', 'Flat (₹)'), ('percent', 'Percentage (%)')])
     charge_value = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     sub_gateways = models.JSONField(default=list, blank=True)
+    slab_rules = models.JSONField(default=list, blank=True)
+    network_rates = models.JSONField(default=dict, blank=True)
     description = models.CharField(max_length=255, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -68,6 +74,12 @@ class BillingTransaction(models.Model):
     employee_name = models.CharField(max_length=150, blank=True, default='')
     customer_name = models.CharField(max_length=150, blank=True, default='')
     customer_phone = models.CharField(max_length=50, blank=True, default='')
+    bill_category = models.CharField(max_length=40, blank=True, default='CREDIT_CARD')
+    biller_name = models.CharField(max_length=120, blank=True, default='')
+    consumer_id = models.CharField(max_length=120, blank=True, default='')
+    billing_cycle = models.CharField(max_length=60, blank=True, default='')
+    receipt_ref = models.CharField(max_length=120, blank=True, default='')
+    settlement_status = models.CharField(max_length=20, blank=True, default='SUCCESS')
 
     # Bill Payment (Paying the Card Due)
     total_bill_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -257,12 +269,16 @@ class Expense(models.Model):
     logged_by = models.CharField(max_length=150)
     logged_by_username = models.CharField(max_length=100, blank=True, default='')
     logged_by_role = models.CharField(max_length=30, blank=True, default='staff')
+    category = models.CharField(max_length=50, blank=True, default='LOCAL_OPS')
+    payment_source = models.CharField(max_length=30, blank=True, default='CASH_DRAWER')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     expense_date = models.DateField(default=datetime.date.today)
     expense_time = models.TimeField(default=datetime.time(9, 0))
     remark = models.CharField(max_length=500, blank=True, default='')
     receipt = models.FileField(upload_to='expense_receipts/', blank=True, null=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='APPROVED')
+    reviewed_by = models.CharField(max_length=150, blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -307,6 +323,8 @@ class CardToCardPayment(models.Model):
     pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     wallet_settled = models.BooleanField(default=True)
     settled_wallet_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    settlement_status = models.CharField(max_length=20, blank=True, default='SETTLED')
+    utr_reference = models.CharField(max_length=120, blank=True, default='')
     remarks = models.CharField(max_length=255, blank=True, default='')
     is_verified = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -363,6 +381,9 @@ class WalletLedgerEntry(models.Model):
     ifsc_code = models.CharField(max_length=32, blank=True, default='')
     account_holder_name = models.CharField(max_length=150, blank=True, default='')
     bank_name = models.CharField(max_length=150, blank=True, default='')
+    utr_reference = models.CharField(max_length=120, blank=True, default='')
+    reconciled = models.BooleanField(default=False)
+    reconciliation_status = models.CharField(max_length=20, blank=True, default='MATCHED')
     note = models.CharField(max_length=255, blank=True, default='')
     created_by = models.CharField(max_length=150, blank=True, default='')
     date = models.DateField(default=datetime.date.today)
@@ -492,6 +513,141 @@ class PendingTransactionDraft(models.Model):
 
     def __str__(self):
         return f"[{self.branch}] Draft ({self.entry_type}): {self.customer_name or self.customer_phone or self.draft_key}"
+
+
+class CashShiftClose(models.Model):
+    STATUS_CHOICES = [
+        ('OPEN', 'Open'),
+        ('CLOSED', 'Closed / Matched'),
+        ('VARIANCE_ALERT', 'Variance Alert'),
+    ]
+
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    shift_date = models.DateField(default=datetime.date.today)
+    opening_balance = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    expected_closing = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    physical_counted = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    variance = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    denomination_notes = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='CLOSED')
+    closed_by = models.CharField(max_length=150, blank=True, default='')
+    remarks = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-shift_date', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] Shift {self.shift_date} ({self.status}) Var: ₹{self.variance}"
+
+
+class SalaryPayout(models.Model):
+    PAYOUT_STATUS_CHOICES = [
+        ('PENDING', 'Pending'),
+        ('PARTIAL', 'Partial'),
+        ('PAID', 'Paid'),
+    ]
+
+    employee = models.ForeignKey(Directory, on_delete=models.CASCADE, related_name='salary_payouts')
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    month = models.CharField(max_length=7)  # YYYY-MM
+    base_earned = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    commission_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    advance_deducted = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    other_deductions = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    bonus_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    net_payable = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    pending_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    payout_status = models.CharField(max_length=20, choices=PAYOUT_STATUS_CHOICES, default='PENDING')
+    payment_mode = models.CharField(max_length=30, blank=True, default='CASH')
+    utr_reference = models.CharField(max_length=120, blank=True, default='')
+    paid_date = models.DateField(null=True, blank=True)
+    paid_by = models.CharField(max_length=150, blank=True, default='')
+    remarks = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('employee', 'month')
+        ordering = ['-month', '-id']
+
+    def save(self, *args, **kwargs):
+        net = max(
+            Decimal('0.00'),
+            (
+                Decimal(str(self.base_earned or 0))
+                + Decimal(str(self.commission_amount or 0))
+                + Decimal(str(self.bonus_amount or 0))
+                - Decimal(str(self.advance_deducted or 0))
+                - Decimal(str(self.other_deductions or 0))
+            ).quantize(Decimal('0.01')),
+        )
+        paid = max(Decimal('0.00'), Decimal(str(self.amount_paid or 0)).quantize(Decimal('0.01')))
+        pend = max(Decimal('0.00'), (net - paid).quantize(Decimal('0.01')))
+        self.net_payable = net
+        self.pending_amount = pend
+        if pend <= Decimal('0.01') and net > Decimal('0.00'):
+            self.payout_status = 'PAID'
+        elif paid > Decimal('0.00'):
+            self.payout_status = 'PARTIAL'
+        else:
+            self.payout_status = 'PENDING'
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"[{self.branch}] {self.employee.name} ({self.month}) - {self.payout_status}"
+
+
+class InternalMessage(models.Model):
+    MESSAGE_TYPES = [
+        ('ANNOUNCEMENT', 'Announcement'),
+        ('ESCALATION', 'Escalation'),
+        ('CLARIFICATION', 'Clarification'),
+        ('HANDOVER', 'Shift Handover'),
+    ]
+
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    sender_name = models.CharField(max_length=150)
+    sender_role = models.CharField(max_length=30, default='staff')
+    recipient_role = models.CharField(max_length=30, default='ALL')  # ALL | STAFF | TEAM_LEAD | ADMIN
+    recipient_username = models.CharField(max_length=100, blank=True, default='')
+    message_type = models.CharField(max_length=20, choices=MESSAGE_TYPES, default='CLARIFICATION')
+    related_ref = models.CharField(max_length=120, blank=True, default='')
+    subject = models.CharField(max_length=200)
+    body = models.TextField()
+    requires_ack = models.BooleanField(default=False)
+    acknowledged_by = models.JSONField(default=list, blank=True)
+    is_resolved = models.BooleanField(default=False)
+    replies = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.message_type}: {self.subject} ({self.sender_name})"
+
+
+class AuditLog(models.Model):
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    actor_name = models.CharField(max_length=150, blank=True, default='')
+    actor_role = models.CharField(max_length=30, blank=True, default='')
+    action = models.CharField(max_length=40)
+    entity_type = models.CharField(max_length=60)
+    entity_id = models.CharField(max_length=60, blank=True, default='')
+    summary = models.CharField(max_length=300, blank=True, default='')
+    details = models.JSONField(default=dict, blank=True)
+    ip_address = models.CharField(max_length=64, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"[{self.branch}] {self.action} {self.entity_type}#{self.entity_id} by {self.actor_name}"
+
 
 
 

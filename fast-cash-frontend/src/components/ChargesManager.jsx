@@ -16,6 +16,9 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
   const [chargeValue, setChargeValue] = useState('0');
   const [description, setDescription] = useState('');
   const [subGateways, setSubGateways] = useState([{ name: '', charge_percent: '' }]);
+  const [slabRules, setSlabRules] = useState([]);
+  const [intlSurcharge, setIntlSurcharge] = useState('');
+  const [amexRate, setAmexRate] = useState('');
 
   // Edit Form state
   const [editName, setEditName] = useState('');
@@ -23,6 +26,9 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
   const [editChargeValue, setEditChargeValue] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editSubGateways, setEditSubGateways] = useState([]);
+  const [editSlabRules, setEditSlabRules] = useState([]);
+  const [editIntlSurcharge, setEditIntlSurcharge] = useState('');
+  const [editAmexRate, setEditAmexRate] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -65,7 +71,36 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
           }))
         : []
     );
+    const existingSlabs = Array.isArray(charge.slab_rules) ? charge.slab_rules : [];
+    setEditSlabRules(
+      existingSlabs.map((s) => ({
+        min_amount: String(s.min_amount ?? ''),
+        max_amount: String(s.max_amount ?? ''),
+        extra_percent: String(s.extra_percent ?? ''),
+        flat_fee: String(s.flat_fee ?? ''),
+      }))
+    );
+    const netRates = charge.network_rates && typeof charge.network_rates === 'object' ? charge.network_rates : {};
+    setEditIntlSurcharge(netRates.INTERNATIONAL_SURCHARGE !== undefined ? String(netRates.INTERNATIONAL_SURCHARGE) : '');
+    setEditAmexRate(netRates.AMEX !== undefined ? String(netRates.AMEX) : '');
   };
+
+  const buildNetworkRatesPayload = (amexVal, intlVal) => {
+    const out = {};
+    if (String(amexVal ?? '').trim() !== '') out.AMEX = Number(amexVal) || 0;
+    if (String(intlVal ?? '').trim() !== '') out.INTERNATIONAL_SURCHARGE = Number(intlVal) || 0;
+    return out;
+  };
+
+  const buildSlabRulesPayload = (rows) =>
+    (rows || [])
+      .filter((r) => String(r.min_amount ?? '').trim() !== '' || String(r.max_amount ?? '').trim() !== '' || String(r.extra_percent ?? '').trim() !== '' || String(r.flat_fee ?? '').trim() !== '')
+      .map((r) => ({
+        min_amount: Number(r.min_amount || 0),
+        max_amount: Number(r.max_amount || 0),
+        extra_percent: Number(r.extra_percent || 0),
+        flat_fee: Number(r.flat_fee || 0),
+      }));
 
   const normalizeSubGatewaysPayload = (rows) => {
     const cleaned = [];
@@ -119,6 +154,8 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
         charge_type: chargeType,
         charge_value: val,
         sub_gateways: parsedSubs.data,
+        slab_rules: buildSlabRulesPayload(slabRules),
+        network_rates: buildNetworkRatesPayload(amexRate, intlSurcharge),
         description: description.trim(),
       });
 
@@ -127,6 +164,9 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
       setDescription('');
       setChargeType('flat');
       setSubGateways([{ name: '', charge_percent: '' }]);
+      setSlabRules([]);
+      setIntlSurcharge('');
+      setAmexRate('');
       setShowAddModal(false);
 
       await fetchCharges();
@@ -175,6 +215,8 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
         charge_type: editChargeType,
         charge_value: val,
         sub_gateways: parsedSubs.data,
+        slab_rules: buildSlabRulesPayload(editSlabRules),
+        network_rates: buildNetworkRatesPayload(editAmexRate, editIntlSurcharge),
         description: editDescription.trim(),
       });
 
@@ -318,6 +360,109 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
           ))}
         </div>
       )}
+    </div>
+  );
+
+  const renderSlabAndNetworkEditor = (slabs, setSlabs, amexVal, setAmexVal, intlVal, setIntlVal) => (
+    <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-3.5 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <div>
+          <label className="block text-xs font-bold uppercase tracking-wider text-amber-900">
+            Slab MDR &amp; Card Network Surcharges (Optional)
+          </label>
+          <p className="text-[11px] text-amber-800">
+            Configure International card surcharge, AMEX base rate, or amount-slab extra fees.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setSlabs([...(slabs || []), { min_amount: '', max_amount: '', extra_percent: '', flat_fee: '' }])}
+          className="px-2 py-1 rounded-lg text-[11px] font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 transition cursor-pointer"
+        >
+          + Add Slab
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="block text-[10px] font-bold uppercase text-slate-600 mb-0.5">AMEX Base Rate (%)</label>
+          <input
+            type="number"
+            step="0.01"
+            value={amexVal}
+            onChange={(e) => setAmexVal(e.target.value)}
+            placeholder="e.g. 2.90"
+            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono bg-white"
+          />
+        </div>
+        <div>
+          <label className="block text-[10px] font-bold uppercase text-slate-600 mb-0.5">International Surcharge (+%)</label>
+          <input
+            type="number"
+            step="0.01"
+            value={intlVal}
+            onChange={(e) => setIntlVal(e.target.value)}
+            placeholder="e.g. 1.00"
+            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono bg-white"
+          />
+        </div>
+      </div>
+      {(slabs || []).map((sl, sIdx) => (
+        <div key={sIdx} className="grid grid-cols-9 gap-1.5 items-center">
+          <input
+            type="number"
+            placeholder="Min ₹"
+            value={sl.min_amount}
+            onChange={(e) => {
+              const next = [...slabs];
+              next[sIdx] = { ...next[sIdx], min_amount: e.target.value };
+              setSlabs(next);
+            }}
+            className="col-span-2 px-2 py-1 border border-slate-300 rounded text-[11px] bg-white"
+          />
+          <input
+            type="number"
+            placeholder="Max ₹"
+            value={sl.max_amount}
+            onChange={(e) => {
+              const next = [...slabs];
+              next[sIdx] = { ...next[sIdx], max_amount: e.target.value };
+              setSlabs(next);
+            }}
+            className="col-span-2 px-2 py-1 border border-slate-300 rounded text-[11px] bg-white"
+          />
+          <input
+            type="number"
+            step="0.01"
+            placeholder="+%"
+            value={sl.extra_percent}
+            onChange={(e) => {
+              const next = [...slabs];
+              next[sIdx] = { ...next[sIdx], extra_percent: e.target.value };
+              setSlabs(next);
+            }}
+            className="col-span-2 px-2 py-1 border border-slate-300 rounded text-[11px] bg-white"
+          />
+          <input
+            type="number"
+            step="0.01"
+            placeholder="+₹"
+            value={sl.flat_fee}
+            onChange={(e) => {
+              const next = [...slabs];
+              next[sIdx] = { ...next[sIdx], flat_fee: e.target.value };
+              setSlabs(next);
+            }}
+            className="col-span-2 px-2 py-1 border border-slate-300 rounded text-[11px] bg-white"
+          />
+          <button
+            type="button"
+            onClick={() => setSlabs(slabs.filter((_, i) => i !== sIdx))}
+            className="col-span-1 text-rose-600 font-bold text-xs cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      ))}
     </div>
   );
 
@@ -560,6 +705,8 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
 
               {renderSubGatewayEditor(subGateways, setSubGateways)}
 
+              {renderSlabAndNetworkEditor(slabRules, setSlabRules, amexRate, setAmexRate, intlSurcharge, setIntlSurcharge)}
+
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
                   Optional Description / Notes
@@ -663,6 +810,8 @@ export default function ChargesManager({ platformCharges = [], role = 'admin', r
               </div>
 
               {renderSubGatewayEditor(editSubGateways, setEditSubGateways)}
+
+              {renderSlabAndNetworkEditor(editSlabRules, setEditSlabRules, editAmexRate, setEditAmexRate, editIntlSurcharge, setEditIntlSurcharge)}
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">

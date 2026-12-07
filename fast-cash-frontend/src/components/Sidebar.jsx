@@ -50,6 +50,7 @@ export default function Sidebar({
     ...(isAdminOrLead ? [
       { id: 'expenses', label: 'Expenses', icon: '💸' },
     ] : []),
+    { id: 'communications', label: 'Team Comms', icon: '💬' },
     ...(isAdmin ? [
       { id: 'clients', label: 'Employee Management', icon: '👥' },
       { id: 'employee-details', label: 'Employee Details', icon: '🪪' },
@@ -59,6 +60,7 @@ export default function Sidebar({
     ] : []),
     ...(isAdmin ? [
       { id: 'reports', label: 'Reports & P&L', icon: '📈' },
+      { id: 'audit-logs', label: 'Audit Logs', icon: '📜' },
     ] : []),
   ];
 

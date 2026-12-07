@@ -32,12 +32,17 @@ const API = axios.create({
     baseURL: API_BASE_URL,
 });
 
-export const setAuthHeaders = ({ role, branch, username } = {}) => {
+export const setAuthHeaders = ({ role, branch, username, token } = {}) => {
     const deviceId = getDeviceId();
     const targets = [API.defaults.headers.common, axios.defaults.headers.common];
     targets.forEach((headers) => {
         if (!headers) return;
         headers['X-Device-Id'] = deviceId;
+        if (token) {
+            headers['Authorization'] = `Bearer ${token}`;
+        } else if (role === undefined && branch === undefined && username === undefined) {
+            delete headers['Authorization'];
+        }
         if (role) {
             headers['X-User-Role'] = role;
         } else {
@@ -163,5 +168,26 @@ export const getRegistrations = (params) => API.get('registrations/', { params }
 export const createRegistration = (formData) => API.post('registrations/', formData);
 export const addCustomerCard = (customerId, data) => API.post(`registrations/${customerId}/add-card/`, data);
 export const deleteRegistration = (id) => API.delete(`registrations/${id}/`);
+
+export const setTransactionSettlement = (id, data) => API.post(`transactions/${id}/set-settlement/`, data);
+export const setCardToCardSettlement = (id, data) => API.post(`card-to-card/${id}/set-settlement/`, data);
+export const setBillingSettlement = (id, data) => API.post(`billing/${id}/set-settlement/`, data);
+export const reconcileWalletEntry = (id, data) => API.post(`wallet-ledger/${id}/reconcile/`, data);
+
+export const getCashShifts = (params) => API.get('cash-shifts/', { params });
+export const createCashShiftClose = (data) => API.post('cash-shifts/', data);
+
+export const getSalaryPayouts = (params) => API.get('salary-payouts/', { params });
+export const generateSalaryPayouts = (data) => API.post('salary-payouts/generate-month/', data);
+export const recordSalaryPayment = (id, data) => API.post(`salary-payouts/${id}/record-payment/`, data);
+
+export const getInternalMessages = (params) => API.get('messages/', { params });
+export const createInternalMessage = (data) => API.post('messages/', data);
+export const acknowledgeInternalMessage = (id) => API.post(`messages/${id}/acknowledge/`);
+export const replyInternalMessage = (id, text) => API.post(`messages/${id}/reply/`, { text });
+export const resolveInternalMessage = (id) => API.post(`messages/${id}/resolve/`);
+
+export const getAuditLogs = (params) => API.get('audit-logs/', { params });
+export const getProfitReport = (params) => API.get('profit-report/', { params });
 
 export default API;

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { getGatewayWallets, topUpGatewayWallet, getBankAccounts } from '../api';
+import { getGatewayWallets, topUpGatewayWallet, getBankAccounts, reconcileWalletEntry } from '../api';
 
 const EMPTY_LIST = [];
 
@@ -242,6 +242,7 @@ export default function QrManager({
   const [inflowType, setInflowType] = useState('ADD');
   const [inflowAmount, setInflowAmount] = useState('');
   const [inflowQrAccount, setInflowQrAccount] = useState('');
+  const [inflowUtrRef, setInflowUtrRef] = useState('');
   const [inflowNote, setInflowNote] = useState('');
   const [inflowDate, setInflowDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [savingInflow, setSavingInflow] = useState(false);
@@ -368,6 +369,7 @@ export default function QrManager({
         entry_type: inflowType,
         amount: amt.toFixed(2),
         qr_account_details: inflowQrAccount.trim(),
+        utr_reference: inflowUtrRef.trim(),
         note: inflowNote.trim() || (inflowType === 'ADD' ? 'Central QR Inflow Added' : 'Central QR Deducted'),
         created_by: currentUser || role,
         date: inflowDate || new Date().toISOString().split('T')[0],
@@ -375,6 +377,7 @@ export default function QrManager({
       setShowInflowModal(false);
       setInflowAmount('');
       setInflowQrAccount('');
+      setInflowUtrRef('');
       setInflowNote('');
       setRefreshTick((t) => t + 1);
       if (reloadData) await reloadData();
@@ -559,6 +562,8 @@ export default function QrManager({
                   <th className="p-2.5">Type</th>
                   <th className="p-2.5">Added By</th>
                   <th className="p-2.5">QR Account Details</th>
+                  <th className="p-2.5">UTR / Ref</th>
+                  <th className="p-2.5">Reconciliation</th>
                   <th className="p-2.5">Note / Source</th>
                   <th className="p-2.5 text-right">Amount (₹)</th>
                 </tr>
@@ -566,6 +571,7 @@ export default function QrManager({
               <tbody className="divide-y divide-slate-100">
                 {qrEntries.map((entry) => {
                   const accLabel = [entry.bank_name, entry.account_no].filter(Boolean).join(' • ');
+                  const recSt = String(entry.reconciliation_status || (entry.reconciled ? 'MATCHED' : 'PENDING')).toUpperCase();
                   return (
                     <tr key={entry.id} className="hover:bg-slate-50">
                       <td className="p-2.5 font-mono">{entry.date}</td>
@@ -578,6 +584,31 @@ export default function QrManager({
                       </td>
                       <td className="p-2.5 font-semibold">{entry.created_by || '—'}</td>
                       <td className="p-2.5 font-semibold text-blue-800">{accLabel || '—'}</td>
+                      <td className="p-2.5 font-mono text-[11px]">{entry.utr_reference || '—'}</td>
+                      <td className="p-2.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextRec = recSt === 'MATCHED' ? 'DISPUTED' : 'MATCHED';
+                            try {
+                              await reconcileWalletEntry(entry.id, { reconciliation_status: nextRec });
+                              setRefreshTick((t) => t + 1);
+                            } catch (err) {
+                              alert(err?.response?.data?.detail || 'Failed to update reconciliation.');
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                            recSt === 'MATCHED'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : recSt === 'DISPUTED'
+                              ? 'bg-rose-50 text-rose-700 border-rose-300'
+                              : 'bg-amber-50 text-amber-800 border-amber-300'
+                          }`}
+                          title="Click to toggle Matched / Disputed"
+                        >
+                          {recSt}
+                        </button>
+                      </td>
                       <td className="p-2.5">{entry.note || '—'}</td>
                     <td
                       className={`p-2.5 text-right font-extrabold ${
@@ -696,6 +727,20 @@ export default function QrManager({
                     />
                   ))}
                 </datalist>
+              </div>
+              <div>
+                <label htmlFor="qrInflowUtrInput" className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                  UTR / UPI Transaction Reference
+                </label>
+                <input
+                  id="qrInflowUtrInput"
+                  aria-label="UTR Reference"
+                  type="text"
+                  value={inflowUtrRef}
+                  onChange={(e) => setInflowUtrRef(e.target.value)}
+                  placeholder="e.g. 634120987123"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+                />
               </div>
               <div>
                 <label htmlFor="qrInflowNoteInput" className="block text-xs font-bold uppercase text-slate-700 mb-1">
