@@ -598,6 +598,45 @@ def filter_queryset_by_user_field(queryset, field_name, username):
     return queryset.filter(user_q)
 
 
+VALID_THEMES = (
+    'classic',
+    'galaxy',
+    'genz',
+    'devotion',
+    'anime',
+    'light',
+    'ocean',
+    'emerald',
+    'sunset',
+    'lavender',
+)
+
+
+def _find_directory_user(role, username):
+    clean = (username or '').strip()
+    if clean:
+        rec = Directory.objects.filter(
+            models.Q(username__iexact=clean) | models.Q(name__iexact=clean)
+        ).first()
+        if rec:
+            return rec
+    if role == 'admin' or clean.lower() == 'admin':
+        return Directory.objects.filter(
+            models.Q(username__iexact='admin') | models.Q(category__iexact='Admin')
+        ).first()
+    if role == 'team_lead' or clean.lower() == 'teamlead':
+        return Directory.objects.filter(
+            models.Q(username__iexact='teamlead') | models.Q(name__iexact='Team Lead')
+        ).first()
+    return None
+
+
+def resolve_user_preferred_theme(role, username):
+    rec = _find_directory_user(role, username)
+    theme = (getattr(rec, 'preferred_theme', '') or 'classic').strip().lower()
+    return theme if theme in VALID_THEMES else 'classic'
+
+
 def resolve_user_billing_access(role, username):
     if role in ('admin', 'team_lead', ''):
         return True
@@ -2404,6 +2443,7 @@ def login_view(request):
                 'branch': branch_val,
                 'category': 'Admin',
                 'can_access_billing': True,
+                'preferred_theme': resolve_user_preferred_theme('admin', 'admin'),
                 'token': issue_auth_token('admin', branch_val, 'admin'),
             })
         else:
@@ -2430,6 +2470,7 @@ def login_view(request):
                 'is_active': lead_user.is_active,
                 'category': 'Team Lead',
                 'can_access_billing': True,
+                'preferred_theme': resolve_user_preferred_theme('team_lead', lead_user.username or 'teamlead'),
                 'token': issue_auth_token('team_lead', lead_user.branch or 'Vijayawada', lead_user.username or 'teamlead'),
             })
         return Response({
@@ -2440,6 +2481,7 @@ def login_view(request):
             'branch': 'Vijayawada',
             'category': 'Team Lead',
             'can_access_billing': True,
+            'preferred_theme': resolve_user_preferred_theme('team_lead', 'teamlead'),
             'token': issue_auth_token('team_lead', 'Vijayawada', 'teamlead'),
         })
 
@@ -2471,6 +2513,7 @@ def login_view(request):
             'is_active': staff.is_active,
             'category': staff.category or ('Team Lead' if is_lead else 'Staff'),
             'can_access_billing': True if is_lead else bool(staff.can_access_billing),
+            'preferred_theme': (staff.preferred_theme or 'classic') if (staff.preferred_theme in VALID_THEMES) else 'classic',
             'token': issue_auth_token(assigned_role, staff.branch or 'Vijayawada', staff.username or staff.name),
         })
 
@@ -2485,7 +2528,68 @@ def my_permissions_view(request):
     return Response({
         'role': role or 'staff',
         'can_access_billing': resolve_user_billing_access(role, username),
+        'preferred_theme': resolve_user_preferred_theme(role, username),
     }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET', 'POST', 'PATCH'])
+def my_theme_preference_view(request):
+    role, branch, username = get_requester_info(request)
+    if request.method == 'GET':
+        return Response({
+            'preferred_theme': resolve_user_preferred_theme(role, username),
+        }, status=status.HTTP_200_OK)
+
+    chosen = str(
+        request.data.get('preferred_theme')
+        or request.data.get('theme')
+        or ''
+    ).strip().lower()
+    if chosen not in VALID_THEMES:
+        return Response(
+            {'detail': f"Invalid theme '{chosen}'. Valid choices: {', '.join(VALID_THEMES)}."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    rec = _find_directory_user(role, username)
+    if not rec:
+        if role == 'admin':
+            rec = Directory.objects.create(
+                name='Administrator',
+                username='admin',
+                password='admin123',
+                category='Admin',
+                branch=branch or 'Vijayawada',
+                is_active=True,
+                preferred_theme=chosen,
+            )
+        elif role == 'team_lead':
+            rec = Directory.objects.create(
+                name='Team Lead',
+                username='teamlead',
+                password='lead123',
+                category='Team Lead',
+                branch=branch or 'Vijayawada',
+                is_active=True,
+                preferred_theme=chosen,
+            )
+        else:
+            return Response(
+                {'detail': 'Authenticated user profile was not found.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+    else:
+        rec.preferred_theme = chosen
+        rec.save(update_fields=['preferred_theme'])
+
+    return Response(
+        {
+            'preferred_theme': chosen,
+            'username': rec.username or rec.name,
+            'role': role or 'staff',
+        },
+        status=status.HTTP_200_OK,
+    )
 
 @api_view(['GET', 'POST', 'PATCH'])
 def admin_password_view(request):

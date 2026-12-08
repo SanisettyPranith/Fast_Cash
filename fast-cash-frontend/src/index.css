@@ -190,6 +190,69 @@ body,
   border-color: #4f46e5 !important;
 }
 
+.app-shell[data-theme='genz'] .border-slate-100,
+.app-shell[data-theme='genz'] .border-slate-200 {
+  border-color: rgba(129, 140, 248, 0.28) !important;
+}
+
+.app-shell[data-theme='genz'] .bg-indigo-50 {
+  background-color: rgba(79, 70, 229, 0.22) !important;
+  color: #c7d2fe !important;
+  border-color: rgba(129, 140, 248, 0.4) !important;
+}
+
+.app-shell[data-theme='genz'] .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.18) !important;
+  color: #6ee7b7 !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+}
+
+.app-shell[data-theme='genz'] .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.18) !important;
+  color: #fde68a !important;
+  border-color: rgba(251, 191, 36, 0.35) !important;
+}
+
+.app-shell[data-theme='genz'] .bg-rose-50 {
+  background-color: rgba(244, 63, 94, 0.18) !important;
+  color: #fda4af !important;
+  border-color: rgba(251, 113, 133, 0.35) !important;
+}
+
+.app-shell[data-theme='genz'] .bg-purple-50 {
+  background-color: rgba(168, 85, 247, 0.2) !important;
+  color: #e9d5ff !important;
+  border-color: rgba(192, 132, 252, 0.35) !important;
+}
+
+.app-shell[data-theme='genz'] .text-indigo-700,
+.app-shell[data-theme='genz'] .text-indigo-800,
+.app-shell[data-theme='genz'] .text-indigo-900 {
+  color: #c7d2fe !important;
+}
+
+.app-shell[data-theme='genz'] .text-emerald-700,
+.app-shell[data-theme='genz'] .text-emerald-800,
+.app-shell[data-theme='genz'] .text-emerald-900 {
+  color: #6ee7b7 !important;
+}
+
+.app-shell[data-theme='genz'] .text-amber-700,
+.app-shell[data-theme='genz'] .text-amber-800,
+.app-shell[data-theme='genz'] .text-amber-900 {
+  color: #fde68a !important;
+}
+
+.app-shell[data-theme='genz'] .text-rose-700,
+.app-shell[data-theme='genz'] .text-rose-800,
+.app-shell[data-theme='genz'] .text-rose-900 {
+  color: #fda4af !important;
+}
+
+.app-shell[data-theme='genz'] .text-purple-800 {
+  color: #e9d5ff !important;
+}
+
 .app-shell[data-theme='devotion'] main {
   background: linear-gradient(135deg, #fffbf2 0%, #fef3c7 55%, #ffedd5 100%) !important;
 }
@@ -300,6 +363,69 @@ body,
   background-color: #090d2e !important;
   color: #f8fafc !important;
   border-color: #ec4899 !important;
+}
+
+.app-shell[data-theme='galaxy'] .border-slate-100,
+.app-shell[data-theme='galaxy'] .border-slate-200 {
+  border-color: rgba(167, 139, 250, 0.28) !important;
+}
+
+.app-shell[data-theme='galaxy'] .bg-indigo-50 {
+  background-color: rgba(99, 102, 241, 0.24) !important;
+  color: #c7d2fe !important;
+  border-color: rgba(165, 180, 252, 0.4) !important;
+}
+
+.app-shell[data-theme='galaxy'] .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.2) !important;
+  color: #6ee7b7 !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+}
+
+.app-shell[data-theme='galaxy'] .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.2) !important;
+  color: #fde68a !important;
+  border-color: rgba(251, 191, 36, 0.35) !important;
+}
+
+.app-shell[data-theme='galaxy'] .bg-rose-50 {
+  background-color: rgba(244, 63, 94, 0.2) !important;
+  color: #fda4af !important;
+  border-color: rgba(251, 113, 133, 0.35) !important;
+}
+
+.app-shell[data-theme='galaxy'] .bg-purple-50 {
+  background-color: rgba(168, 85, 247, 0.22) !important;
+  color: #e9d5ff !important;
+  border-color: rgba(192, 132, 252, 0.35) !important;
+}
+
+.app-shell[data-theme='galaxy'] .text-indigo-700,
+.app-shell[data-theme='galaxy'] .text-indigo-800,
+.app-shell[data-theme='galaxy'] .text-indigo-900 {
+  color: #c7d2fe !important;
+}
+
+.app-shell[data-theme='galaxy'] .text-emerald-700,
+.app-shell[data-theme='galaxy'] .text-emerald-800,
+.app-shell[data-theme='galaxy'] .text-emerald-900 {
+  color: #6ee7b7 !important;
+}
+
+.app-shell[data-theme='galaxy'] .text-amber-700,
+.app-shell[data-theme='galaxy'] .text-amber-800,
+.app-shell[data-theme='galaxy'] .text-amber-900 {
+  color: #fde68a !important;
+}
+
+.app-shell[data-theme='galaxy'] .text-rose-700,
+.app-shell[data-theme='galaxy'] .text-rose-800,
+.app-shell[data-theme='galaxy'] .text-rose-900 {
+  color: #fda4af !important;
+}
+
+.app-shell[data-theme='galaxy'] .text-purple-800 {
+  color: #e9d5ff !important;
 }
 
 .app-shell[data-theme='ocean'] main {

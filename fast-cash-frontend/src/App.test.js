@@ -6357,6 +6357,76 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
   }
 });
 
+test('Staff theme preference hydrates from DB on login, persists optimistically, and reverts on server error', async () => {
+  window.localStorage.removeItem('fastcash_auth_session');
+  window.localStorage.removeItem('fastcash_theme');
+
+  const API = require('./api').default;
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: {
+      authenticated: true,
+      role: 'staff',
+      username: 'kiran_theme',
+      name: 'Kiran',
+      branch: 'Vijayawada',
+      category: 'Staff',
+      preferred_theme: 'ocean',
+      token: 'tok-kiran',
+    },
+  });
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (String(url).includes('my-permissions')) {
+      return Promise.resolve({ data: { role: 'staff', can_access_billing: false, preferred_theme: 'ocean' } });
+    }
+    return Promise.resolve({ data: [] });
+  });
+  const patchSpy = jest.spyOn(API, 'patch').mockImplementation((url, body) => {
+    if (String(url).includes('my-preferences/theme')) {
+      if (body?.preferred_theme === 'sunset') {
+        return Promise.reject({ response: { status: 400, data: { detail: 'Theme rejected by test.' } } });
+      }
+      return Promise.resolve({ data: { preferred_theme: body?.preferred_theme || 'classic' } });
+    }
+    return Promise.resolve({ data: {} });
+  });
+
+  try {
+    const { container, unmount } = render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Branch Staff/i }));
+    fireEvent.change(screen.getByPlaceholderText('staff'), { target: { value: 'kiran_theme' } });
+    fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'pass123' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
+
+    await waitFor(() => {
+      expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'ocean');
+      expect(screen.getByRole('button', { name: /Oceanic Cyan/i })).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /GenZ Neon/i }));
+    expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'genz');
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith('my-preferences/theme/', { preferred_theme: 'genz' });
+      expect(screen.getByText('Saved')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Sunset Mango/i }));
+    await waitFor(() => {
+      expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'genz');
+      expect(screen.getByText(/Theme rejected by test\./i)).toBeInTheDocument();
+    });
+
+    unmount();
+  } finally {
+    postSpy.mockRestore();
+    getSpy.mockRestore();
+    patchSpy.mockRestore();
+    window.localStorage.removeItem('fastcash_auth_session');
+    window.localStorage.removeItem('fastcash_theme');
+  }
+});
+
 
 
 

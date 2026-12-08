@@ -55,6 +55,7 @@ class Directory(models.Model):
     recovery_code = models.CharField(max_length=128, blank=True, default='')
     can_access_billing = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
+    preferred_theme = models.CharField(max_length=40, default='classic', blank=True)
     last_activity_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):

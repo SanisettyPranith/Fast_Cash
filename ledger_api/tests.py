@@ -3209,6 +3209,57 @@ class TenPointChecklistBackendTests(TestCase):
         self.assertEqual(prog_res.data['total_earned_bonus'], 5000.0)
         self.assertEqual(AchievementBonus.objects.filter(employee=pranith, target=active_tgt).count(), 1)
 
+    def test_staff_can_persist_and_load_preferred_theme(self):
+        emp = Directory.objects.create(
+            name='Kiran Staff',
+            username='kiran_theme',
+            password='pass123',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='18000.00',
+            is_active=True,
+        )
+        login_res = self.client.post('/api/login/', {
+            'username': 'kiran_theme',
+            'password': 'pass123',
+        }, format='json')
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(login_res.data.get('preferred_theme'), 'classic')
+
+        staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'kiran_theme',
+            'HTTP_AUTHORIZATION': f"Bearer {login_res.data['token']}",
+        }
+
+        patch_res = self.client.patch('/api/my-preferences/theme/', {
+            'preferred_theme': 'galaxy',
+        }, format='json', **staff_headers)
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['preferred_theme'], 'galaxy')
+
+        emp.refresh_from_db()
+        self.assertEqual(emp.preferred_theme, 'galaxy')
+
+        perm_res = self.client.get('/api/my-permissions/', **staff_headers)
+        self.assertEqual(perm_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(perm_res.data.get('preferred_theme'), 'galaxy')
+
+        login_again = self.client.post('/api/login/', {
+            'username': 'kiran_theme',
+            'password': 'pass123',
+        }, format='json')
+        self.assertEqual(login_again.status_code, status.HTTP_200_OK)
+        self.assertEqual(login_again.data.get('preferred_theme'), 'galaxy')
+
+        bad_res = self.client.patch('/api/my-preferences/theme/', {
+            'preferred_theme': 'invalid_theme_xyz',
+        }, format='json', **staff_headers)
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+        emp.refresh_from_db()
+        self.assertEqual(emp.preferred_theme, 'galaxy')
+
 
 
 

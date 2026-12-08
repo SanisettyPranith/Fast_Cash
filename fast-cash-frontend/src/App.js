@@ -32,6 +32,7 @@ import {
   getCardToCardPayments,
   getPendingDrafts,
   getMyPermissions,
+  updateMyThemePreference,
   getSalaryPayouts,
   getBackdateApprovals,
   getBanks,
@@ -127,6 +128,7 @@ export default function App() {
       return 'classic';
     }
   });
+  const [themeSyncState, setThemeSyncState] = useState({ saving: false, error: '', saved: false });
 
   const handleBankAdded = useCallback((newBank) => {
     const cleanName = String(typeof newBank === 'string' ? newBank : newBank?.name || '').trim().toUpperCase();
@@ -187,19 +189,28 @@ export default function App() {
       : { branch: currentSheet };
 
     let effectiveBillingAccess = userRole !== 'staff' || canAccessBilling;
-    if (isStaff) {
-      try {
-        const permRes = await getMyPermissions();
-        if (permRes?.data && typeof permRes.data.can_access_billing === 'boolean') {
-          effectiveBillingAccess = permRes.data.can_access_billing;
-          setCanAccessBilling(effectiveBillingAccess);
-          if (!effectiveBillingAccess && currentTab === 'billing') {
-            setCurrentTab('transactions');
+    try {
+      const permRes = await getMyPermissions();
+      if (isStaff && permRes?.data && typeof permRes.data.can_access_billing === 'boolean') {
+        effectiveBillingAccess = permRes.data.can_access_billing;
+        setCanAccessBilling(effectiveBillingAccess);
+        if (!effectiveBillingAccess && currentTab === 'billing') {
+          setCurrentTab('transactions');
+        }
+      }
+      if (permRes?.data?.preferred_theme) {
+        const dbTheme = String(permRes.data.preferred_theme).trim().toLowerCase();
+        if (dbTheme) {
+          setThemeKey(dbTheme);
+          try {
+            window.localStorage.setItem(THEME_STORAGE_KEY, dbTheme);
+          } catch {
           }
         }
-      } catch {
       }
-    } else {
+    } catch {
+    }
+    if (!isStaff) {
       setCanAccessBilling(true);
     }
 
@@ -519,6 +530,15 @@ export default function App() {
     setCanAccessBilling(billingAllowed);
     setSessionExpiresAt(expiresAt);
     setSidebarCollapsed(false);
+    setThemeSyncState({ saving: false, error: '', saved: false });
+    if (profile?.preferred_theme) {
+      const dbTheme = String(profile.preferred_theme).trim().toLowerCase();
+      setThemeKey(dbTheme);
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, dbTheme);
+      } catch {
+      }
+    }
     setCurrentTab(defaultTab);
     setAuthHeaders({
       role: assignedRole,
@@ -565,14 +585,48 @@ export default function App() {
     [userRole, canAccessBilling]
   );
 
-  const handleChangeTheme = useCallback((nextTheme) => {
-    const chosen = nextTheme || 'classic';
-    setThemeKey(chosen);
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, chosen);
-    } catch {
-    }
-  }, []);
+  const handleChangeTheme = useCallback(
+    async (nextTheme) => {
+      const chosen = String(nextTheme || 'classic').trim().toLowerCase() || 'classic';
+      const previousTheme = themeKey;
+      setThemeKey(chosen);
+      setThemeSyncState({ saving: true, error: '', saved: false });
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, chosen);
+      } catch {
+      }
+      if (!isAuthenticated) {
+        setThemeSyncState({ saving: false, error: '', saved: false });
+        return;
+      }
+      try {
+        const res = await updateMyThemePreference(chosen);
+        const persisted = String(res?.data?.preferred_theme || chosen).trim().toLowerCase();
+        setThemeKey(persisted);
+        try {
+          window.localStorage.setItem(THEME_STORAGE_KEY, persisted);
+        } catch {
+        }
+        setThemeSyncState({ saving: false, error: '', saved: true });
+      } catch (err) {
+        if (err?.response) {
+          setThemeKey(previousTheme);
+          try {
+            window.localStorage.setItem(THEME_STORAGE_KEY, previousTheme);
+          } catch {
+          }
+          setThemeSyncState({
+            saving: false,
+            error: err?.response?.data?.detail || 'Failed to save theme preference. Reverted.',
+            saved: false,
+          });
+        } else {
+          setThemeSyncState({ saving: false, error: '', saved: false });
+        }
+      }
+    },
+    [themeKey, isAuthenticated]
+  );
 
   const handleResumePendingItem = useCallback(
     (payload) => {
@@ -655,6 +709,7 @@ export default function App() {
               pendingTransactionsCount={pendingTransactionsCount}
               canAccessBilling={canAccessBilling}
               themeKey={themeKey}
+              themeSyncState={themeSyncState}
               onChangeTheme={handleChangeTheme}
               onNavigate={handleSetCurrentTab}
               onOrbitNavigate={handleOrbitNavigate}
