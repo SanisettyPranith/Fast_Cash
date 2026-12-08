@@ -294,6 +294,9 @@ def get_requester_info(request):
 
 def log_audit_event(request, action, entity_type, entity_id='', summary='', branch='', details=None):
     try:
+        clean_action = str(action or '').strip().upper()
+        if clean_action == 'CREATE':
+            return
         role, user_branch, username = get_requester_info(request)
         actor = username or ('Administrator' if role == 'admin' else (role or 'System'))
         AuditLog.objects.create(
@@ -450,14 +453,13 @@ def evaluate_target_progress(emp, target):
         c2c_qs = c2c_qs.filter(branch__iexact=target.branch)
 
     tx_count = tx_qs.count() + bill_qs.count() + c2c_qs.count()
-    total_volume = (
-        sum((float(t.amount or 0) for t in tx_qs), 0.0)
-        + sum(
-            (float(b.total_swipe_amount or 0) if float(b.total_swipe_amount or 0) > 0 else float(b.total_bill_amount or 0) for b in bill_qs),
-            0.0,
-        )
-        + sum((float(c.principal_amount or 0) for c in c2c_qs), 0.0)
+    swipe_volume = sum((float(t.amount or 0) for t in tx_qs), 0.0)
+    bill_volume = sum(
+        (float(b.total_swipe_amount or 0) if float(b.total_swipe_amount or 0) > 0 else float(b.total_bill_amount or 0) for b in bill_qs),
+        0.0,
     )
+    c2c_volume = sum((float(c.principal_amount or 0) for c in c2c_qs), 0.0)
+    total_volume = swipe_volume + bill_volume + c2c_volume
     total_profit = (
         sum((float(t.profit_made or 0) for t in tx_qs), 0.0)
         + sum((float(b.total_profit or 0) for b in bill_qs), 0.0)
@@ -496,7 +498,13 @@ def evaluate_target_progress(emp, target):
         'progress_percent': progress_pct,
         'target_achieved': target_achieved,
         'tx_count': tx_count,
+        'swipe_count': tx_qs.count(),
+        'bill_count': bill_qs.count(),
+        'c2c_count': c2c_qs.count(),
         'volume': round(total_volume, 2),
+        'swipe_volume': round(swipe_volume, 2),
+        'bill_volume': round(bill_volume, 2),
+        'c2c_volume': round(c2c_volume, 2),
         'profit': round(total_profit, 2),
         'milestone_tiers': tiers_out,
     }
@@ -3178,11 +3186,31 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
-        role, _, _ = get_requester_info(self.request)
+        role, user_branch, _ = get_requester_info(self.request)
+        instance = self.get_object()
+        if role == 'staff' and user_branch and instance.branch.strip().lower() != user_branch.strip().lower():
+            raise PermissionDenied('Staff can only edit expenses in their assigned branch.')
+        extra = {}
         if role != 'admin':
-            raise PermissionDenied('Only Administrators can edit or approve/reject expenses.')
-        exp = serializer.save()
-        log_audit_event(self.request, 'UPDATE', 'Expense', entity_id=exp.id, branch=exp.branch, summary=f"Updated expense #{exp.id}")
+            extra['status'] = instance.status
+            if role == 'staff' and user_branch:
+                extra['branch'] = instance.branch
+        else:
+            if 'status' in serializer.validated_data:
+                extra['status'] = serializer.validated_data.get('status')
+        if 'category' in serializer.validated_data:
+            extra['category'] = str(serializer.validated_data.get('category') or instance.category or 'LOCAL_OPS').strip().upper()
+        if 'payment_source' in serializer.validated_data:
+            extra['payment_source'] = str(serializer.validated_data.get('payment_source') or instance.payment_source or 'CASH_DRAWER').strip().upper()
+        exp = serializer.save(**extra)
+        log_audit_event(
+            self.request,
+            'UPDATE',
+            'Expense',
+            entity_id=exp.id,
+            branch=exp.branch,
+            summary=f"Updated expense #{exp.id} (₹{exp.amount})",
+        )
 
     def perform_destroy(self, instance):
         role, _, _ = get_requester_info(self.request)
@@ -5047,7 +5075,7 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         role, _, _ = get_requester_info(self.request)
         if role in ('staff', 'team_lead'):
             raise PermissionDenied('Audit logs are strictly restricted to Administrators.')
-        qs = AuditLog.objects.all().order_by('-created_at', '-id')
+        qs = AuditLog.objects.exclude(action__iexact='CREATE').order_by('-created_at', '-id')
         branch_param = (self.request.query_params.get('branch') or '').strip()
         if branch_param and branch_param.upper() != 'ALL':
             qs = qs.filter(branch__iexact=branch_param)
@@ -5438,13 +5466,33 @@ class BackdatedEntryApprovalViewSet(viewsets.ModelViewSet):
         return Response(BackdatedEntryApprovalSerializer(approval, context={'request': request}).data, status=status.HTTP_200_OK)
 
 
+def _clear_expired_targets(branch_filter='', employee=None):
+    today = datetime.date.today()
+    expired_qs = EmployeeTarget.objects.filter(is_active=True, end_date__lt=today)
+    if branch_filter and branch_filter.upper() != 'ALL':
+        expired_qs = expired_qs.filter(models.Q(branch__iexact=branch_filter) | models.Q(branch__iexact='ALL'))
+    if employee is not None:
+        expired_qs = expired_qs.filter(models.Q(employee=employee) | models.Q(employee__isnull=True))
+    for tgt in expired_qs:
+        try:
+            sync_target_achievements(tgt, granted_by='System')
+        except Exception:
+            pass
+        tgt.is_active = False
+        tgt.save(update_fields=['is_active', 'updated_at'])
+
+
 class EmployeeTargetViewSet(viewsets.ModelViewSet):
     serializer_class = EmployeeTargetSerializer
 
     def get_queryset(self):
         role, user_branch, username = get_requester_info(self.request)
-        qs = EmployeeTarget.objects.select_related('employee').all().order_by('-start_date', '-id')
         branch_param = str(self.request.query_params.get('branch') or '').strip()
+        _clear_expired_targets(branch_filter=branch_param or user_branch)
+        include_expired = str(self.request.query_params.get('include_expired') or '').strip().lower() in ('1', 'true', 'yes')
+        qs = EmployeeTarget.objects.select_related('employee').all().order_by('-start_date', '-id')
+        if not include_expired:
+            qs = qs.filter(is_active=True)
         emp_param = str(self.request.query_params.get('employee') or '').strip()
         if role in ('staff', 'team_lead'):
             emp = resolve_logged_in_employee(username)
@@ -5494,6 +5542,7 @@ class EmployeeTargetViewSet(viewsets.ModelViewSet):
         if role not in ('admin', ''):
             raise PermissionDenied('Only Administrators can run target milestone evaluations.')
         branch_param = str(request.data.get('branch') or '').strip()
+        _clear_expired_targets(branch_filter=branch_param)
         qs = EmployeeTarget.objects.filter(is_active=True)
         if branch_param and branch_param.upper() != 'ALL':
             qs = qs.filter(models.Q(branch__iexact=branch_param) | models.Q(branch__iexact='ALL'))
@@ -5524,6 +5573,7 @@ class EmployeeTargetViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_200_OK)
 
         eff_branch = emp.branch or user_branch or 'Vijayawada'
+        _clear_expired_targets(branch_filter=eff_branch, employee=emp)
         targets = EmployeeTarget.objects.filter(is_active=True).filter(
             models.Q(employee=emp)
             | (models.Q(employee__isnull=True) & (models.Q(branch__iexact=eff_branch) | models.Q(branch__iexact='ALL')))

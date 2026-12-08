@@ -1347,7 +1347,7 @@ test('BillingManager Step 2: Provides Back to Step 1 button, Swipe Amount copy b
   // Click Copy to Swipe: sets Swipe Amount to 20000
   fireEvent.click(screen.getByRole('button', { name: /📋 Copy to Swipe/i }));
 
-  const swipeInput = screen.getByDisplayValue('20000');
+  const swipeInput = screen.getByDisplayValue('20,000');
   expect(swipeInput).toBeInTheDocument();
 
   // Check Copy button beside swipe amount
@@ -1554,7 +1554,7 @@ test("Card Swipe Modal: Cancelling resets all form inputs completely so reopenin
   expect(phoneInput.value).toBe('9704414567');
   expect(last4Input.value).toBe('4567');
   expect(customerNameInput.value).toBe('cHANTI');
-  expect(principalInput.value).toBe('50000');
+  expect(principalInput.value).toBe('50,000');
 
   // 3. Click Cancel button
   fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
@@ -2462,7 +2462,7 @@ test('BillingManager 0-previous-bills approval flow: Staff sends approval reques
   expect(screen.getByDisplayValue('4567')).toBeInTheDocument();
   expect(screen.getByDisplayValue('NEW CLIENT')).toBeInTheDocument();
   expect(screen.getByDisplayValue('HDFC')).toBeInTheDocument();
-  expect(screen.getByDisplayValue('25000.00')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('25,000.00')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Next: Splits & Payment Tranches/i })).not.toBeDisabled();
 
   getSpy.mockRestore();
@@ -3038,7 +3038,7 @@ test('CardToCardPayment page renders, enforces 10-digit mobile, and calculates n
   fireEvent.click(screen.getByRole('button', { name: /\+ New Card to Card Payment/i }));
   const phoneInput = screen.getByPlaceholderText(/e\.g\. 9876543210/i);
   fireEvent.change(phoneInput, { target: { value: '91234567899' } });
-  expect(phoneInput.value).toBe('91234567899');
+  expect(phoneInput.value).toBe('9123456789');
 
   const principalInput = screen.getByPlaceholderText(/e\.g\. 50000/i);
   const payoutInput = screen.getByPlaceholderText(/Enter Customer Charges %/i);
@@ -3102,7 +3102,7 @@ test('Payment Method is placed below Customer Amount and supports Split Payout +
   expect(screen.getByText(/Pending: ₹20,000\.00/i)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /Pay Pending/i }));
   expect(screen.getByText(/Pay Pending Money to Customer/i)).toBeInTheDocument();
-  expect(screen.getByLabelText(/Pending Amount Sending Now/i).value).toBe('20000.00');
+  expect(screen.getByLabelText(/Pending Amount Sending Now/i).value).toBe('20,000.00');
   fireEvent.click(screen.getAllByRole('button', { name: /Cancel/i })[0]);
 
   // Open + New Swipe Entry: Step 2 Customer Payout is gated until Save is clicked
@@ -3950,7 +3950,7 @@ test('Requirement 6: Auto-saves swipe entry on power cut and resumes it from Pen
     />
   );
   expect(screen.getByDisplayValue('Power Cut Customer')).toBeInTheDocument();
-  expect(screen.getByDisplayValue('55000')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('55,000')).toBeInTheDocument();
   expect(screen.getByDisplayValue('9876543210')).toBeInTheDocument();
   window.localStorage.clear();
   saveLocalPendingDraft(null);
@@ -4696,7 +4696,7 @@ test('BillingManager supports Swipe Without Charges vs Swipe With Charges (50k +
 
     // Swipe Amount auto-fetches 50000 + 2000 + 80 = 52080.00 and max shows 52,080.00
     const swipeAmountInput = screen.getByPlaceholderText(/Auto ₹52080\.00/i);
-    expect(swipeAmountInput).toHaveValue(52080);
+    expect(swipeAmountInput).toHaveValue('52,080.00');
     expect(screen.getByText(/max: ₹52,080\.00 = ₹50,000\.00 \+ ₹2,000\.00 \+ ₹80\.00 chrg/i)).toBeInTheDocument();
 
     // Step 3 is direct: Total Charges auto-filled to 2080.00 and only Web Gateway option is shown
@@ -4839,7 +4839,7 @@ test('PendingTransactions separates Need to Pay Bill Due vs Leftover Money to Sw
 
   expect(await screen.findByText(/Step 1 of 2/i)).toBeInTheDocument();
   expect(screen.getByDisplayValue('G SANDEEP')).toBeInTheDocument();
-  expect(screen.getByDisplayValue('112120.00')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('1,12,120.00')).toBeInTheDocument();
 });
 
 test('Sidebar includes QR tab and QrManager tracks Central QR inflows, bill charges, debt recoveries, and debits', async () => {
@@ -5590,9 +5590,9 @@ test('QA enhancements: Sidebar tabs, Credit Swipe options, Utility Bill categori
       <TransactionsTable transactions={[]} currentSheet="Vijayawada" role="admin" currentUser="Admin" reloadData={jest.fn()} />
     );
     fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
-    expect(screen.getByLabelText('Card Region')).toBeInTheDocument();
-    expect(screen.getByLabelText('Terminal Mode')).toBeInTheDocument();
-    expect(screen.getByLabelText('UTR Reference')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Card Region')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Terminal Mode')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('UTR Reference')).not.toBeInTheDocument();
     expect(screen.getAllByRole('option', { name: 'AMEX' }).length).toBeGreaterThan(0);
     unmountTx();
   } finally {
@@ -6041,6 +6041,172 @@ test('10-point checklist UI controls render cleanly and function across Wallet C
     expect(screen.getByLabelText(/Target Card Bank/i)).toBeInTheDocument();
     expect(await screen.findByLabelText('Principal Account')).toBeInTheDocument();
     uC2C();
+  } finally {
+    getSpy.mockRestore();
+  }
+});
+
+test('Recent 9 refinements: Single/Multi card cleanup, Bank TitleCase once-autocorrect, Expense Edit, C2C strict fields & Indian comma formatting, and Target Edit/Expiry/C2C', async () => {
+  const ExpensesManager = require('./components/ExpensesManager').default;
+  const TargetsPerformanceManager = require('./components/TargetsPerformanceManager').default;
+
+  const { unmount: uSwipe } = render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      platformCharges={[
+        {
+          id: 1,
+          name: 'N1 PAY',
+          charge_type: 'flat',
+          charge_value: '20.00',
+          sub_gateways: [{ name: 'N TRAVEL', charge_percent: 1.5 }],
+        },
+      ]}
+      reloadData={jest.fn()}
+    />
+  );
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+  expect(screen.queryByLabelText('Card Region')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Terminal Mode')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('UTR Reference')).not.toBeInTheDocument();
+
+  const principalInput = screen.getByPlaceholderText(/e\.g\. 99999/i);
+  fireEvent.change(principalInput, { target: { value: '100000' } });
+  expect(principalInput.value).toBe('1,00,000');
+
+  fireEvent.click(screen.getAllByRole('button', { name: /\+ New Bank/i })[0]);
+  const bankNameInput = screen.getByLabelText('New Bank Name');
+  fireEvent.change(bankNameInput, { target: { value: 'grammeena ' } });
+  expect(bankNameInput.value).toBe('Grameena ');
+  fireEvent.keyDown(bankNameInput, { key: 'Backspace' });
+  fireEvent.change(bankNameInput, { target: { value: 'grammeena' } });
+  expect(bankNameInput.value).toBe('Grammeena');
+
+  fireEvent.click(screen.getByRole('button', { name: /Multiple Cards/i }));
+  expect(screen.queryByLabelText('Gateway')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Sub-Gateway')).not.toBeInTheDocument();
+  expect(screen.getByLabelText(/Multi Card Sub-Gateway/i)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Multi Card Cust Chrg \(%\)/i)).toBeInTheDocument();
+  uSwipe();
+
+  const { unmount: uExp } = render(
+    <ExpensesManager
+      expenses={[
+        {
+          id: 12,
+          expense_date: getLocalTodayStr(),
+          expense_time: '11:00:00',
+          branch: 'Vijayawada',
+          category: 'LOCAL_OPS',
+          payment_source: 'CASH_DRAWER',
+          logged_by: 'Raju Staff',
+          amount: '50000.00',
+          remark: 'Courier bill',
+          status: 'PENDING',
+        },
+      ]}
+      activeBranch="Vijayawada"
+      role="staff"
+      currentUser="Raju Staff"
+      reloadData={jest.fn()}
+    />
+  );
+  const editExpBtn = screen.getByRole('button', { name: /^Edit$/i });
+  fireEvent.click(editExpBtn);
+  expect(screen.getByText(/Edit Expense #12/i)).toBeInTheDocument();
+  expect(screen.getByPlaceholderText('1,000').value).toBe('50,000.00');
+  uExp();
+
+  const pastDate = '2025-01-10';
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (String(url).includes('targets/my-progress')) {
+      return Promise.resolve({
+        data: {
+          employee: { id: 10, name: 'Pranith', branch: 'Vijayawada' },
+          targets: [
+            {
+              target: {
+                id: 5,
+                title: '5L Combined Drive',
+                period_type: 'MONTHLY',
+                metric_type: 'VOLUME',
+                start_date: getLocalTodayStr(),
+                end_date: getLocalTodayStr(),
+              },
+              progress: {
+                current_value: 550000,
+                target_value: 500000,
+                progress_percent: 100,
+                target_achieved: true,
+                swipe_count: 1,
+                swipe_volume: 200000,
+                c2c_count: 1,
+                c2c_volume: 350000,
+                bill_count: 0,
+                bill_volume: 0,
+                milestone_tiers: [],
+              },
+            },
+          ],
+          bonuses: [],
+          total_earned_bonus: 5000,
+          recent_activity: [],
+        },
+      });
+    }
+    if (String(url).includes('targets')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 5,
+            title: '5L Combined Drive',
+            branch: 'Vijayawada',
+            period_type: 'MONTHLY',
+            metric_type: 'VOLUME',
+            target_value: '500000.00',
+            target_bonus_amount: '5000.00',
+            start_date: getLocalTodayStr(),
+            end_date: getLocalTodayStr(),
+            milestone_tiers: [],
+          },
+          {
+            id: 6,
+            title: 'Old Expired Drive',
+            branch: 'Vijayawada',
+            period_type: 'MONTHLY',
+            metric_type: 'VOLUME',
+            target_value: '100000.00',
+            target_bonus_amount: '1000.00',
+            start_date: pastDate,
+            end_date: pastDate,
+            milestone_tiers: [],
+          },
+        ],
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+
+  try {
+    const { unmount: uTgt } = render(
+      <TargetsPerformanceManager
+        activeBranch="Vijayawada"
+        role="admin"
+        currentUser="Admin"
+        directory={[{ id: 10, name: 'Pranith', branch: 'Vijayawada', category: 'Staff', is_active: true }]}
+      />
+    );
+    expect(await screen.findByText('Configured Targets (1)')).toBeInTheDocument();
+    expect(screen.queryByText('Old Expired Drive')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Edit$/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+    expect(screen.getByText(/Edit Target #5/i)).toBeInTheDocument();
+    expect(screen.getByText(/Swipes \(1\): ₹2,00,000\.00/i)).toBeInTheDocument();
+    expect(screen.getByText(/Card to Card \(1\): ₹3,50,000\.00/i)).toBeInTheDocument();
+    uTgt();
   } finally {
     getSpy.mockRestore();
   }

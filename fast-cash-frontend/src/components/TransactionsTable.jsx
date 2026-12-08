@@ -18,6 +18,7 @@ import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import { computeCashLedgerSummary } from './CashManager';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
 import BankSelectWithAdd from './BankSelectWithAdd';
+import AmountInput from './AmountInput';
 
 const EMPTY_LIST = [];
 
@@ -390,19 +391,25 @@ export default function TransactionsTable({
       setPrincipalAmount(String(nextTotal));
     }
     const gw = String(mcGateway || paymentMode || 'BANKPAY').trim().toUpperCase();
-    const resolvedRateRaw = mcCustRate !== '' ? parseFloat(mcCustRate) : parseFloat(customerChargesRate);
-    const effCustRate = !isNaN(resolvedRateRaw) && resolvedRateRaw >= 0 ? resolvedRateRaw : 0;
-    const custChargeAmt = Number(((amt * effCustRate) / 100).toFixed(2));
+    const gwObj = (platformCharges || []).find(
+      (p) => String(p.name).trim().toUpperCase() === gw
+    );
+    const hasSubGateways = Boolean(gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0);
     const resolvedSub =
       mcSubGateway ||
-      (() => {
-        const gwObj = (platformCharges || []).find(
-          (p) => String(p.name).trim().toUpperCase() === gw
-        );
-        return gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0
-          ? gwObj.sub_gateways[0].name
-          : subGateway || '';
-      })();
+      (hasSubGateways ? gwObj.sub_gateways[0].name : subGateway || '');
+    if (hasSubGateways && !resolvedSub) {
+      setMcError('Please select a Sub-Gateway for this card.');
+      return;
+    }
+    const rawRateVal = mcCustRate !== '' ? mcCustRate : customerChargesRate;
+    const resolvedRateRaw = parseFloat(rawRateVal);
+    if (String(rawRateVal ?? '').trim() === '' || isNaN(resolvedRateRaw) || resolvedRateRaw < 0) {
+      setMcError('Please enter Cust Chrg (%) for this card.');
+      return;
+    }
+    const effCustRate = resolvedRateRaw;
+    const custChargeAmt = Number(((amt * effCustRate) / 100).toFixed(2));
     const newCardSplit = {
       id: Date.now() + swipeSplits.length,
       card_last4: cleanL4,
@@ -3050,18 +3057,15 @@ export default function TransactionsTable({
                   <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
                     Principal Amount (₹) <span className="text-rose-600 font-black">*</span>
                   </label>
-                  <input
-                    type="number"
-                    step="0.01"
+                  <AmountInput
                     value={principalAmount}
-                    onChange={(e) => {
-                      setPrincipalAmount(e.target.value);
+                    onChange={(val) => {
+                      setPrincipalAmount(val);
                       setMcAutoPrincipal(false);
                     }}
-                    onWheel={(e) => e.currentTarget.blur()}
                     disabled={Boolean(savedSwipeTxId)}
                     placeholder="e.g. 99999"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-base font-bold focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-600 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-base font-bold focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-600"
                     required
                   />
                   <p className="text-[11px] text-slate-400 mt-1">Total card swipe amount to process.</p>
@@ -3107,104 +3111,106 @@ export default function TransactionsTable({
                   </p>
                 </div>
 
-                <div className={isAdmin ? 'min-w-[190px]' : 'md:col-span-2 min-w-[210px]'}>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1 whitespace-nowrap">
-                    Customer Charges (%) <span className="text-rose-600 font-black">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={customerChargesRate}
-                    onChange={(e) => setCustomerChargesRate(e.target.value)}
-                    onWheel={(e) => e.currentTarget.blur()}
-                    placeholder="e.g. 1.50"
-                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                    required
-                  />
-                </div>
+                {cardMode !== 'multiple' && (
+                  <>
+                    <div className={isAdmin ? 'min-w-[190px]' : 'md:col-span-2 min-w-[210px]'}>
+                      <label className="block text-xs font-semibold uppercase text-slate-600 mb-1 whitespace-nowrap">
+                        Customer Charges (%) <span className="text-rose-600 font-black">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={customerChargesRate}
+                        onChange={(e) => setCustomerChargesRate(e.target.value)}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        placeholder="e.g. 1.50"
+                        className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        required
+                      />
+                    </div>
 
-                {/* Our Charges (%) - Admin Only (Staff/Team Lead see rates next to Sub-Gateway) */}
-                {isAdmin && (
-                  <div>
-                    <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                      Our / Original Charges (%)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={originalChargesRate}
-                      onChange={(e) => setOriginalChargesRate(e.target.value)}
-                      onWheel={(e) => e.currentTarget.blur()}
-                      placeholder="e.g. 0.80"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      required
-                    />
-                  </div>
-                )}
-
-                {/* Gateway (1st Dropdown) & Sub-Gateway (2nd Cascading Dropdown) */}
-                <div>
-                  <label htmlFor="swipeGatewaySelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                    Gateway <span className="text-rose-600 font-black">*</span>
-                  </label>
-                  <select
-                    id="swipeGatewaySelect"
-                    aria-label="Gateway"
-                    value={paymentMode}
-                    onChange={(e) => setPaymentMode(e.target.value)}
-                    disabled={Boolean(savedSwipeTxId)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
-                    required
-                  >
-                    {platformOptions.map((opt) => {
-                      const match = (platformCharges || []).find(
-                        (p) => String(p.name).trim().toUpperCase() === String(opt).trim().toUpperCase()
-                      );
-                      const feeText = match
-                        ? match.charge_type === 'percent'
-                          ? ` (${match.charge_value}%)`
-                          : Number(match.charge_value) > 0
-                            ? ` (₹${Number(match.charge_value).toFixed(2)} IMPS)`
-                            : ''
-                        : '';
-                      return (
-                        <option key={opt} value={opt}>
-                          {opt}{feeText}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="swipeSubGatewaySelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
-                    Sub-Gateway {subGatewayOptions.length > 0 && <span className="text-rose-600 font-black">*</span>}
-                  </label>
-                  <select
-                    id="swipeSubGatewaySelect"
-                    aria-label="Sub-Gateway"
-                    value={subGateway}
-                    onChange={(e) => setSubGateway(e.target.value)}
-                    disabled={Boolean(savedSwipeTxId) || subGatewayOptions.length === 0}
-                    required={subGatewayOptions.length > 0}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
-                  >
-                    {subGatewayOptions.length > 0 ? (
-                      subGatewayOptions.map((sub) => (
-                        <option key={sub.name} value={sub.name}>
-                          {sub.name} ({Number(sub.charge_percent).toFixed(2)}%)
-                        </option>
-                      ))
-                    ) : (
-                      <option value="">No sub-gateways for {paymentMode}</option>
+                    {isAdmin && (
+                      <div>
+                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                          Our / Original Charges (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={originalChargesRate}
+                          onChange={(e) => setOriginalChargesRate(e.target.value)}
+                          onWheel={(e) => e.currentTarget.blur()}
+                          placeholder="e.g. 0.80"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          required
+                        />
+                      </div>
                     )}
-                  </select>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {subGatewayOptions.length > 0
-                      ? 'Selecting a sub-gateway auto-fills Our Charges (%).'
-                      : `Sub-options available under ${paymentMode}.`}
-                  </p>
-                </div>
+
+                    <div>
+                      <label htmlFor="swipeGatewaySelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                        Gateway <span className="text-rose-600 font-black">*</span>
+                      </label>
+                      <select
+                        id="swipeGatewaySelect"
+                        aria-label="Gateway"
+                        value={paymentMode}
+                        onChange={(e) => setPaymentMode(e.target.value)}
+                        disabled={Boolean(savedSwipeTxId)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-600"
+                        required
+                      >
+                        {platformOptions.map((opt) => {
+                          const match = (platformCharges || []).find(
+                            (p) => String(p.name).trim().toUpperCase() === String(opt).trim().toUpperCase()
+                          );
+                          const feeText = match
+                            ? match.charge_type === 'percent'
+                              ? ` (${match.charge_value}%)`
+                              : Number(match.charge_value) > 0
+                                ? ` (₹${Number(match.charge_value).toFixed(2)} IMPS)`
+                                : ''
+                            : '';
+                          return (
+                            <option key={opt} value={opt}>
+                              {opt}{feeText}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="swipeSubGatewaySelect" className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                        Sub-Gateway {subGatewayOptions.length > 0 && <span className="text-rose-600 font-black">*</span>}
+                      </label>
+                      <select
+                        id="swipeSubGatewaySelect"
+                        aria-label="Sub-Gateway"
+                        value={subGateway}
+                        onChange={(e) => setSubGateway(e.target.value)}
+                        disabled={Boolean(savedSwipeTxId) || subGatewayOptions.length === 0}
+                        required={subGatewayOptions.length > 0}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                      >
+                        {subGatewayOptions.length > 0 ? (
+                          subGatewayOptions.map((sub) => (
+                            <option key={sub.name} value={sub.name}>
+                              {sub.name} ({Number(sub.charge_percent).toFixed(2)}%)
+                            </option>
+                          ))
+                        ) : (
+                          <option value="">No sub-gateways for {paymentMode}</option>
+                        )}
+                      </select>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {subGatewayOptions.length > 0
+                          ? 'Selecting a sub-gateway auto-fills Our Charges (%).'
+                          : `Sub-options available under ${paymentMode}.`}
+                      </p>
+                    </div>
+                  </>
+                )}
 
                 {isAdmin && (
                   <div className="md:col-span-2">
@@ -3290,131 +3296,94 @@ export default function TransactionsTable({
                   </div>
 
                   {cardMode === 'single' ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label htmlFor="swipeCardLast4Input" className="block text-xs font-bold uppercase text-indigo-950">
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 items-start">
+                        <div>
+                          <label htmlFor="swipeCardLast4Input" className="block text-xs font-bold uppercase text-indigo-950 mb-1">
                             Card Last 4 Digits *
                           </label>
-                          {last4Digits && (
-                            <button
-                              type="button"
-                              onClick={handleUseNewCardForCustomer}
-                              className="text-[10px] font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 px-1.5 py-0.5 rounded cursor-pointer"
-                              title="Clear last 4 digits and bank issuer to add another card for this customer"
-                            >
-                              + New Card
-                            </button>
-                          )}
+                          <input
+                            id="swipeCardLast4Input"
+                            ref={last4InputRef}
+                            type="text"
+                            maxLength={4}
+                            value={last4Digits}
+                            onChange={(e) => handleLast4Change(e.target.value)}
+                            placeholder="e.g. 4567"
+                            className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-mono font-bold focus:ring-2 focus:ring-indigo-500 bg-white"
+                            required
+                          />
                         </div>
-                        <input
-                          id="swipeCardLast4Input"
-                          ref={last4InputRef}
-                          type="text"
-                          maxLength={4}
-                          value={last4Digits}
-                          onChange={(e) => handleLast4Change(e.target.value)}
-                          placeholder="e.g. 4567"
-                          className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-mono font-bold focus:ring-2 focus:ring-indigo-500 bg-white"
-                          required
-                        />
+
+                        <div className="md:col-span-2">
+                          <label htmlFor="swipeBankIssuerSelect" className="block text-xs font-bold uppercase text-indigo-950 mb-1">
+                            Bank Issuer *
+                          </label>
+                          <BankSelectWithAdd
+                            id="swipeBankIssuerSelect"
+                            ariaLabel="Bank Issuer"
+                            value={bankIssuer}
+                            onChange={handleBankIssuerChange}
+                            banks={banks}
+                            onBankAdded={onBankAdded}
+                            placeholder="-- Select Bank --"
+                            extraOptions={
+                              !editingTx && (last4Digits || knownCustomerCards.length > 0 || isAddingNewCard)
+                                ? [{ value: '__ADD_NEW_CARD__', label: '+ Add New Card' }]
+                                : []
+                            }
+                            selectClassName={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 font-semibold ${
+                              bankIssuerError
+                                ? 'border-red-500 text-red-700 focus:ring-red-400'
+                                : 'border-indigo-200 focus:ring-indigo-500'
+                            }`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Network</label>
+                          <select
+                            value={network}
+                            onChange={(e) => setNetwork(e.target.value)}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-medium"
+                          >
+                            <option value="RUPAY">RUPAY</option>
+                            <option value="VISA">VISA</option>
+                            <option value="MASTER">MASTER</option>
+                            <option value="AMEX">AMEX</option>
+                            <option value="DINERS">DINERS</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Variant</label>
+                          <input
+                            type="text"
+                            value={cardVariant}
+                            onChange={(e) => setCardVariant(e.target.value)}
+                            placeholder="e.g. SIMPLESAVE / MILLENNIA / CORAL"
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
                       </div>
 
-                      <div>
-                        <label htmlFor="swipeBankIssuerSelect" className="block text-xs font-bold uppercase text-indigo-950 mb-1">
-                          Bank Issuer *
-                        </label>
-                        <BankSelectWithAdd
-                          id="swipeBankIssuerSelect"
-                          ariaLabel="Bank Issuer"
-                          value={bankIssuer}
-                          onChange={handleBankIssuerChange}
-                          banks={banks}
-                          onBankAdded={onBankAdded}
-                          placeholder="-- Select Bank --"
-                          extraOptions={
-                            !editingTx && (last4Digits || knownCustomerCards.length > 0 || isAddingNewCard)
-                              ? [{ value: '__ADD_NEW_CARD__', label: '+ Add New Card' }]
-                              : []
-                          }
-                          selectClassName={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 font-semibold ${
-                            bankIssuerError
-                              ? 'border-red-500 text-red-700 focus:ring-red-400'
-                              : 'border-indigo-200 focus:ring-indigo-500'
-                          }`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Network</label>
-                        <select
-                          value={network}
-                          onChange={(e) => setNetwork(e.target.value)}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 font-medium"
-                        >
-                          <option value="RUPAY">RUPAY</option>
-                          <option value="VISA">VISA</option>
-                          <option value="MASTER">MASTER</option>
-                          <option value="AMEX">AMEX</option>
-                          <option value="DINERS">DINERS</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Variant</label>
-                        <input
-                          type="text"
-                          value={cardVariant}
-                          onChange={(e) => setCardVariant(e.target.value)}
-                          placeholder="e.g. SIMPLESAVE / MILLENNIA / CORAL"
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Card Region</label>
-                        <select
-                          aria-label="Card Region"
-                          value={cardRegion}
-                          onChange={(e) => setCardRegion(e.target.value)}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-medium"
-                        >
-                          <option value="DOMESTIC">Domestic (India)</option>
-                          <option value="INTERNATIONAL">International</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">Terminal / Mode</label>
-                        <select
-                          aria-label="Terminal Mode"
-                          value={terminalMode}
-                          onChange={(e) => setTerminalMode(e.target.value)}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-medium"
-                        >
-                          <option value="POS_SWIPE">POS Swipe</option>
-                          <option value="TAP_NFC">Tap / NFC</option>
-                          <option value="ONLINE_CNP">Online / CNP</option>
-                          <option value="EMI">EMI Swipe</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">UTR / RRN Ref</label>
-                        <input
-                          type="text"
-                          aria-label="UTR Reference"
-                          value={utrReference}
-                          onChange={(e) => setUtrReference(e.target.value)}
-                          placeholder="Optional UTR / RRN"
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-mono"
-                        />
-                      </div>
+                      {last4Digits && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={handleUseNewCardForCustomer}
+                            className="text-xs font-bold text-indigo-700 bg-indigo-100 hover:bg-indigo-200 px-3 py-1 rounded-lg cursor-pointer"
+                            title="Clear last 4 digits and bank issuer to add another card for this customer"
+                          >
+                            + New Card
+                          </button>
+                        </div>
+                      )}
 
                       {bankIssuerError && (
                         <div
                           role="alert"
-                          className="sm:col-span-2 md:col-span-4 bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold"
+                          className="bg-red-50 border border-red-300 text-red-700 px-3 py-2 rounded-lg text-xs font-bold"
                         >
                           ⚠️ {bankIssuerError}
                         </div>
@@ -3452,10 +3421,10 @@ export default function TransactionsTable({
                       )}
 
                       {(editingTx || !canUnlockCustomerPayout) && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end bg-purple-50/50 border border-purple-100 rounded-xl p-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-start bg-purple-50/50 border border-purple-100 rounded-xl p-3">
                           <div>
                             <label htmlFor="multiCardLast4Input" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                              Card Last 4 Digits *
+                              Card Last 4 Digits <span className="text-rose-600 font-black">*</span>
                             </label>
                             <input
                               id="multiCardLast4Input"
@@ -3469,9 +3438,9 @@ export default function TransactionsTable({
                             />
                           </div>
 
-                          <div>
+                          <div className="lg:col-span-2">
                             <label htmlFor="multiCardBankSelect" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                              Bank Issuer *
+                              Bank Issuer <span className="text-rose-600 font-black">*</span>
                             </label>
                             <BankSelectWithAdd
                               id="multiCardBankSelect"
@@ -3484,7 +3453,7 @@ export default function TransactionsTable({
                             />
                           </div>
 
-                          <div>
+                          <div className="lg:col-span-2">
                             <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
                               Network / Variant
                             </label>
@@ -3514,7 +3483,7 @@ export default function TransactionsTable({
 
                           <div>
                             <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                              Gateway
+                              Gateway <span className="text-rose-600 font-black">*</span>
                             </label>
                             <select
                               aria-label="Multi Card Gateway"
@@ -3539,9 +3508,9 @@ export default function TransactionsTable({
                             </select>
                           </div>
 
-                          <div>
+                          <div className="lg:col-span-2">
                             <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                              Sub-Gateway
+                              Sub-Gateway <span className="text-rose-600 font-black">*</span>
                             </label>
                             {(() => {
                               const gwObj = (platformCharges || []).find(
@@ -3572,7 +3541,7 @@ export default function TransactionsTable({
 
                           <div>
                             <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                              Cust Chrg (%)
+                              Cust Chrg (%) <span className="text-rose-600 font-black">*</span>
                             </label>
                             <input
                               type="number"
@@ -3580,8 +3549,9 @@ export default function TransactionsTable({
                               aria-label="Multi Card Cust Chrg (%)"
                               value={mcCustRate}
                               onChange={(e) => setMcCustRate(e.target.value)}
-                              placeholder={customerChargesRate ? `Auto (${customerChargesRate}%)` : 'e.g. 2.00'}
-                              className="w-full px-2.5 py-2 border border-indigo-200 rounded-lg text-xs font-bold bg-white"
+                              onWheel={(e) => e.currentTarget.blur()}
+                              placeholder="e.g. 2.00"
+                              className="w-full px-2.5 py-2 border border-indigo-200 rounded-lg text-xs font-bold bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                             />
                           </div>
 
@@ -3600,13 +3570,11 @@ export default function TransactionsTable({
                                 </button>
                               )}
                             </div>
-                            <input
-                              type="number"
-                              step="0.01"
-                              aria-label="Multi Card Swipe Amount"
+                            <AmountInput
+                              ariaLabel="Multi Card Swipe Amount"
                               value={mcAmount}
-                              onChange={(e) => {
-                                setMcAmount(e.target.value);
+                              onChange={(val) => {
+                                setMcAmount(val);
                                 setMcError('');
                               }}
                               placeholder="e.g. 30000"
@@ -3757,13 +3725,11 @@ export default function TransactionsTable({
                                 </button>
                               )}
                             </div>
-                            <input
-                              type="number"
-                              step="0.01"
-                              aria-label="Multiple Swipe Split Amount"
+                            <AmountInput
+                              ariaLabel="Multiple Swipe Split Amount"
                               value={swipeDraftAmount}
-                              onChange={(e) => {
-                                setSwipeDraftAmount(e.target.value);
+                              onChange={(val) => {
+                                setSwipeDraftAmount(val);
                                 setSwipeSplitError('');
                               }}
                               placeholder="e.g. 50000"
@@ -4250,12 +4216,10 @@ export default function TransactionsTable({
                               </button>
                             )}
                           </div>
-                          <input
-                            type="number"
-                            step="0.01"
-                            aria-label="Part Payout Amount"
+                          <AmountInput
+                            ariaLabel="Part Payout Amount"
                             value={splitDraftAmount}
-                            onChange={(e) => setSplitDraftAmount(e.target.value)}
+                            onChange={setSplitDraftAmount}
                             placeholder="e.g. 30000"
                             className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold"
                           />
@@ -4524,13 +4488,11 @@ export default function TransactionsTable({
                 <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
                   Amount Sending Now (₹) *
                 </label>
-                <input
-                  type="number"
-                  step="0.01"
+                <AmountInput
                   required
-                  aria-label="Pending Amount Sending Now"
+                  ariaLabel="Pending Amount Sending Now"
                   value={pendingPayAmount}
-                  onChange={(e) => setPendingPayAmount(e.target.value)}
+                  onChange={setPendingPayAmount}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-black text-indigo-900 focus:ring-2 focus:ring-indigo-500"
                 />
               </div>

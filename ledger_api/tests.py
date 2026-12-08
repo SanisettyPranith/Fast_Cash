@@ -891,7 +891,7 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             charge_value='20.00',
             sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 1.56}],
         )
-        flex_res = self.client.post('/api/card-to-card/', {
+        bad_res = self.client.post('/api/card-to-card/', {
             'branch': 'Vijayawada',
             'staff_name': 'Manohar',
             'customer_name': 'Ravi',
@@ -905,8 +905,7 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             'principal_amount': '10000.00',
             'customer_charge_rate': '2.50',
         }, format='json', **staff_headers)
-        self.assertEqual(flex_res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(len(flex_res.data['customer_phone']), 11)
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
 
         # Valid 10-digit mobile succeeds, calculates payout, and hides profit/our rate from Staff
         ok_res = self.client.post('/api/card-to-card/', {
@@ -3067,7 +3066,7 @@ class TenPointChecklistBackendTests(TestCase):
             'branch': 'Vijayawada',
             'staff_name': 'Raju',
             'customer_name': 'Suresh',
-            'customer_phone': '98765',
+            'customer_phone': '9876543210',
             'source_card_bank': 'HDFC',
             'source_card_last4': '12',
             'target_card_bank': 'SBI',
@@ -3088,6 +3087,127 @@ class TenPointChecklistBackendTests(TestCase):
         ledger = WalletLedgerEntry.objects.filter(branch='Vijayawada', bank_account=acc).first()
         self.assertIsNotNone(ledger)
         self.assertEqual(float(ledger.amount), 19680.0)
+
+    def test_expenses_editable_for_all_audit_excludes_create_and_targets_c2c_expiry_edit(self):
+        from .models import AuditLog, EmployeeTarget, AchievementBonus
+
+        exp_res = self.client.post('/api/expenses/', {
+            'branch': 'Vijayawada',
+            'amount': '500.00',
+            'category': 'LOCAL_OPS',
+            'payment_source': 'CASH_DRAWER',
+            'remark': 'Initial tea bill',
+            'expense_date': str(datetime.date.today()),
+        }, format='json', **self.staff_headers)
+        self.assertEqual(exp_res.status_code, status.HTTP_201_CREATED)
+        exp_id = exp_res.data['id']
+
+        patch_res = self.client.patch(f'/api/expenses/{exp_id}/', {
+            'amount': '650.00',
+            'remark': 'Updated tea bill',
+            'status': 'APPROVED',
+        }, format='json', **self.staff_headers)
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(patch_res.data['amount']), 650.0)
+        self.assertEqual(patch_res.data['remark'], 'Updated tea bill')
+        self.assertEqual(patch_res.data['status'], 'PENDING')
+
+        AuditLog.objects.create(
+            branch='Vijayawada',
+            actor_name='admin',
+            actor_role='admin',
+            action='CREATE',
+            entity_type='Transaction',
+            summary='Legacy create row',
+        )
+        audit_res = self.client.get('/api/audit-logs/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(audit_res.status_code, status.HTTP_200_OK)
+        actions = [row['action'] for row in audit_res.data]
+        self.assertNotIn('CREATE', actions)
+        self.assertIn('UPDATE', actions)
+
+        pranith = Directory.objects.create(
+            name='Pranith',
+            username='pranith',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='20000.00',
+        )
+        today = datetime.date.today()
+        yesterday = today - datetime.timedelta(days=1)
+        expired_tgt = EmployeeTarget.objects.create(
+            title='Expired Target',
+            branch='Vijayawada',
+            employee=pranith,
+            metric_type='VOLUME',
+            target_value='100000.00',
+            start_date=yesterday - datetime.timedelta(days=5),
+            end_date=yesterday,
+            is_active=True,
+        )
+        active_tgt = EmployeeTarget.objects.create(
+            title='5L Volume Drive',
+            branch='Vijayawada',
+            employee=pranith,
+            metric_type='VOLUME',
+            target_value='450000.00',
+            target_bonus_amount='5000.00',
+            start_date=today.replace(day=1),
+            end_date=today,
+            is_active=True,
+        )
+
+        tgt_patch = self.client.patch(f'/api/targets/{active_tgt.id}/', {
+            'target_value': '500000.00',
+            'title': '5L Combined Drive',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(tgt_patch.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(tgt_patch.data['target_value']), 500000.0)
+
+        active_list = self.client.get('/api/targets/?branch=Vijayawada', **self.admin_headers)
+        active_ids = [t['id'] for t in active_list.data]
+        self.assertIn(active_tgt.id, active_ids)
+        self.assertNotIn(expired_tgt.id, active_ids)
+        expired_tgt.refresh_from_db()
+        self.assertFalse(expired_tgt.is_active)
+
+        Transaction.objects.create(
+            branch='Vijayawada',
+            title='Pranith Swipe',
+            client_name='Pranith',
+            customer_name='Cust 1',
+            amount='200000.00',
+            date=today,
+        )
+        CardToCardPayment.objects.create(
+            branch='Vijayawada',
+            staff_name='Pranith',
+            customer_name='Cust 2',
+            customer_phone='9876543210',
+            source_card_bank='HDFC',
+            source_card_last4='1111',
+            target_card_bank='SBI',
+            target_card_last4='2222',
+            gateway='N1 PAY',
+            principal_amount='350000.00',
+            customer_charge_rate='2.00',
+            date=today,
+        )
+        pranith_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'pranith',
+        }
+        prog_res = self.client.get('/api/targets/my-progress/', **pranith_headers)
+        self.assertEqual(prog_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(prog_res.data['targets']), 1)
+        prog = prog_res.data['targets'][0]['progress']
+        self.assertEqual(prog['swipe_volume'], 200000.0)
+        self.assertEqual(prog['c2c_volume'], 350000.0)
+        self.assertEqual(prog['volume'], 550000.0)
+        self.assertTrue(prog['target_achieved'])
+        self.assertEqual(prog_res.data['total_earned_bonus'], 5000.0)
+        self.assertEqual(AchievementBonus.objects.filter(employee=pranith, target=active_tgt).count(), 1)
 
 
 

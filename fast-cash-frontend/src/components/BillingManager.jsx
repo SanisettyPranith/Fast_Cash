@@ -4,6 +4,7 @@ import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement,
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
 import BankSelectWithAdd from './BankSelectWithAdd';
+import AmountInput from './AmountInput';
 
 const isWithChargesSwipe = (sw) =>
   Boolean(sw?.with_charges) || String(sw?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
@@ -2122,14 +2123,11 @@ function AddBillingModal({
               <label className="block text-xs font-extrabold uppercase text-amber-900 mb-1">
                 💳 Total Card Bill Due (₹) *
               </label>
-              <input
-                type="number"
-                step="0.01"
+              <AmountInput
                 value={totalBill}
-                onChange={(e) => setTotalBill(e.target.value)}
-                onWheel={(e) => e.currentTarget.blur()}
+                onChange={setTotalBill}
                 placeholder="e.g. 148000 / 50000"
-                className="w-full px-3 py-2.5 border border-amber-300 rounded-xl text-base font-mono font-bold text-slate-900 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                className="w-full px-3 py-2.5 border border-amber-300 rounded-xl text-base font-mono font-bold text-slate-900 bg-white"
                 required
               />
               <p className="text-[11px] text-amber-700 mt-1 font-medium">
@@ -3175,14 +3173,11 @@ function EditBillingModal({
                   <label className="block text-xs font-extrabold uppercase text-amber-900 mb-1">
                     💳 Total Card Bill Due (₹) *
                   </label>
-                  <input
-                    type="number"
-                    step="0.01"
+                  <AmountInput
                     value={totalBill}
-                    onChange={(e) => setTotalBill(e.target.value)}
-                    onWheel={(e) => e.currentTarget.blur()}
+                    onChange={setTotalBill}
                     placeholder="e.g. 148000 / 50000"
-                    className="w-full px-3 py-2.5 border border-amber-300 rounded-xl text-base font-mono font-bold text-slate-900 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full px-3 py-2.5 border border-amber-300 rounded-xl text-base font-mono font-bold text-slate-900 bg-white"
                     required
                   />
                 </div>
@@ -3501,15 +3496,11 @@ function EditBillingModal({
                     (max: ₹{pending.toLocaleString('en-IN', { minimumFractionDigits: 2 })})
                   </span>
                 </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  max={pending}
+                <AmountInput
                   value={newPayAmount}
-                  onChange={(e) => setNewPayAmount(e.target.value)}
-                  onWheel={(e) => e.currentTarget.blur()}
+                  onChange={setNewPayAmount}
                   placeholder={`Max ₹${pending.toFixed(2)}`}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold"
                   required
                 />
               </div>
@@ -3704,19 +3695,15 @@ function EditBillingModal({
                   )}
                 </div>
                 <div className="relative">
-                  <input
-                    type="number"
-                    step="0.01"
-                    max={activeMaxSwipe}
+                  <AmountInput
                     value={newSwipeAmount}
-                    onChange={(e) => setNewSwipeAmount(e.target.value)}
-                    onWheel={(e) => e.currentTarget.blur()}
+                    onChange={setNewSwipeAmount}
                     placeholder={
                       swipeMode === 'WITH_CHARGES'
                         ? `Auto ₹${maxSwipeWithCharges.toFixed(2)}`
                         : `Max ₹${remainingSwipe.toFixed(2)}`
                     }
-                    className="w-full pl-3 pr-14 py-1.5 border border-slate-300 rounded-lg text-xs sm:text-sm font-mono font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full pl-3 pr-14 py-1.5 border border-slate-300 rounded-lg text-xs sm:text-sm font-mono font-bold"
                     required
                   />
                   <button

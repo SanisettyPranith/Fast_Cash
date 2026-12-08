@@ -41,7 +41,7 @@ export default function AuditLogViewer({ activeBranch = 'Vijayawada', role = 'ad
         <div>
           <h3 className="text-lg sm:text-xl font-bold text-slate-900">📜 Immutable Financial &amp; Security Audit Trail</h3>
           <p className="text-xs text-slate-500">
-            Tracks creates, edits, deletions, settlement reversals, password resets, and salary payouts.
+            Tracks edits, updates, modifications, deletions, approvals, settlement reversals, password resets, and salary payouts.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

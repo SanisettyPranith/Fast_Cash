@@ -16,6 +16,7 @@ import {
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
 import BankSelectWithAdd from './BankSelectWithAdd';
+import AmountInput from './AmountInput';
 
 const EMPTY_LIST = [];
 
@@ -550,7 +551,23 @@ export default function CardToCardPayment({
 
   const handleSaveSwipeToWallet = async () => {
     if (savedC2CSwipeId || savingSwipeStep) return;
-    const phoneDigits = String(customerPhone || '').replace(/\D/g, '').slice(0, 20);
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    if (phoneDigits.length !== 10) {
+      alert('Customer Mobile Number must be strictly 10 digits.');
+      return;
+    }
+    if (!customerName || !customerName.trim()) {
+      alert('Please enter Customer Full Name.');
+      return;
+    }
+    if (!sourceCardBank || !sourceCardBank.trim()) {
+      alert('Please select Source Card Bank.');
+      return;
+    }
+    if (!sourceCardLast4 || sourceCardLast4.length !== 4) {
+      alert('Source Card Last 4 digits must be strictly 4 digits.');
+      return;
+    }
     if (!gateway || !gateway.trim()) {
       alert('Please select a Gateway / Website.');
       return;
@@ -664,16 +681,35 @@ export default function CardToCardPayment({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const phoneDigits = String(customerPhone || '').replace(/\D/g, '').slice(0, 20);
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    if (phoneDigits.length !== 10) {
+      alert('Customer Mobile Number must be strictly 10 digits.');
+      return;
+    }
+    if (!customerName || !customerName.trim()) {
+      alert('Please enter Customer Full Name.');
+      return;
+    }
+    if (!sourceCardBank || !sourceCardBank.trim() || !targetCardBank || !targetCardBank.trim()) {
+      alert('Please select both Source Card Bank and Target Card Bank.');
+      return;
+    }
+    if (!sourceCardLast4 || sourceCardLast4.length !== 4 || !targetCardLast4 || targetCardLast4.length !== 4) {
+      alert('Both Source Card and Target Card Last 4 digits must be strictly 4 digits.');
+      return;
+    }
     const principalNum = parseFloat(principalAmount) || 0;
     if (!(principalNum > 0)) {
       alert('Please enter Principal Amount (₹) greater than 0.');
       return;
     }
+    if (String(customerChargeRate ?? '').trim() === '') {
+      alert('Please enter Customer Charges (%).');
+      return;
+    }
 
     const effectivePayoutGw = String(payoutGateway || gateway || '').trim().toUpperCase();
-    const custRateVal = parseFloat(customerChargeRate) || 0;
-    const custAmtNum = computedPayout !== '' ? (parseFloat(computedPayout) || 0) : Number((principalNum - (principalNum * (custRateVal / 100))).toFixed(2));
+    const custAmtNum = parseFloat(computedPayout) || 0;
     let finalPayoutSplits = [];
     if (payoutMode === 'full') {
       if (custAmtNum > 0) {
@@ -1311,44 +1347,51 @@ export default function CardToCardPayment({
 
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
-                    Customer Mobile Number
+                    Customer Mobile Number <span className="text-rose-600 font-black">*</span>
                   </label>
                   <input
                     type="tel"
-                    maxLength={15}
+                    maxLength={10}
                     inputMode="numeric"
+                    pattern="[0-9]{10}"
                     value={customerPhone}
-                    onChange={(e) => setCustomerPhone(String(e.target.value || '').replace(/\D/g, '').slice(0, 15))}
-                    placeholder="e.g. 9876543210 (Optional)"
+                    onChange={(e) => setCustomerPhone(String(e.target.value || '').replace(/\D/g, '').slice(0, 10))}
+                    placeholder="e.g. 9876543210"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono font-bold"
+                    required
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Customer Full Name</label>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                    Customer Full Name <span className="text-rose-600 font-black">*</span>
+                  </label>
                   <input
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="e.g. RAMESH KUMAR (Optional)"
+                    placeholder="e.g. RAMESH KUMAR"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold uppercase"
+                    required
                   />
                 </div>
 
                 <div className="md:col-span-2 bg-amber-50/60 border border-amber-200 rounded-xl p-3 space-y-2.5">
                   <span className="text-xs font-extrabold uppercase text-amber-900 block">
-                    1. Source Card (Swiped Card) &amp; Gateway
+                    1. Source Card (Swiped Card) &amp; Gateway <span className="text-rose-600 font-black">*</span>
                   </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
-                    <BankSelectWithAdd
-                      ariaLabel="Source Card Bank"
-                      value={sourceCardBank}
-                      onChange={setSourceCardBank}
-                      banks={banks}
-                      onBankAdded={onBankAdded}
-                      placeholder="Select Source Bank"
-                      selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-start">
+                    <div className="sm:col-span-2">
+                      <BankSelectWithAdd
+                        ariaLabel="Source Card Bank"
+                        value={sourceCardBank}
+                        onChange={setSourceCardBank}
+                        banks={banks}
+                        onBankAdded={onBankAdded}
+                        placeholder="Select Source Bank *"
+                        selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
+                      />
+                    </div>
                     <select
                       aria-label="Source Card Network"
                       value={sourceCardNetwork}
@@ -1367,8 +1410,9 @@ export default function CardToCardPayment({
                       aria-label="Source Card Last 4"
                       value={sourceCardLast4}
                       onChange={(e) => setSourceCardLast4(String(e.target.value || '').replace(/\D/g, '').slice(0, 4))}
-                      placeholder="Source Last 4"
+                      placeholder="Source Last 4 *"
                       className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold"
+                      required
                     />
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -1441,12 +1485,12 @@ export default function CardToCardPayment({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Principal Amount (₹) *</label>
-                  <input
-                    type="number"
-                    step="0.01"
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                    Principal Amount (₹) <span className="text-rose-600 font-black">*</span>
+                  </label>
+                  <AmountInput
                     value={principalAmount}
-                    onChange={(e) => setPrincipalAmount(e.target.value)}
+                    onChange={setPrincipalAmount}
                     placeholder="e.g. 50000"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold"
                     required
@@ -1484,18 +1528,20 @@ export default function CardToCardPayment({
 
                 <div className="md:col-span-2 bg-emerald-50/60 border border-emerald-200 rounded-xl p-3 space-y-2">
                   <span className="text-xs font-extrabold uppercase text-emerald-900 block">
-                    2. Target Credit Card (Receiving Bill Payment)
+                    2. Target Credit Card (Receiving Bill Payment) <span className="text-rose-600 font-black">*</span>
                   </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
-                    <BankSelectWithAdd
-                      ariaLabel="Target Card Bank"
-                      value={targetCardBank}
-                      onChange={setTargetCardBank}
-                      banks={banks}
-                      onBankAdded={onBankAdded}
-                      placeholder="Select Target Bank"
-                      selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-start">
+                    <div className="sm:col-span-2">
+                      <BankSelectWithAdd
+                        ariaLabel="Target Card Bank"
+                        value={targetCardBank}
+                        onChange={setTargetCardBank}
+                        banks={banks}
+                        onBankAdded={onBankAdded}
+                        placeholder="Select Target Bank *"
+                        selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
+                      />
+                    </div>
                     <select
                       aria-label="Target Card Network"
                       value={targetCardNetwork}
@@ -1514,21 +1560,26 @@ export default function CardToCardPayment({
                       aria-label="Target Card Last 4"
                       value={targetCardLast4}
                       onChange={(e) => setTargetCardLast4(String(e.target.value || '').replace(/\D/g, '').slice(0, 4))}
-                      placeholder="Target Last 4"
+                      placeholder="Target Last 4 *"
                       className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold"
+                      required
                     />
                   </div>
                 </div>
 
                 <div className={isAdmin ? 'min-w-[190px]' : 'md:col-span-2 min-w-[210px]'}>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1 whitespace-nowrap">Customer Charges (%)</label>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1 whitespace-nowrap">
+                    Customer Charges (%) <span className="text-rose-600 font-black">*</span>
+                  </label>
                   <input
                     type="number"
                     step="0.01"
                     value={customerChargeRate}
                     onChange={(e) => setCustomerChargeRate(e.target.value)}
+                    onWheel={(e) => e.currentTarget.blur()}
                     placeholder="e.g. 2.50"
-                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-slate-900"
+                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-slate-900 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    required
                   />
                 </div>
 
@@ -1540,8 +1591,9 @@ export default function CardToCardPayment({
                       step="0.01"
                       value={ourChargeRate}
                       onChange={(e) => setOurChargeRate(e.target.value)}
+                      onWheel={(e) => e.currentTarget.blur()}
                       placeholder="Auto from sub-gateway"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     />
                   </div>
                 )}
@@ -1660,12 +1712,10 @@ export default function CardToCardPayment({
                           placeholder="IMPS / UPI"
                           className="px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
                         />
-                        <input
-                          type="number"
-                          step="0.01"
-                          aria-label="C2C Part Payout Amount"
+                        <AmountInput
+                          ariaLabel="C2C Part Payout Amount"
                           value={splitDraftAmount}
-                          onChange={(e) => setSplitDraftAmount(e.target.value)}
+                          onChange={setSplitDraftAmount}
                           placeholder="Amount (₹)"
                           className="px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-bold"
                         />
@@ -1769,12 +1819,10 @@ export default function CardToCardPayment({
               </div>
               <div>
                 <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Amount Sending (₹) *</label>
-                <input
-                  type="number"
-                  step="0.01"
+                <AmountInput
                   required
                   value={pendingPayAmount}
-                  onChange={(e) => setPendingPayAmount(e.target.value)}
+                  onChange={setPendingPayAmount}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-black"
                 />
               </div>

@@ -328,7 +328,9 @@ class CardToCardPaymentSerializer(serializers.ModelSerializer):
 
     def validate_customer_phone(self, value):
         digits = ''.join(c for c in str(value or '') if c.isdigit())
-        return digits[:20]
+        if len(digits) != 10:
+            raise serializers.ValidationError('Customer mobile number must be strictly 10 digits.')
+        return digits
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

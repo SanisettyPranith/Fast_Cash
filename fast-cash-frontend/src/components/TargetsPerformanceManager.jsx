@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   getTargets,
   createTarget,
+  updateTarget,
   deleteTarget,
   evaluateAllTargets,
   getMyTargetProgress,
@@ -11,6 +12,7 @@ import {
   deleteAchievementBonus,
   formatTimestampIST,
 } from '../api';
+import AmountInput from './AmountInput';
 
 const formatINR = (val) =>
   `₹${(Number(val) || 0).toLocaleString('en-IN', {
@@ -48,6 +50,7 @@ export default function TargetsPerformanceManager({
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   const [inspectEmpId, setInspectEmpId] = useState('');
+  const [editingTargetId, setEditingTargetId] = useState(null);
 
   const [title, setTitle] = useState('');
   const [targetBranch, setTargetBranch] = useState(activeBranch || 'Vijayawada');
@@ -115,7 +118,47 @@ export default function TargetsPerformanceManager({
     setMilestoneTiers((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const handleCreateTarget = async (e) => {
+  const resetTargetForm = () => {
+    setEditingTargetId(null);
+    setTitle('');
+    setTargetBranch(activeBranch || 'Vijayawada');
+    setTargetEmpId('');
+    setPeriodType('MONTHLY');
+    setMetricType('TX_COUNT');
+    setTargetValue('30');
+    setTargetBonusAmount('2500');
+    setStartDate(`${todayStr.slice(0, 7)}-01`);
+    setEndDate(todayStr);
+    setMilestoneTiers([
+      { label: 'Milestone 5', threshold: '5', bonus_amount: '500' },
+      { label: 'Milestone 30', threshold: '30', bonus_amount: '3000' },
+    ]);
+  };
+
+  const handleStartEditTarget = (tgt) => {
+    if (!tgt) return;
+    setEditingTargetId(tgt.id);
+    setTitle(tgt.title || '');
+    setTargetBranch(tgt.branch || activeBranch || 'Vijayawada');
+    setTargetEmpId(tgt.employee ? String(tgt.employee) : '');
+    setPeriodType(tgt.period_type || 'MONTHLY');
+    setMetricType(tgt.metric_type || 'TX_COUNT');
+    setTargetValue(String(tgt.target_value ?? ''));
+    setTargetBonusAmount(String(tgt.target_bonus_amount ?? '0'));
+    setStartDate(String(tgt.start_date || todayStr).slice(0, 10));
+    setEndDate(String(tgt.end_date || todayStr).slice(0, 10));
+    const tiers = Array.isArray(tgt.milestone_tiers)
+      ? tgt.milestone_tiers.map((m) => ({
+          label: m.label || '',
+          threshold: String(m.threshold ?? ''),
+          bonus_amount: String(m.bonus_amount ?? '0'),
+        }))
+      : [];
+    setMilestoneTiers(tiers);
+    setFeedback({ type: '', text: '' });
+  };
+
+  const handleSaveTarget = async (e) => {
     e.preventDefault();
     setFeedback({ type: '', text: '' });
     if (!title.trim() || !(Number(targetValue) > 0)) {
@@ -129,25 +172,34 @@ export default function TargetsPerformanceManager({
         threshold: Number(t.threshold),
         bonus_amount: Number(t.bonus_amount) || 0,
       }));
+    const payload = {
+      title: title.trim(),
+      branch: targetBranch || activeBranch || 'Vijayawada',
+      employee: targetEmpId ? Number(targetEmpId) : null,
+      period_type: periodType,
+      metric_type: metricType,
+      target_value: Number(targetValue),
+      target_bonus_amount: Number(targetBonusAmount) || 0,
+      milestone_tiers: cleanTiers,
+      start_date: startDate,
+      end_date: endDate,
+      is_active: true,
+    };
     try {
-      await createTarget({
-        title: title.trim(),
-        branch: targetBranch || activeBranch || 'Vijayawada',
-        employee: targetEmpId ? Number(targetEmpId) : null,
-        period_type: periodType,
-        metric_type: metricType,
-        target_value: Number(targetValue),
-        target_bonus_amount: Number(targetBonusAmount) || 0,
-        milestone_tiers: cleanTiers,
-        start_date: startDate,
-        end_date: endDate,
-        is_active: true,
-      });
-      setTitle('');
-      setFeedback({ type: 'success', text: 'Target & special milestone tiers created.' });
+      if (editingTargetId) {
+        await updateTarget(editingTargetId, payload);
+        setFeedback({ type: 'success', text: 'Target updated and milestones re-evaluated.' });
+      } else {
+        await createTarget(payload);
+        setFeedback({ type: 'success', text: 'Target & special milestone tiers created.' });
+      }
+      resetTargetForm();
       await loadAll();
     } catch (err) {
-      setFeedback({ type: 'error', text: err?.response?.data?.detail || 'Failed to create target.' });
+      setFeedback({
+        type: 'error',
+        text: err?.response?.data?.detail || (editingTargetId ? 'Failed to update target.' : 'Failed to create target.'),
+      });
     }
   };
 
@@ -285,10 +337,21 @@ export default function TargetsPerformanceManager({
       {isAdmin && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
-            <h4 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-2">
-              Create Target &amp; Special Milestone Tiers
-            </h4>
-            <form onSubmit={handleCreateTarget} className="space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h4 className="text-base font-bold text-slate-900">
+                {editingTargetId ? `✏️ Edit Target #${editingTargetId}` : 'Create Target & Special Milestone Tiers'}
+              </h4>
+              {editingTargetId && (
+                <button
+                  type="button"
+                  onClick={resetTargetForm}
+                  className="text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded-lg cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+            <form onSubmit={handleSaveTarget} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Target Title *</label>
                 <input
@@ -359,24 +422,33 @@ export default function TargetsPerformanceManager({
                 </div>
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Target Value *</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="any"
-                    value={targetValue}
-                    onChange={(e) => setTargetValue(e.target.value)}
-                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-mono font-bold"
-                    required
-                  />
+                  {metricType === 'TX_COUNT' ? (
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={targetValue}
+                      onChange={(e) => setTargetValue(e.target.value)}
+                      onWheel={(e) => e.currentTarget.blur()}
+                      className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-mono font-bold"
+                      required
+                    />
+                  ) : (
+                    <AmountInput
+                      value={targetValue}
+                      onChange={setTargetValue}
+                      placeholder="e.g. 5,00,000"
+                      className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-mono font-bold"
+                      required
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Goal Bonus (₹)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
+                  <AmountInput
                     value={targetBonusAmount}
-                    onChange={(e) => setTargetBonusAmount(e.target.value)}
+                    onChange={setTargetBonusAmount}
+                    placeholder="2,500"
                     className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-mono font-bold"
                   />
                 </div>
@@ -459,7 +531,7 @@ export default function TargetsPerformanceManager({
                 type="submit"
                 className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold cursor-pointer"
               >
-                Save Target &amp; Milestones
+                {editingTargetId ? 'Save Target Changes' : 'Save Target & Milestones'}
               </button>
             </form>
           </div>
@@ -512,13 +584,10 @@ export default function TargetsPerformanceManager({
                 </div>
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Bonus Amount (₹) *</label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="any"
+                  <AmountInput
                     value={grantAmount}
-                    onChange={(e) => setGrantAmount(e.target.value)}
-                    placeholder="e.g. 2000"
+                    onChange={setGrantAmount}
+                    placeholder="e.g. 2,000"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono font-bold"
                     required
                   />
@@ -574,12 +643,19 @@ export default function TargetsPerformanceManager({
         </div>
       )}
 
-      {isAdmin && (
+      {isAdmin && (() => {
+        const activeTargets = (targets || []).filter((t) => !t.end_date || String(t.end_date).slice(0, 10) >= todayStr);
+        return (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
-          <h4 className="text-base font-bold text-slate-900">
-            Configured Targets ({targets.length})
-          </h4>
-          {targets.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-base font-bold text-slate-900">
+              Configured Targets ({activeTargets.length})
+            </h4>
+            <span className="text-[11px] font-semibold text-slate-500">
+              Expired targets auto-clear once their deadline completes
+            </span>
+          </div>
+          {activeTargets.length > 0 ? (
             <div className="overflow-x-auto border border-slate-200 rounded-xl">
               <table className="w-full text-left text-xs text-slate-700">
                 <thead className="bg-slate-900 text-white uppercase text-[11px]">
@@ -593,7 +669,7 @@ export default function TargetsPerformanceManager({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {targets.map((t) => (
+                  {activeTargets.map((t) => (
                     <tr key={t.id} className="hover:bg-slate-50">
                       <td className="p-3 font-bold text-slate-900">{t.title}</td>
                       <td className="p-3">
@@ -624,7 +700,14 @@ export default function TargetsPerformanceManager({
                           ))}
                         </div>
                       </td>
-                      <td className="p-3 text-right">
+                      <td className="p-3 text-right whitespace-nowrap space-x-3">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditTarget(t)}
+                          className="text-xs font-bold text-indigo-700 hover:underline cursor-pointer"
+                        >
+                          Edit
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteTarget(t.id)}
@@ -640,11 +723,12 @@ export default function TargetsPerformanceManager({
             </div>
           ) : (
             <div className="text-center py-6 text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
-              No targets configured yet.
+              No active targets configured right now.
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {(!isAdmin || inspectEmpId || myProgress.employee) && (
         <div className="space-y-6">
@@ -715,6 +799,19 @@ export default function TargetsPerformanceManager({
                           }`}
                           style={{ width: `${Math.min(100, Number(progress.progress_percent || 0))}%` }}
                         />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px] font-bold">
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-indigo-800">
+                          Swipes ({progress.swipe_count || 0}): {formatINR(progress.swipe_volume || 0)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-purple-200 text-purple-800">
+                          Card to Card ({progress.c2c_count || 0}): {formatINR(progress.c2c_volume || 0)}
+                        </span>
+                        {(progress.bill_count || 0) > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-800">
+                            Bills ({progress.bill_count || 0}): {formatINR(progress.bill_volume || 0)}
+                          </span>
+                        )}
                       </div>
                     </div>
 

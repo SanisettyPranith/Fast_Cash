@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { createExpense, deleteExpense, setExpenseStatus, resolveMediaUrl } from '../api';
+import { createExpense, updateExpense, deleteExpense, setExpenseStatus, resolveMediaUrl } from '../api';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
+import AmountInput from './AmountInput';
 
 const getCurrentTimeHHMM = () => {
   const now = new Date();
@@ -30,6 +31,7 @@ export default function ExpensesManager({
   const [receiptFile, setReceiptFile] = useState(null);
   const [backdateApprovalId, setBackdateApprovalId] = useState(null);
   const [teamLeadBackdateReason, setTeamLeadBackdateReason] = useState('');
+  const [editingExpense, setEditingExpense] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
@@ -66,11 +68,34 @@ export default function ExpensesManager({
       .reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
   }, [filteredExpenses]);
 
+  const handleStartEdit = (exp) => {
+    setEditingExpense(exp);
+    setAmount(exp.amount !== undefined && exp.amount !== null ? String(exp.amount) : '');
+    setExpenseDate(String(exp.expense_date || todayStr).slice(0, 10));
+    setExpenseTime(exp.expense_time ? String(exp.expense_time).slice(0, 5) : getCurrentTimeHHMM());
+    setBranch(exp.branch || activeBranch);
+    setCategory(exp.category || 'LOCAL_OPS');
+    setPaymentSource(exp.payment_source || 'CASH_DRAWER');
+    setRemark(exp.remark || '');
+    setReceiptFile(null);
+    setFeedback({ type: '', text: '' });
+  };
+
+  const handleCancelEdit = () => {
+    setEditingExpense(null);
+    setAmount('');
+    setRemark('');
+    setReceiptFile(null);
+    setExpenseDate(todayStr);
+    setExpenseTime(getCurrentTimeHHMM());
+    setFeedback({ type: '', text: '' });
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFeedback({ type: '', text: '' });
 
-    const amtNum = parseFloat(amount);
+    const amtNum = parseFloat(String(amount || '').replace(/,/g, ''));
     if (isNaN(amtNum) || amtNum <= 0) {
       setFeedback({ type: 'error', text: 'Please enter a valid expense amount greater than ₹0.' });
       return;
@@ -98,13 +123,19 @@ export default function ExpensesManager({
         formData.append('receipt', receiptFile);
       }
 
-      await createExpense(formData);
+      if (editingExpense && editingExpense.id) {
+        await updateExpense(editingExpense.id, formData);
+        setEditingExpense(null);
+        setFeedback({ type: 'success', text: `✓ Expense of ${formatINR(amtNum)} updated cleanly.` });
+      } else {
+        await createExpense(formData);
+        setFeedback({ type: 'success', text: `✓ Expense of ${formatINR(amtNum)} recorded cleanly.` });
+      }
       setAmount('');
       setRemark('');
       setReceiptFile(null);
       setExpenseDate(todayStr);
       setExpenseTime(getCurrentTimeHHMM());
-      setFeedback({ type: 'success', text: `✓ Expense of ${formatINR(amtNum)} recorded cleanly.` });
       if (reloadData) await reloadData();
     } catch (err) {
       const msg =
@@ -172,10 +203,23 @@ export default function ExpensesManager({
           className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-            <h4 className="text-sm font-extrabold text-slate-900">💸 Add Expense</h4>
-            <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-full">
-              🔒 Logged By Locked to Session
-            </span>
+            <h4 className="text-sm font-extrabold text-slate-900">
+              {editingExpense ? `✏️ Edit Expense #${editingExpense.id}` : '💸 Add Expense'}
+            </h4>
+            <div className="flex items-center gap-2">
+              {editingExpense && (
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="text-xs font-bold text-slate-600 bg-white border border-slate-300 hover:bg-slate-100 px-2.5 py-0.5 rounded-full cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              )}
+              <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-full">
+                🔒 Logged By Locked to Session
+              </span>
+            </div>
           </div>
 
           {feedback.text && (
@@ -190,7 +234,6 @@ export default function ExpensesManager({
             </div>
           )}
 
-          {/* Hero ₹ Amount Input + Locked Logged By */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label
@@ -203,14 +246,11 @@ export default function ExpensesManager({
                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-lg font-extrabold text-slate-500">
                   ₹
                 </span>
-                <input
+                <AmountInput
                   id="expense-amount-input"
-                  type="number"
-                  min="0.01"
-                  step="0.01"
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="1000"
+                  onChange={setAmount}
+                  placeholder="1,000"
                   className="w-full pl-8 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-lg font-extrabold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   required
                 />
@@ -393,13 +433,24 @@ export default function ExpensesManager({
               )}
             </div>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm transition disabled:opacity-50 cursor-pointer"
-            >
-              {submitting ? 'Saving Expense...' : 'Save Expense'}
-            </button>
+            <div className="flex items-center gap-2">
+              {editingExpense && (
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="px-4 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-sm font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm transition disabled:opacity-50 cursor-pointer"
+              >
+                {submitting ? 'Saving Expense...' : editingExpense ? 'Save Changes' : 'Save Expense'}
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -455,7 +506,7 @@ export default function ExpensesManager({
                 <th className="p-3">Remark</th>
                 <th className="p-3 text-center">Receipt</th>
                 <th className="p-3 text-center">Status</th>
-                {isAdmin && <th className="p-3 text-center">Actions</th>}
+                <th className="p-3 text-center">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -529,27 +580,34 @@ export default function ExpensesManager({
                           {st}
                         </span>
                       </td>
-                      {isAdmin && (
-                        <td className="p-3 text-center">
-                          <div className="inline-flex items-center space-x-1">
-                            {st !== 'APPROVED' && (
-                              <button
-                                type="button"
-                                onClick={() => handleStatusChange(exp.id, 'APPROVED')}
-                                className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
-                              >
-                                Approve
-                              </button>
-                            )}
-                            {st !== 'REJECTED' && (
-                              <button
-                                type="button"
-                                onClick={() => handleStatusChange(exp.id, 'REJECTED')}
-                                className="px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold cursor-pointer"
-                              >
-                                Reject
-                              </button>
-                            )}
+                      <td className="p-3 text-center">
+                        <div className="inline-flex items-center space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(exp)}
+                            className="px-2 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          {isAdmin && st !== 'APPROVED' && (
+                            <button
+                              type="button"
+                              onClick={() => handleStatusChange(exp.id, 'APPROVED')}
+                              className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {isAdmin && st !== 'REJECTED' && (
+                            <button
+                              type="button"
+                              onClick={() => handleStatusChange(exp.id, 'REJECTED')}
+                              className="px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          )}
+                          {isAdmin && (
                             <button
                               type="button"
                               onClick={() => handleDelete(exp.id)}
@@ -557,15 +615,15 @@ export default function ExpensesManager({
                             >
                               Delete
                             </button>
-                          </div>
-                        </td>
-                      )}
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })
               ) : (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="p-8 text-center text-slate-400">
+                  <td colSpan={9} className="p-8 text-center text-slate-400">
                     No expenses recorded for the selected view.
                   </td>
                 </tr>
