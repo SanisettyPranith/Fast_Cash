@@ -24,6 +24,7 @@ export default function Header({
   sidebarCollapsed = false,
   onToggleSidebar,
   themeKey = 'classic',
+  themeSyncState = null,
   onChangeTheme,
 }) {
   const currentDate = new Date().toLocaleDateString('en-US', {
@@ -203,6 +204,21 @@ export default function Header({
                 </option>
               ))}
             </select>
+            {themeSyncState?.saving && (
+              <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-full">
+                Saving...
+              </span>
+            )}
+            {themeSyncState?.saved && !themeSyncState?.saving && (
+              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full">
+                Saved
+              </span>
+            )}
+            {themeSyncState?.error && (
+              <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded-full" title={themeSyncState.error}>
+                {themeSyncState.error}
+              </span>
+            )}
           </div>
         )}
         {role === 'admin' && (

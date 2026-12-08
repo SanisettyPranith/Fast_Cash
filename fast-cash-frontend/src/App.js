@@ -687,6 +687,7 @@ export default function App() {
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
           themeKey={themeKey}
+          themeSyncState={themeSyncState}
           onChangeTheme={handleChangeTheme}
         />
         <div className="flex-1 overflow-y-auto custom-scrollbar p-3 sm:p-6 space-y-4 sm:space-y-6 mobile-main-content">

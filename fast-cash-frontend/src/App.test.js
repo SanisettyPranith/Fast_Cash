@@ -6290,33 +6290,36 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
 
     const shell = container.querySelector('.app-shell');
     expect(shell).toHaveAttribute('data-theme', 'classic');
+    expect(screen.queryByText(/Theme Store Box/i)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /GenZ Neon/i }));
+    const themeSelect = screen.getByLabelText('Select Web Theme');
+    fireEvent.change(themeSelect, { target: { value: 'genz' } });
     expect(shell).toHaveAttribute('data-theme', 'genz');
     expect(window.localStorage.getItem('fastcash_theme')).toBe('genz');
 
-    fireEvent.click(screen.getByRole('button', { name: /Devotion/i }));
+    fireEvent.change(themeSelect, { target: { value: 'devotion' } });
     expect(shell).toHaveAttribute('data-theme', 'devotion');
 
-    fireEvent.click(screen.getByRole('button', { name: /Anime Sakura/i }));
+    fireEvent.change(themeSelect, { target: { value: 'anime' } });
     expect(shell).toHaveAttribute('data-theme', 'anime');
 
-    fireEvent.click(screen.getByRole('button', { name: /Midnight Galaxy/i }));
+    fireEvent.change(themeSelect, { target: { value: 'galaxy' } });
     expect(shell).toHaveAttribute('data-theme', 'galaxy');
 
-    fireEvent.click(screen.getByRole('button', { name: /Oceanic Cyan/i }));
+    fireEvent.change(themeSelect, { target: { value: 'ocean' } });
     expect(shell).toHaveAttribute('data-theme', 'ocean');
 
-    fireEvent.click(screen.getByRole('button', { name: /Royal Emerald/i }));
+    fireEvent.change(themeSelect, { target: { value: 'emerald' } });
     expect(shell).toHaveAttribute('data-theme', 'emerald');
 
-    fireEvent.click(screen.getByRole('button', { name: /Sunset Mango/i }));
+    fireEvent.change(themeSelect, { target: { value: 'sunset' } });
     expect(shell).toHaveAttribute('data-theme', 'sunset');
 
-    fireEvent.click(screen.getByRole('button', { name: /Cyber Lavender/i }));
+    fireEvent.change(themeSelect, { target: { value: 'lavender' } });
     expect(shell).toHaveAttribute('data-theme', 'lavender');
 
-    fireEvent.click(screen.getByRole('button', { name: /Light Colours/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Theme Store/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Light Colours/i }));
     expect(shell).toHaveAttribute('data-theme', 'light');
 
     const orbitEl = screen.getByTestId('staff-eclipse-orbit');
@@ -6400,10 +6403,10 @@ test('Staff theme preference hydrates from DB on login, persists optimistically,
 
     await waitFor(() => {
       expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'ocean');
-      expect(screen.getByRole('button', { name: /Oceanic Cyan/i })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByLabelText('Select Web Theme').value).toBe('ocean');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /GenZ Neon/i }));
+    fireEvent.change(screen.getByLabelText('Select Web Theme'), { target: { value: 'genz' } });
     expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'genz');
 
     await waitFor(() => {
@@ -6411,7 +6414,8 @@ test('Staff theme preference hydrates from DB on login, persists optimistically,
       expect(screen.getByText('Saved')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Sunset Mango/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Theme Store/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Sunset Mango/i }));
     await waitFor(() => {
       expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'genz');
       expect(screen.getByText(/Theme rejected by test\./i)).toBeInTheDocument();
