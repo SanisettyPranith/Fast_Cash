@@ -1175,8 +1175,7 @@ test('Team Lead sees Card Swipe, Bills Management, Charges, and branch switcher,
 });
 
 test('BillingManager Step 1: Phone number 1st priority, mandatory Card Last 4 digits side-by-side, manual Card Bank text input, and Previous Bills entry box', async () => {
-  const API = require('./api').default;
-  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
     if (url.includes('/api/customer-lookup/')) {
       return Promise.resolve({
         data: {
@@ -2293,8 +2292,7 @@ test('BillingManager hides PG Charges and Profit from Staff while showing Our % 
 });
 
 test('BillingManager 0-previous-bills approval flow: Staff sends approval request, Team Lead approves, Staff continues', async () => {
-  const API = require('./api').default;
-  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
     if (url.includes('/api/customer-lookup/')) {
       return Promise.resolve({
         data: {
@@ -2518,8 +2516,7 @@ test('EmployeeDetails lets Admin search an employee and inspect lifetime career 
     },
   ];
 
-  const API = require('./api').default;
-  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
     if (url.includes('/api/directory/')) return Promise.resolve({ data: sampleDir });
     if (url.includes('/api/transactions/')) return Promise.resolve({ data: sampleSwipes });
     if (url.includes('/api/billing/')) return Promise.resolve({ data: sampleBills });
@@ -3264,8 +3261,7 @@ test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves
 
 test('Auto-filled Card Last 4 Digits can be backspaced and changed to a second card for the same phone number without bouncing back', async () => {
   const axios = require('axios');
-  const API = require('./api').default;
-  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
     if (String(url).includes('customer-lookup')) {
       return Promise.resolve({
         data: {
@@ -6288,7 +6284,8 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
     expect(screen.getByText(/Morning Shift Huddle/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Open Pop-Up/i }));
-    expect(await screen.findByText(/Check Card to Card limits before 11 AM/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Latest announcements & quick message/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Check Card to Card limits before 11 AM/i).length).toBeGreaterThanOrEqual(2);
     fireEvent.click(screen.getByRole('button', { name: /Close Team Comms Pop-Up/i }));
 
     const shell = container.querySelector('.app-shell');
