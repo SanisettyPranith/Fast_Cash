@@ -134,3 +134,128 @@ body,
     min-height: 38px;
   }
 }
+
+.app-shell[data-theme='genz'] {
+  background-color: #070a1f !important;
+  color: #e2e8f0 !important;
+}
+
+.app-shell[data-theme='genz'] main {
+  background: radial-gradient(circle at top right, #1e1b4b 0%, #090d24 55%, #050816 100%) !important;
+}
+
+.app-shell[data-theme='genz'] aside {
+  background-color: #090d24 !important;
+  border-color: #2e2a6e !important;
+}
+
+.app-shell[data-theme='genz'] header {
+  background-color: #0f1535 !important;
+  border-color: #2e2a6e !important;
+  color: #f8fafc !important;
+}
+
+.app-shell[data-theme='genz'] .bg-white {
+  background-color: #11183c !important;
+  color: #f1f5f9 !important;
+  border-color: #2e2a6e !important;
+}
+
+.app-shell[data-theme='genz'] .bg-slate-50,
+.app-shell[data-theme='genz'] .bg-slate-100 {
+  background-color: #161f4a !important;
+  border-color: #3730a3 !important;
+}
+
+.app-shell[data-theme='genz'] .text-slate-900,
+.app-shell[data-theme='genz'] .text-slate-800 {
+  color: #f8fafc !important;
+}
+
+.app-shell[data-theme='genz'] .text-slate-700,
+.app-shell[data-theme='genz'] .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+.app-shell[data-theme='genz'] .text-slate-500,
+.app-shell[data-theme='genz'] .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+.app-shell[data-theme='genz'] input:not([type='checkbox']):not([type='radio']):not([type='file']),
+.app-shell[data-theme='genz'] select,
+.app-shell[data-theme='genz'] textarea {
+  background-color: #090d24 !important;
+  color: #f8fafc !important;
+  border-color: #4f46e5 !important;
+}
+
+.app-shell[data-theme='devotion'] main {
+  background: linear-gradient(135deg, #fffbf2 0%, #fef3c7 55%, #ffedd5 100%) !important;
+}
+
+.app-shell[data-theme='devotion'] aside {
+  background: linear-gradient(180deg, #451a03 0%, #7c2d12 100%) !important;
+  border-color: #9a3412 !important;
+}
+
+.app-shell[data-theme='devotion'] header {
+  background-color: #fffbeb !important;
+  border-color: #fde68a !important;
+}
+
+.app-shell[data-theme='devotion'] .bg-white {
+  background-color: #fffdf7 !important;
+  border-color: #fde68a !important;
+}
+
+.app-shell[data-theme='anime'] main {
+  background: linear-gradient(135deg, #fdf2f8 0%, #fae8ff 50%, #ede9fe 100%) !important;
+}
+
+.app-shell[data-theme='anime'] aside {
+  background: linear-gradient(180deg, #2e1065 0%, #581c87 60%, #831843 100%) !important;
+  border-color: #701a75 !important;
+}
+
+.app-shell[data-theme='anime'] header {
+  background-color: #fff5fa !important;
+  border-color: #fbcfe8 !important;
+}
+
+.app-shell[data-theme='anime'] .bg-white {
+  background-color: #fffafc !important;
+  border-color: #fbcfe8 !important;
+}
+
+.app-shell[data-theme='light'] main {
+  background: linear-gradient(135deg, #f0fdfa 0%, #e0f2fe 55%, #ecfdf5 100%) !important;
+}
+
+.app-shell[data-theme='light'] aside {
+  background: linear-gradient(180deg, #0f172a 0%, #115e59 100%) !important;
+  border-color: #0f766e !important;
+}
+
+.app-shell[data-theme='light'] header {
+  background-color: #ffffff !important;
+  border-color: #bae6fd !important;
+}
+
+.app-shell[data-theme='light'] .bg-white {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+}
+
+@keyframes orbitSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.orbit-ring-spin {
+  animation: orbitSpinSlow 28s linear infinite;
+}

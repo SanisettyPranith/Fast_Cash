@@ -3,6 +3,7 @@ import Login from './components/Login';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import Dashboard from './components/Dashboard';
+import StaffDashboard from './components/StaffDashboard';
 import TransactionsTable from './components/TransactionsTable';
 import BillingManager from './components/BillingManager';
 import ClientsManager from './components/ClientsManager';
@@ -39,7 +40,8 @@ import {
 } from './api';
 
 const AUTH_SESSION_KEY = 'fastcash_auth_session';
-const SESSION_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour session timeout
+const THEME_STORAGE_KEY = 'fastcash_theme';
+const SESSION_TIMEOUT_MS = 60 * 60 * 1000;
 
 const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
@@ -47,7 +49,7 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (role === 'team_lead') {
     return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges'].includes(tab);
   }
-  const staffTabs = ['transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts'];
+  const staffTabs = ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -89,7 +91,7 @@ export default function App() {
     const t = savedSession?.currentTab;
     const billingAllowed = r !== 'staff' || Boolean(savedSession?.canAccessBilling ?? savedSession?.userProfile?.can_access_billing);
     if (isTabAllowedForRole(r, t, billingAllowed)) return t;
-    return r === 'admin' ? 'dashboard' : 'transactions';
+    return r === 'admin' || r === 'staff' ? 'dashboard' : 'transactions';
   });
 
   // Restore API auth headers immediately when reloading an authenticated session
@@ -117,6 +119,14 @@ export default function App() {
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [pendingBackdateCount, setPendingBackdateCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [themeKey, setThemeKey] = useState(() => {
+    try {
+      return window.localStorage.getItem(THEME_STORAGE_KEY) || 'classic';
+    } catch {
+      return 'classic';
+    }
+  });
 
   const handleBankAdded = useCallback((newBank) => {
     const cleanName = String(typeof newBank === 'string' ? newBank : newBank?.name || '').trim().toUpperCase();
@@ -447,6 +457,7 @@ export default function App() {
     setUserProfile(null);
     setCanAccessBilling(false);
     setSessionExpiresAt(0);
+    setSidebarCollapsed(false);
     setCurrentTab('dashboard');
   }, []);
 
@@ -496,7 +507,7 @@ export default function App() {
     const assignedBranch = branch || 'Vijayawada';
     const assignedName = name || 'Administrator';
     const loginUser = username || assignedName;
-    const defaultTab = assignedRole === 'admin' ? 'dashboard' : 'transactions';
+    const defaultTab = assignedRole === 'admin' || assignedRole === 'staff' ? 'dashboard' : 'transactions';
     const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
     const billingAllowed = assignedRole !== 'staff' || Boolean(profile?.can_access_billing);
 
@@ -507,6 +518,7 @@ export default function App() {
     setUserProfile(profile);
     setCanAccessBilling(billingAllowed);
     setSessionExpiresAt(expiresAt);
+    setSidebarCollapsed(false);
     setCurrentTab(defaultTab);
     setAuthHeaders({
       role: assignedRole,
@@ -542,6 +554,26 @@ export default function App() {
     setCurrentTab(tab);
   };
 
+  const handleOrbitNavigate = useCallback(
+    (tab) => {
+      if (!isTabAllowedForRole(userRole, tab, canAccessBilling)) {
+        return;
+      }
+      setCurrentTab(tab);
+      setSidebarCollapsed(true);
+    },
+    [userRole, canAccessBilling]
+  );
+
+  const handleChangeTheme = useCallback((nextTheme) => {
+    const chosen = nextTheme || 'classic';
+    setThemeKey(chosen);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, chosen);
+    } catch {
+    }
+  }, []);
+
   const handleResumePendingItem = useCallback(
     (payload) => {
       if (!payload) return;
@@ -573,7 +605,10 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell bg-slate-50 text-slate-800 antialiased h-screen flex overflow-hidden w-full relative">
+    <div
+      data-theme={themeKey}
+      className="app-shell bg-slate-50 text-slate-800 antialiased h-screen flex overflow-hidden w-full relative"
+    >
       <Sidebar 
         role={userRole} 
         user={currentUser}
@@ -587,12 +622,18 @@ export default function App() {
         onLogout={handleLogout}
         isOpen={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
+        isCollapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
       />
       <main className="flex-1 flex flex-col min-w-0 bg-slate-100 overflow-hidden">
         <Header
           activeBranch={currentSheet}
           role={userRole}
           onMenuClick={() => setMobileMenuOpen((prev) => !prev)}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+          themeKey={themeKey}
+          onChangeTheme={handleChangeTheme}
         />
         <div className="flex-1 overflow-y-auto custom-scrollbar p-3 sm:p-6 space-y-4 sm:space-y-6 mobile-main-content">
           {currentTab === 'dashboard' && userRole === 'admin' && (
@@ -601,6 +642,22 @@ export default function App() {
               billingTransactions={branchBillingTransactions}
               cardToCardPayments={branchCardToCard}
               activeBranch={currentSheet} 
+            />
+          )}
+          {currentTab === 'dashboard' && userRole === 'staff' && (
+            <StaffDashboard
+              activeBranch={currentSheet}
+              role={userRole}
+              currentUser={currentUser}
+              loginUsername={loginUsername}
+              transactions={branchTransactions}
+              cardToCardPayments={branchCardToCard}
+              pendingTransactionsCount={pendingTransactionsCount}
+              canAccessBilling={canAccessBilling}
+              themeKey={themeKey}
+              onChangeTheme={handleChangeTheme}
+              onNavigate={handleSetCurrentTab}
+              onOrbitNavigate={handleOrbitNavigate}
             />
           )}
           {currentTab === 'transactions' && (

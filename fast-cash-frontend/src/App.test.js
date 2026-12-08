@@ -482,10 +482,10 @@ test('renders Sidebar with Bills Management and hides active branch switcher for
     />
   );
 
+  expect(screen.getByText('Dashboard')).toBeInTheDocument();
   expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
   expect(screen.getByText('Pending Transactions')).toBeInTheDocument();
   expect(screen.queryByText('Credit Bill Payment')).not.toBeInTheDocument();
-  expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
   expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
   expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
   expect(screen.queryByText('Employee Details')).not.toBeInTheDocument();
@@ -2083,7 +2083,7 @@ test('Reports supports date-range filtering and displays date-wise profit breakd
   expect(screen.getByText('6 Entries')).toBeInTheDocument();
 });
 
-test('Staff login lands directly on Card Swipe and hides Dashboard and Reports & P&L', async () => {
+test('Staff login lands directly on Staff Dashboard with Eclipse Orbit and Theme Store', async () => {
   window.localStorage.removeItem('fastcash_auth_session');
   jest.spyOn(axios, 'post').mockResolvedValueOnce({
     data: {
@@ -2098,20 +2098,20 @@ test('Staff login lands directly on Card Swipe and hides Dashboard and Reports &
 
   const { unmount } = render(<App />);
 
-  // Select Branch Staff role, enter credentials, and submit login
   fireEvent.click(screen.getByRole('button', { name: /Branch Staff/i }));
   fireEvent.change(screen.getByPlaceholderText('staff'), { target: { value: 'nithin' } });
   fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'password123' } });
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
+    expect(screen.getByText('Dashboard')).toBeInTheDocument();
     expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
     expect(screen.getByText('Pending Transactions')).toBeInTheDocument();
     expect(screen.queryByText('Credit Bill Payment')).not.toBeInTheDocument();
-    expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
-    expect(screen.queryByText(/Today's Transaction Progress/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Vijayawada Branch • Credit Swipe & Credit Bill Payment/i)).toBeInTheDocument();
+    expect(screen.getByTestId('staff-eclipse-orbit')).toBeInTheDocument();
+    expect(screen.getByText(/Theme Store/i)).toBeInTheDocument();
+    expect(screen.getByText(/Vijayawada Branch • Staff Hub & Orbit/i)).toBeInTheDocument();
   });
   unmount();
   window.localStorage.removeItem('fastcash_auth_session');
@@ -6209,6 +6209,129 @@ test('Recent 9 refinements: Single/Multi card cleanup, Bank TitleCase once-autoc
     uTgt();
   } finally {
     getSpy.mockRestore();
+  }
+});
+
+test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop-up, and Eclipse Orbit hides/restores Sidebar', async () => {
+  window.localStorage.removeItem('fastcash_auth_session');
+  window.localStorage.removeItem('fastcash_theme');
+
+  const postSpy = jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: {
+      authenticated: true,
+      role: 'staff',
+      username: 'nithin',
+      name: 'Nithin',
+      branch: 'Vijayawada',
+      category: 'Staff',
+    },
+  });
+
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+    if (String(url).includes('/targets/my_progress/')) {
+      return Promise.resolve({
+        data: {
+          targets: [
+            {
+              target: { id: 1, title: 'December Sprint', metric_type: 'VOLUME', scope: 'BRANCH' },
+              progress: { current_value: 250000, target_value: 500000, progress_percent: 50, swipe_volume: 150000, c2c_volume: 100000 },
+            },
+          ],
+          total_earned_bonus: 1500,
+        },
+      });
+    }
+    if (String(url).includes('/attendance/')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 1,
+            employee_name: 'Nithin',
+            date: new Date().toISOString().split('T')[0],
+            status: 'PRESENT',
+          },
+        ],
+      });
+    }
+    if (String(url).includes('/communications/')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 9,
+            title: 'Morning Shift Huddle',
+            body: 'Check Card to Card limits before 11 AM',
+            sender_name: 'Team Lead',
+            message_type: 'ANNOUNCEMENT',
+          },
+        ],
+      });
+    }
+    return Promise.resolve({ data: [] });
+  });
+
+  try {
+    const { container, unmount } = render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Branch Staff/i }));
+    fireEvent.change(screen.getByPlaceholderText('staff'), { target: { value: 'nithin' } });
+    fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'password123' } });
+    fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
+
+    expect(await screen.findByText(/December Sprint/i)).toBeInTheDocument();
+    expect(screen.getByText(/My Attendance/i)).toBeInTheDocument();
+    expect(screen.getByText(/Morning Shift Huddle/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Open Pop-Up/i }));
+    expect(await screen.findByText(/Check Card to Card limits before 11 AM/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+
+    const shell = container.querySelector('.app-shell');
+    expect(shell).toHaveAttribute('data-theme', 'classic');
+
+    fireEvent.click(screen.getByRole('button', { name: /GenZ Neon/i }));
+    expect(shell).toHaveAttribute('data-theme', 'genz');
+    expect(window.localStorage.getItem('fastcash_theme')).toBe('genz');
+
+    fireEvent.click(screen.getByRole('button', { name: /Devotion/i }));
+    expect(shell).toHaveAttribute('data-theme', 'devotion');
+
+    fireEvent.click(screen.getByRole('button', { name: /Anime Sakura/i }));
+    expect(shell).toHaveAttribute('data-theme', 'anime');
+
+    fireEvent.click(screen.getByRole('button', { name: /Light Colours/i }));
+    expect(shell).toHaveAttribute('data-theme', 'light');
+
+    expect(screen.getByTestId('app-sidebar')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Orbit Card to Card' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('app-sidebar')).not.toBeInTheDocument();
+      expect(screen.getByText(/Card-to-Card Payment/i)).toBeInTheDocument();
+    });
+    expect(shell).toHaveAttribute('data-theme', 'light');
+
+    fireEvent.click(screen.getByRole('button', { name: /Open navigation menu/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('app-sidebar')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Dashboard'));
+    await waitFor(() => {
+      expect(screen.getByTestId('staff-eclipse-orbit')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Orbit Credit Swipe' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('app-sidebar')).not.toBeInTheDocument();
+      expect(screen.getByText(/New Swipe Entry/i)).toBeInTheDocument();
+    });
+
+    unmount();
+  } finally {
+    postSpy.mockRestore();
+    getSpy.mockRestore();
+    window.localStorage.removeItem('fastcash_auth_session');
+    window.localStorage.removeItem('fastcash_theme');
   }
 });
 

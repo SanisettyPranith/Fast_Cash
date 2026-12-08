@@ -16,13 +16,21 @@ const formatIdleDuration = (mins) => {
   return `${rem}m idle`;
 };
 
-export default function Header({ activeBranch = 'Vijayawada', role = 'admin', onMenuClick }) {
+export default function Header({
+  activeBranch = 'Vijayawada',
+  role = 'admin',
+  onMenuClick,
+  sidebarCollapsed = false,
+  onToggleSidebar,
+  themeKey = 'classic',
+  onChangeTheme,
+}) {
   const currentDate = new Date().toLocaleDateString('en-US', {
     weekday: 'long', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
   });
   const titleSuffix =
     role === 'staff'
-      ? 'Credit Swipe & Credit Bill Payment'
+      ? 'Staff Hub & Orbit'
       : role === 'team_lead'
         ? 'Credit Swipe, Credit Bill Payment & Charges'
         : 'Dashboard & P&L';
@@ -143,13 +151,25 @@ export default function Header({ activeBranch = 'Vijayawada', role = 'admin', on
       <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
         <button
           type="button"
-          onClick={onMenuClick}
+          onClick={() => {
+            if (typeof window !== 'undefined' && window.innerWidth >= 768 && onToggleSidebar) {
+              onToggleSidebar();
+            } else if (onMenuClick) {
+              onMenuClick();
+            }
+          }}
           aria-label="Open navigation menu"
-          className="md:hidden inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 active:bg-slate-200 shrink-0"
+          title={sidebarCollapsed ? 'Show Sidebar Pages' : 'Toggle Sidebar'}
+          className={`${
+            sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
+          } items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 active:bg-slate-200 shrink-0 cursor-pointer`}
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16" />
           </svg>
+          {sidebarCollapsed && (
+            <span className="hidden md:inline text-xs font-bold">Pages</span>
+          )}
         </button>
         <h2 className="text-sm sm:text-lg font-bold text-slate-800 truncate">
           {activeBranch} Branch &bull; {titleSuffix}
@@ -159,6 +179,21 @@ export default function Header({ activeBranch = 'Vijayawada', role = 'admin', on
         </span>
       </div>
       <div className="flex items-center gap-3 shrink-0">
+        {onChangeTheme && (
+          <select
+            aria-label="Select Web Theme"
+            value={themeKey}
+            onChange={(e) => onChangeTheme(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+            title="Switch Web App Theme"
+          >
+            <option value="classic">Classic Formal</option>
+            <option value="genz">GenZ Neon</option>
+            <option value="devotion">Devotion</option>
+            <option value="anime">Anime Sakura</option>
+            <option value="light">Light Colours</option>
+          </select>
+        )}
         {role === 'admin' && (
           <button
             type="button"

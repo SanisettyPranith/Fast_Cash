@@ -14,9 +14,12 @@ export default function Sidebar({
   canAccessBilling = false,
   onLogout,
   isOpen = false,
+  isCollapsed = false,
+  onToggleCollapse,
   onClose,
 }) {
   const isAdmin = role === 'admin';
+  const isStaff = role === 'staff';
   const isAdminOrLead = role === 'admin' || role === 'team_lead';
   const showBillingTab = isAdminOrLead || Boolean(canAccessBilling);
   const [receivedMoneyOpen, setReceivedMoneyOpen] = useState(true);
@@ -34,7 +37,7 @@ export default function Sidebar({
   ];
 
   const menuItems = [
-    ...(isAdmin ? [
+    ...((isAdmin || isStaff) ? [
       { id: 'dashboard', label: 'Dashboard', icon: '📊' },
     ] : []),
     { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
@@ -79,29 +82,43 @@ export default function Sidebar({
           aria-hidden="true"
         />
       )}
-      <aside
-        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] md:static md:w-64 bg-slate-900 text-slate-300 flex flex-col justify-between border-r border-slate-800 transform transition-transform duration-200 ease-out overflow-y-auto ${
-          isOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full md:translate-x-0'
-        }`}
-      >
-        <div>
-          {/* Brand / Title */}
-          <div className="p-5 sm:p-6 border-b border-slate-800 flex items-center justify-between">
-            <div>
-              <h1 className="text-xl font-bold text-white tracking-wider">FAST CASH</h1>
-              <p className="text-xs text-slate-400 mt-1">Live Ledger & P&L Suite</p>
+      {!isCollapsed && (
+        <aside
+          data-testid="app-sidebar"
+          className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] md:static md:w-64 bg-slate-900 text-slate-300 flex flex-col justify-between border-r border-slate-800 transform transition-transform duration-200 ease-out overflow-y-auto ${
+            isOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full md:translate-x-0'
+          }`}
+        >
+          <div>
+            <div className="p-5 sm:p-6 border-b border-slate-800 flex items-center justify-between">
+              <div>
+                <h1 className="text-xl font-bold text-white tracking-wider">FAST CASH</h1>
+                <p className="text-xs text-slate-400 mt-1">Live Ledger & P&amp;L Suite</p>
+              </div>
+              <div className="flex items-center gap-1">
+                {onToggleCollapse && (
+                  <button
+                    type="button"
+                    onClick={onToggleCollapse}
+                    aria-label="Hide sidebar"
+                    title="Hide Sidebar"
+                    className="hidden md:inline-flex text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                  >
+                    &laquo;
+                  </button>
+                )}
+                {onClose && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Close navigation menu"
+                    className="md:hidden text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
             </div>
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close navigation menu"
-                className="md:hidden text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition"
-              >
-                ✕
-              </button>
-            )}
-          </div>
 
           {/* Branch / Sheet Selector */}
           <div className="p-4 mx-3 my-4 bg-slate-800/50 rounded-xl border border-slate-700/50">
@@ -252,6 +269,7 @@ export default function Sidebar({
           </button>
         </div>
       </aside>
+      )}
     </>
   );
 }
