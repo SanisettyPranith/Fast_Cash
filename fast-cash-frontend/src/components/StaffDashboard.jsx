@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   getMyTargetProgress,
   getAttendanceRecords,
-  getCommunications,
-  createCommunication,
+  getInternalMessages,
+  createInternalMessage,
   formatTimestampIST,
 } from '../api';
 import { THEME_OPTIONS, getThemeMeta } from '../themes';
@@ -52,7 +52,7 @@ export default function StaffDashboard({
     const [tgtRes, attRes, commRes] = await Promise.allSettled([
       getMyTargetProgress({}),
       getAttendanceRecords({ month: currentMonth }),
-      getCommunications({ branch: activeBranch }),
+      getInternalMessages({ branch: activeBranch }),
     ]);
     if (tgtRes.status === 'fulfilled' && tgtRes.value?.data) {
       setTargetData(tgtRes.value.data);
@@ -148,10 +148,11 @@ export default function StaffDashboard({
     if (!commsBody.trim()) return;
     setSendingComms(true);
     try {
-      await createCommunication({
-        branch: activeBranch,
-        message_type: 'MESSAGE',
-        title: commsTitle.trim() || 'Staff Update',
+      await createInternalMessage({
+        branch: activeBranch || 'Vijayawada',
+        message_type: 'CLARIFICATION',
+        recipient_role: 'ALL',
+        subject: commsTitle.trim() || 'Staff Update',
         body: commsBody.trim(),
       });
       setCommsTitle('');
@@ -452,7 +453,7 @@ export default function StaffDashboard({
                 {commsMessages.slice(0, 3).map((m) => (
                   <div key={m.id} className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-extrabold text-slate-900 truncate">{m.title || m.sender_name || 'Team Notice'}</span>
+                      <span className="font-extrabold text-slate-900 truncate">{m.subject || m.title || m.sender_name || 'Team Notice'}</span>
                       <span className="text-[10px] font-bold text-indigo-700 uppercase">{m.message_type || 'MSG'}</span>
                     </div>
                     <p className="text-[11px] text-slate-600 truncate mt-0.5">{m.body}</p>
@@ -569,6 +570,7 @@ export default function StaffDashboard({
               </div>
               <button
                 type="button"
+                aria-label="Close Team Comms Pop-Up"
                 onClick={() => setShowCommsPopup(false)}
                 className="text-slate-500 hover:text-slate-800 text-xl font-bold cursor-pointer"
               >

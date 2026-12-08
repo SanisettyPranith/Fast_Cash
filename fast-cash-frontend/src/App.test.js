@@ -1175,7 +1175,8 @@ test('Team Lead sees Card Swipe, Bills Management, Charges, and branch switcher,
 });
 
 test('BillingManager Step 1: Phone number 1st priority, mandatory Card Last 4 digits side-by-side, manual Card Bank text input, and Previous Bills entry box', async () => {
-  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
     if (url.includes('/api/customer-lookup/')) {
       return Promise.resolve({
         data: {
@@ -2104,13 +2105,13 @@ test('Staff login lands directly on Staff Dashboard with Eclipse Orbit and Theme
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
-    expect(screen.getByText('Dashboard')).toBeInTheDocument();
-    expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
-    expect(screen.getByText('Pending Transactions')).toBeInTheDocument();
+    expect(screen.getAllByText('Dashboard').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Credit Swipe').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Pending Transactions').length).toBeGreaterThan(0);
     expect(screen.queryByText('Credit Bill Payment')).not.toBeInTheDocument();
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
     expect(screen.getByTestId('staff-eclipse-orbit')).toBeInTheDocument();
-    expect(screen.getByText(/Theme Store/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Theme Store/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/Vijayawada Branch • Staff Hub & Orbit/i)).toBeInTheDocument();
   });
   unmount();
@@ -2292,7 +2293,8 @@ test('BillingManager hides PG Charges and Profit from Staff while showing Our % 
 });
 
 test('BillingManager 0-previous-bills approval flow: Staff sends approval request, Team Lead approves, Staff continues', async () => {
-  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
     if (url.includes('/api/customer-lookup/')) {
       return Promise.resolve({
         data: {
@@ -2516,7 +2518,8 @@ test('EmployeeDetails lets Admin search an employee and inspect lifetime career 
     },
   ];
 
-  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
     if (url.includes('/api/directory/')) return Promise.resolve({ data: sampleDir });
     if (url.includes('/api/transactions/')) return Promise.resolve({ data: sampleSwipes });
     if (url.includes('/api/billing/')) return Promise.resolve({ data: sampleBills });
@@ -3261,7 +3264,8 @@ test('Credit Bill Payment computes ₹2,725 customer charges for Employee, moves
 
 test('Auto-filled Card Last 4 Digits can be backspaced and changed to a second card for the same phone number without bouncing back', async () => {
   const axios = require('axios');
-  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
     if (String(url).includes('customer-lookup')) {
       return Promise.resolve({
         data: {
@@ -5896,7 +5900,8 @@ test('Feature Suite: Timestamps, Admin Idle Alerts, Backdated Entry Permission, 
 });
 
 test('10-point checklist UI controls render cleanly and function across Wallet CSV, Attendance, Multi-Card Subgateway, C2C Principal Account, Banks, and Excel exports', async () => {
-  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
     if (String(url).includes('bank-accounts')) {
       return Promise.resolve({
         data: [
@@ -6227,8 +6232,9 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
     },
   });
 
-  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
-    if (String(url).includes('/targets/my_progress/')) {
+  const API = require('./api').default;
+  const getSpy = jest.spyOn(API, 'get').mockImplementation((url) => {
+    if (String(url).includes('my-progress')) {
       return Promise.resolve({
         data: {
           targets: [
@@ -6241,7 +6247,7 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
         },
       });
     }
-    if (String(url).includes('/attendance/')) {
+    if (String(url).includes('attendance')) {
       return Promise.resolve({
         data: [
           {
@@ -6253,12 +6259,12 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
         ],
       });
     }
-    if (String(url).includes('/communications/')) {
+    if (String(url).includes('messages')) {
       return Promise.resolve({
         data: [
           {
             id: 9,
-            title: 'Morning Shift Huddle',
+            subject: 'Morning Shift Huddle',
             body: 'Check Card to Card limits before 11 AM',
             sender_name: 'Team Lead',
             message_type: 'ANNOUNCEMENT',
@@ -6283,7 +6289,7 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
 
     fireEvent.click(screen.getByRole('button', { name: /Open Pop-Up/i }));
     expect(await screen.findByText(/Check Card to Card limits before 11 AM/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Close Team Comms Pop-Up/i }));
 
     const shell = container.querySelector('.app-shell');
     expect(shell).toHaveAttribute('data-theme', 'classic');
@@ -6306,7 +6312,7 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
 
     await waitFor(() => {
       expect(screen.queryByTestId('app-sidebar')).not.toBeInTheDocument();
-      expect(screen.getByText(/Card-to-Card Payment/i)).toBeInTheDocument();
+      expect(screen.getByText(/Vijayawada Card to Card Payment/i)).toBeInTheDocument();
     });
     expect(shell).toHaveAttribute('data-theme', 'light');
 
