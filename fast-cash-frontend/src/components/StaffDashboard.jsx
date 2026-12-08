@@ -123,16 +123,19 @@ export default function StaffDashboard({
 
   const orbitNodes = useMemo(() => {
     const items = [
-      { id: 'transactions', label: 'Credit Swipe', icon: '💳', angle: -90 },
-      { id: 'card-to-card', label: 'Card to Card', icon: '🔄', angle: -35 },
-      ...(canAccessBilling ? [{ id: 'billing', label: 'Bill Pay', icon: '🧾', angle: 20 }] : []),
-      { id: 'qr', label: 'QR Collect', icon: '📱', angle: 65 },
-      { id: 'cash', label: 'Cash', icon: '💵', angle: 120 },
-      { id: 'pending', label: 'Pending', icon: '⏳', angle: 175 },
-      { id: 'attendance', label: 'Attendance', icon: '🗓️', angle: 225 },
-      { id: 'targets-performance', label: 'Targets', icon: '🎯', angle: 315 },
+      { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
+      { id: 'card-to-card', label: 'Card to Card', icon: '🔄' },
+      ...(canAccessBilling ? [{ id: 'billing', label: 'Bill Pay', icon: '🧾' }] : []),
+      { id: 'qr', label: 'QR Collect', icon: '📱' },
+      { id: 'cash', label: 'Cash', icon: '💵' },
+      { id: 'pending', label: 'Pending', icon: '⏳' },
+      { id: 'attendance', label: 'Attendance', icon: '🗓️' },
+      { id: 'targets-performance', label: 'Targets', icon: '🎯' },
     ];
-    return items;
+    return items.map((item, idx) => ({
+      ...item,
+      angle: -90 + (360 / items.length) * idx,
+    }));
   }, [canAccessBilling]);
 
   const handleOrbitClick = (tabId) => {
@@ -240,64 +243,127 @@ export default function StaffDashboard({
           <div className="lg:col-span-6 flex flex-col items-center justify-center">
             <div
               data-testid="staff-eclipse-orbit"
-              className="relative w-[300px] h-[250px] sm:w-[370px] sm:h-[280px] flex items-center justify-center select-none"
+              className="orbit-stage relative w-[320px] h-[320px] sm:w-[370px] sm:h-[370px] flex items-center justify-center select-none"
             >
               <div
-                className="absolute inset-x-4 inset-y-6 rounded-full border-2 pointer-events-none"
+                className="absolute inset-6 rounded-full border pointer-events-none opacity-45"
                 style={{
                   borderColor: themeMeta.orbitRingColor,
-                  transform: 'rotate(-10deg)',
-                  boxShadow: `0 0 40px ${themeMeta.orbitGlow}`,
+                  boxShadow: `0 0 48px ${themeMeta.orbitGlow}`,
                 }}
               />
-              <div
-                className="absolute inset-x-12 inset-y-11 rounded-full border border-dashed pointer-events-none orbit-ring-spin"
-                style={{
-                  borderColor: themeMeta.orbitRingColor,
-                }}
-              />
-              <div
-                className="absolute w-24 h-24 sm:w-28 sm:h-28 rounded-full flex flex-col items-center justify-center shadow-2xl border-4 border-white/40 z-10"
-                style={{
-                  backgroundColor: themeMeta.orbitCoreBg,
-                  color: themeMeta.orbitCoreText,
-                  boxShadow: `0 0 36px ${themeMeta.orbitGlow}`,
-                }}
-              >
-                <span className="text-xl sm:text-2xl font-black tracking-tight">FC</span>
-                <span className="text-[9px] font-extrabold uppercase tracking-wider opacity-80">Orbit Hub</span>
+
+              <div className="orbit-wheel absolute inset-0">
+                <div
+                  className="absolute inset-[52px] rounded-full border-2 pointer-events-none"
+                  style={{
+                    borderColor: themeMeta.orbitRingColor,
+                    boxShadow: `inset 0 0 24px ${themeMeta.orbitGlow}, 0 0 24px ${themeMeta.orbitGlow}`,
+                  }}
+                />
+                <div
+                  className="absolute inset-[92px] rounded-full border border-dashed pointer-events-none opacity-75"
+                  style={{
+                    borderColor: themeMeta.orbitRingColor,
+                  }}
+                />
+
+                <svg
+                  viewBox="0 0 360 360"
+                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <marker
+                      id="fcInwardArrow"
+                      viewBox="0 0 10 10"
+                      refX="7"
+                      refY="5"
+                      markerWidth="5"
+                      markerHeight="5"
+                      orient="auto"
+                    >
+                      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={themeMeta.orbitArrowColor || '#ffffff'} />
+                    </marker>
+                  </defs>
+                  {orbitNodes.map((node) => {
+                    const rad = (node.angle * Math.PI) / 180;
+                    const x1 = 180 + Math.cos(rad) * 104;
+                    const y1 = 180 + Math.sin(rad) * 104;
+                    const x2 = 180 + Math.cos(rad) * 62;
+                    const y2 = 180 + Math.sin(rad) * 62;
+                    return (
+                      <line
+                        key={`arrow-${node.id}`}
+                        x1={x1.toFixed(1)}
+                        y1={y1.toFixed(1)}
+                        x2={x2.toFixed(1)}
+                        y2={y2.toFixed(1)}
+                        stroke={themeMeta.orbitArrowColor || '#ffffff'}
+                        strokeWidth="1.7"
+                        strokeOpacity="0.85"
+                        markerEnd="url(#fcInwardArrow)"
+                        className="orbit-arrow-flow"
+                      />
+                    );
+                  })}
+                </svg>
+
+                {orbitNodes.map((node) => {
+                  const rad = (node.angle * Math.PI) / 180;
+                  const r = 128;
+                  const x = Math.cos(rad) * r;
+                  const y = Math.sin(rad) * r;
+                  return (
+                    <div
+                      key={node.id}
+                      style={{
+                        left: `calc(50% + ${x.toFixed(1)}px)`,
+                        top: `calc(50% + ${y.toFixed(1)}px)`,
+                        transform: 'translate(-50%, -50%)',
+                      }}
+                      className="absolute z-20"
+                    >
+                      <div className="orbit-counter">
+                        <button
+                          type="button"
+                          aria-label={`Orbit ${node.label}`}
+                          onClick={() => handleOrbitClick(node.id)}
+                          className="flex flex-col items-center justify-center w-[62px] h-[56px] sm:w-[70px] sm:h-[62px] rounded-2xl bg-slate-900/75 hover:bg-white hover:text-slate-900 text-white border border-white/30 backdrop-blur-md shadow-xl transition transform hover:scale-110 cursor-pointer px-1"
+                          title={`Open ${node.label} (auto-hides sidebar)`}
+                        >
+                          <span className="text-base sm:text-lg leading-none">{node.icon}</span>
+                          <span className="text-[9px] sm:text-[10px] font-bold mt-1 leading-tight text-center truncate w-full">
+                            {node.label}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
-              {orbitNodes.map((node) => {
-                const rad = (node.angle * Math.PI) / 180;
-                const rx = 142;
-                const ry = 96;
-                const x = Math.cos(rad) * rx;
-                const y = Math.sin(rad) * ry;
-                return (
-                  <button
-                    key={node.id}
-                    type="button"
-                    aria-label={`Orbit ${node.label}`}
-                    onClick={() => handleOrbitClick(node.id)}
-                    style={{
-                      left: `calc(50% + ${x.toFixed(1)}px)`,
-                      top: `calc(50% + ${y.toFixed(1)}px)`,
-                      transform: 'translate(-50%, -50%)',
-                    }}
-                    className="absolute z-20 flex flex-col items-center justify-center w-16 h-14 sm:w-[74px] sm:h-16 rounded-2xl bg-slate-900/65 hover:bg-white hover:text-slate-900 text-white border border-white/25 backdrop-blur-md shadow-lg transition transform hover:scale-110 cursor-pointer px-1"
-                    title={`Open ${node.label} (auto-hides sidebar)`}
-                  >
-                    <span className="text-base sm:text-lg leading-none">{node.icon}</span>
-                    <span className="text-[9px] sm:text-[10px] font-bold mt-1 leading-tight text-center truncate w-full">
-                      {node.label}
-                    </span>
-                  </button>
-                );
-              })}
+              <div className="relative z-30 flex flex-col items-center justify-center pointer-events-none">
+                <span className="mb-[-10px] z-40 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow">
+                  &#10003; All Data in FC
+                </span>
+                <div
+                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-full flex flex-col items-center justify-center shadow-2xl border-[5px] border-white/95"
+                  style={{
+                    backgroundColor: themeMeta.orbitCoreBg,
+                    color: themeMeta.orbitCoreText,
+                    boxShadow: `0 0 38px ${themeMeta.orbitGlow}, inset 0 0 18px ${themeMeta.orbitGlow}`,
+                  }}
+                >
+                  <span className="text-2xl sm:text-3xl font-black tracking-tight leading-none">FC</span>
+                  <span className="text-[8px] font-extrabold uppercase tracking-widest opacity-85 mt-1">
+                    Fast Cash
+                  </span>
+                </div>
+              </div>
             </div>
-            <p className="text-[11px] text-white/75 font-medium text-center mt-1">
-              Click any page on the Eclipse Orbit to open it cleanly (sidebar auto-hides; click the top menu icon to show all pages).
+            <p className="text-[11px] text-white/80 font-medium text-center mt-1">
+              Orbit revolves around Fast Cash (hover to pause). Click any page to launch cleanly &amp; auto-hide the sidebar.
             </p>
           </div>
         </div>
@@ -483,10 +549,10 @@ export default function StaffDashboard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-extrabold uppercase tracking-wider text-slate-800">
-                🎨 Theme Store
+                🎨 Theme Store Box ({THEME_OPTIONS.length} Themes)
               </h3>
               <p className="text-xs text-slate-500">
-                Switch the entire app palette across GenZ Neon, Devotion, Anime Sakura, Light Colours, or Classic Formal without changing page layouts.
+                Pick any colourful theme below to re-skin the entire Fast Cash web app while keeping every layout unchanged.
               </p>
             </div>
             <span className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
@@ -494,26 +560,29 @@ export default function StaffDashboard({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-            {THEME_OPTIONS.map((t) => {
-              const active = t.key === themeKey;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => onChangeTheme && onChangeTheme(t.key)}
-                  className={`p-2.5 rounded-xl border-2 text-left transition cursor-pointer space-y-1.5 ${
-                    active ? 'border-indigo-600 ring-2 ring-indigo-300 shadow-sm' : 'border-slate-200 hover:border-indigo-300'
-                  }`}
-                >
-                  <div className="h-8 rounded-lg border border-black/10 flex items-center justify-end p-1" style={{ background: t.previewBg }}>
-                    <span className="w-3 h-3 rounded-full" style={{ backgroundColor: t.previewAccent }} />
-                  </div>
-                  <div className="text-xs font-extrabold text-slate-900 truncate">{t.name}</div>
-                  <div className="text-[10px] text-slate-500 truncate">{t.badge}</div>
-                </button>
-              );
-            })}
+          <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              {THEME_OPTIONS.map((t) => {
+                const active = t.key === themeKey;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => onChangeTheme && onChangeTheme(t.key)}
+                    className={`p-2.5 rounded-xl border-2 text-left transition cursor-pointer space-y-1.5 bg-white ${
+                      active ? 'border-indigo-600 ring-2 ring-indigo-300 shadow-sm' : 'border-slate-200 hover:border-indigo-300'
+                    }`}
+                  >
+                    <div className="h-8 rounded-lg border border-black/10 flex items-center justify-between px-1.5" style={{ background: t.previewBg }}>
+                      <span className="text-[9px] font-black text-white drop-shadow">{active ? '✓' : ''}</span>
+                      <span className="w-3.5 h-3.5 rounded-full border border-white/70 shadow-xs" style={{ backgroundColor: t.previewAccent }} />
+                    </div>
+                    <div className="text-xs font-extrabold text-slate-900 truncate">{t.name}</div>
+                    <div className="text-[10px] text-slate-500 truncate">{t.badge}</div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 

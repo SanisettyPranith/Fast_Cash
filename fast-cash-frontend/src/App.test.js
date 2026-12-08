@@ -6301,8 +6301,27 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
     fireEvent.click(screen.getByRole('button', { name: /Anime Sakura/i }));
     expect(shell).toHaveAttribute('data-theme', 'anime');
 
+    fireEvent.click(screen.getByRole('button', { name: /Midnight Galaxy/i }));
+    expect(shell).toHaveAttribute('data-theme', 'galaxy');
+
+    fireEvent.click(screen.getByRole('button', { name: /Oceanic Cyan/i }));
+    expect(shell).toHaveAttribute('data-theme', 'ocean');
+
+    fireEvent.click(screen.getByRole('button', { name: /Royal Emerald/i }));
+    expect(shell).toHaveAttribute('data-theme', 'emerald');
+
+    fireEvent.click(screen.getByRole('button', { name: /Sunset Mango/i }));
+    expect(shell).toHaveAttribute('data-theme', 'sunset');
+
+    fireEvent.click(screen.getByRole('button', { name: /Cyber Lavender/i }));
+    expect(shell).toHaveAttribute('data-theme', 'lavender');
+
     fireEvent.click(screen.getByRole('button', { name: /Light Colours/i }));
     expect(shell).toHaveAttribute('data-theme', 'light');
+
+    const orbitEl = screen.getByTestId('staff-eclipse-orbit');
+    expect(orbitEl.querySelector('.orbit-wheel')).not.toBeNull();
+    expect(orbitEl.querySelectorAll('line.orbit-arrow-flow').length).toBeGreaterThanOrEqual(7);
 
     expect(screen.getByTestId('app-sidebar')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Orbit Card to Card' }));

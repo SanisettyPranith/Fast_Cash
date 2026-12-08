@@ -7,6 +7,7 @@ import {
   acknowledgeInactivityAlert,
   formatTimestampIST,
 } from '../api';
+import { THEME_OPTIONS, getThemeMeta } from '../themes';
 
 const formatIdleDuration = (mins) => {
   const m = Math.max(0, Number(mins || 0));
@@ -180,19 +181,29 @@ export default function Header({
       </div>
       <div className="flex items-center gap-3 shrink-0">
         {onChangeTheme && (
-          <select
-            aria-label="Select Web Theme"
-            value={themeKey}
-            onChange={(e) => onChangeTheme(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
-            title="Switch Web App Theme"
-          >
-            <option value="classic">Classic Formal</option>
-            <option value="genz">GenZ Neon</option>
-            <option value="devotion">Devotion</option>
-            <option value="anime">Anime Sakura</option>
-            <option value="light">Light Colours</option>
-          </select>
+          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl border border-slate-300 bg-slate-50 shadow-xs">
+            <span
+              className="w-4 h-4 rounded-md border border-black/15 shrink-0"
+              style={{ background: getThemeMeta(themeKey).previewBg }}
+              title={`Active theme: ${getThemeMeta(themeKey).name}`}
+            />
+            <span className="hidden sm:inline text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+              Theme
+            </span>
+            <select
+              aria-label="Select Web Theme"
+              value={themeKey}
+              onChange={(e) => onChangeTheme(e.target.value)}
+              className="bg-transparent text-xs font-extrabold text-slate-800 cursor-pointer focus:outline-none pr-1"
+              title="Switch Web App Theme"
+            >
+              {THEME_OPTIONS.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
         )}
         {role === 'admin' && (
           <button
