@@ -14,6 +14,134 @@ const formatINR = (val) =>
     maximumFractionDigits: 2,
   })}`;
 
+function OrbitIcon({ id }) {
+  const props = {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.75,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    className: 'w-5 h-5 sm:w-[22px] sm:h-[22px] text-white',
+    'aria-hidden': 'true',
+  };
+  switch (id) {
+    case 'qr':
+      return (
+        <svg {...props}>
+          <rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.2" />
+          <rect x="14" y="3.5" width="6.5" height="6.5" rx="1.2" />
+          <rect x="3.5" y="14" width="6.5" height="6.5" rx="1.2" />
+          <path d="M14 14h2.5v2.5H14zM18.5 14v3.5M14 19h4.5M20.5 19v1.5" />
+        </svg>
+      );
+    case 'cash':
+      return (
+        <svg {...props}>
+          <rect x="2.5" y="6" width="19" height="12" rx="2" />
+          <circle cx="12" cy="12" r="2.75" />
+          <path d="M6 9.5h.01M18 14.5h.01" />
+        </svg>
+      );
+    case 'pending':
+      return (
+        <svg {...props}>
+          <path d="M6.5 3.5h11M6.5 20.5h11" />
+          <path d="M8 3.5c0 4 4 6 4 8.5s-4 4.5-4 8.5M16 3.5c0 4-4 6-4 8.5s4 4.5 4 8.5" />
+        </svg>
+      );
+    case 'attendance':
+      return (
+        <svg {...props}>
+          <rect x="3.5" y="5" width="17" height="15.5" rx="2.2" />
+          <path d="M8 3v4M16 3v4M3.5 9.5h17M9 14.5l2 2 4-4" />
+        </svg>
+      );
+    case 'targets-performance':
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="8.5" />
+          <circle cx="12" cy="12" r="4.5" />
+          <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+        </svg>
+      );
+    case 'transactions':
+      return (
+        <svg {...props}>
+          <rect x="2.5" y="5.5" width="19" height="13" rx="2.2" />
+          <path d="M2.5 10h19M6.5 14.5h4" />
+        </svg>
+      );
+    case 'card-to-card':
+      return (
+        <svg {...props}>
+          <path d="M7 7h11l-2.5-2.5M17 17H6l2.5 2.5" />
+          <path d="M18 7l-2.5 2.5M6 17l2.5-2.5" />
+        </svg>
+      );
+    case 'billing':
+    default:
+      return (
+        <svg {...props}>
+          <path d="M6 3.5h12v17l-2.5-1.6L13 20.5l-2.5-1.6L8 20.5 6 19z" />
+          <path d="M9.5 8.5h5M9.5 12h5M9.5 15.5h3" />
+        </svg>
+      );
+  }
+}
+
+function ConstellationBackdrop() {
+  return (
+    <svg
+      viewBox="0 0 1200 420"
+      preserveAspectRatio="xMidYMid slice"
+      className="pointer-events-none absolute inset-0 w-full h-full opacity-35"
+      aria-hidden="true"
+    >
+      <g stroke="rgba(167, 139, 250, 0.32)" strokeWidth="0.8" fill="none">
+        <polyline points="24,42 96,18 64,132 24,42" />
+        <polyline points="96,18 190,68 145,148 64,132" />
+        <polyline points="38,340 118,290 165,375 38,340" />
+        <polyline points="118,290 220,328 285,395" />
+        <polyline points="620,38 710,92 670,185 785,140" />
+        <polyline points="980,45 1085,22 1140,108 1045,148 980,45" />
+        <polyline points="860,340 945,275 1035,332 1165,288 1120,388 1035,332" />
+        <polyline points="645,355 742,315 805,382 645,355" />
+      </g>
+      <g fill="rgba(224, 231, 255, 0.65)">
+        <circle cx="24" cy="42" r="1.6" />
+        <circle cx="96" cy="18" r="1.4" />
+        <circle cx="64" cy="132" r="1.8" />
+        <circle cx="190" cy="68" r="1.3" />
+        <circle cx="145" cy="148" r="1.5" />
+        <circle cx="38" cy="340" r="1.6" />
+        <circle cx="118" cy="290" r="1.8" />
+        <circle cx="165" cy="375" r="1.3" />
+        <circle cx="220" cy="328" r="1.4" />
+        <circle cx="620" cy="38" r="1.5" />
+        <circle cx="710" cy="92" r="1.3" />
+        <circle cx="670" cy="185" r="1.6" />
+        <circle cx="785" cy="140" r="1.4" />
+        <circle cx="980" cy="45" r="1.6" />
+        <circle cx="1085" cy="22" r="1.3" />
+        <circle cx="1140" cy="108" r="1.8" />
+        <circle cx="1045" cy="148" r="1.4" />
+        <circle cx="860" cy="340" r="1.5" />
+        <circle cx="945" cy="275" r="1.7" />
+        <circle cx="1035" cy="332" r="1.4" />
+        <circle cx="1165" cy="288" r="1.6" />
+        <circle cx="1120" cy="388" r="1.3" />
+        <circle cx="645" cy="355" r="1.5" />
+        <circle cx="742" cy="315" r="1.4" />
+        <circle cx="805" cy="382" r="1.5" />
+        <circle cx="480" cy="64" r="1.2" />
+        <circle cx="535" cy="260" r="1.2" />
+        <circle cx="1178" cy="195" r="1.3" />
+      </g>
+    </svg>
+  );
+}
+
 export default function StaffDashboard({
   activeBranch = 'Vijayawada',
   role = 'staff',
@@ -175,25 +303,26 @@ export default function StaffDashboard({
   return (
     <div className="space-y-6">
       <div
-        className="rounded-2xl p-5 sm:p-7 text-white shadow-xl relative overflow-hidden border border-white/10"
+        className="rounded-2xl p-5 sm:p-8 text-white shadow-2xl relative overflow-hidden border border-indigo-300/15"
         style={{ background: themeMeta.heroGradient }}
       >
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-          <div className="lg:col-span-6 space-y-4 z-10">
+        <ConstellationBackdrop />
+        <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          <div className="lg:col-span-5 space-y-4 z-10">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/15 border border-white/20 backdrop-blur-xs">
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/10 border border-indigo-200/20 backdrop-blur-xs text-indigo-100">
                 {activeBranch} Branch &bull; {role === 'team_lead' ? 'Team Lead' : 'Staff Hub'}
               </span>
-              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-400/20 text-emerald-200 border border-emerald-300/30">
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-400/20 text-indigo-100 border border-indigo-300/30">
                 Theme: {themeMeta.name}
               </span>
             </div>
 
             <div>
-              <h2 className="text-2xl sm:text-3xl font-black tracking-tight leading-tight">
+              <h2 className="text-2xl sm:text-3xl font-black tracking-tight leading-tight text-white">
                 Welcome back, {currentUser || 'Team Member'}
               </h2>
-              <p className="text-xs sm:text-sm text-white/80 mt-1.5 max-w-xl">
+              <p className="text-xs sm:text-sm text-indigo-100/75 mt-1.5 max-w-xl">
                 Jump straight to any workflow using the Eclipse Orbit launcher or check your live targets, attendance, and team updates below.
               </p>
             </div>
@@ -202,74 +331,81 @@ export default function StaffDashboard({
               <button
                 type="button"
                 onClick={() => handleOrbitClick('transactions')}
-                className="px-4 py-2 rounded-full text-xs font-extrabold bg-rose-600 hover:bg-rose-500 text-white shadow-lg transition cursor-pointer"
+                className="px-4 py-2 rounded-full text-xs font-extrabold bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-900/40 transition cursor-pointer"
               >
                 Credit Swipe &rarr;
               </button>
               <button
                 type="button"
                 onClick={() => handleOrbitClick('card-to-card')}
-                className="px-4 py-2 rounded-full text-xs font-extrabold bg-white/15 hover:bg-white/25 text-white border border-white/25 transition cursor-pointer"
+                className="px-4 py-2 rounded-full text-xs font-extrabold bg-[#231d5c]/75 hover:bg-[#2f2778] text-indigo-50 border border-indigo-200/25 transition cursor-pointer"
               >
                 Card to Card (C2C)
               </button>
               <button
                 type="button"
                 onClick={() => setShowThemeStoreModal(true)}
-                className="px-4 py-2 rounded-full text-xs font-extrabold bg-indigo-500/30 hover:bg-indigo-500/45 text-white border border-indigo-300/40 transition cursor-pointer"
+                className="px-4 py-2 rounded-full text-xs font-extrabold bg-indigo-500/25 hover:bg-indigo-500/40 text-indigo-50 border border-indigo-300/35 transition cursor-pointer"
               >
                 Theme Store
               </button>
             </div>
 
             <div className="grid grid-cols-3 gap-2.5 pt-2 max-w-md">
-              <div className="bg-white/10 border border-white/15 rounded-xl p-2.5 backdrop-blur-xs">
-                <span className="text-[10px] uppercase font-bold text-white/70 block">Today Volume</span>
-                <span className="text-sm font-black tabular-nums">{formatINR(myTodayStats.totalVol)}</span>
+              <div className="bg-[#231d5c]/55 border border-indigo-200/20 rounded-xl p-2.5 backdrop-blur-xs">
+                <span className="text-[10px] uppercase font-bold text-indigo-200/75 block">Today Volume</span>
+                <span className="text-sm font-black tabular-nums text-white">{formatINR(myTodayStats.totalVol)}</span>
               </div>
-              <div className="bg-white/10 border border-white/15 rounded-xl p-2.5 backdrop-blur-xs">
-                <span className="text-[10px] uppercase font-bold text-white/70 block">Swipes / C2C</span>
-                <span className="text-sm font-black tabular-nums">
+              <div className="bg-[#231d5c]/55 border border-indigo-200/20 rounded-xl p-2.5 backdrop-blur-xs">
+                <span className="text-[10px] uppercase font-bold text-indigo-200/75 block">Swipes / C2C</span>
+                <span className="text-sm font-black tabular-nums text-white">
                   {myTodayStats.swipeCount} / {myTodayStats.c2cCount}
                 </span>
               </div>
-              <div className="bg-white/10 border border-white/15 rounded-xl p-2.5 backdrop-blur-xs">
-                <span className="text-[10px] uppercase font-bold text-white/70 block">Pending</span>
-                <span className="text-sm font-black tabular-nums">{pendingTransactionsCount}</span>
+              <div className="bg-[#231d5c]/55 border border-indigo-200/20 rounded-xl p-2.5 backdrop-blur-xs">
+                <span className="text-[10px] uppercase font-bold text-indigo-200/75 block">Pending</span>
+                <span className="text-sm font-black tabular-nums text-white">{pendingTransactionsCount}</span>
               </div>
             </div>
           </div>
 
-          <div className="lg:col-span-6 flex flex-col items-center justify-center">
+          <div className="lg:col-span-7 flex flex-col items-center justify-center">
             <div
               data-testid="staff-eclipse-orbit"
-              className="orbit-stage relative w-[320px] h-[320px] sm:w-[370px] sm:h-[370px] flex items-center justify-center select-none"
+              className="orbit-stage relative w-[340px] h-[340px] sm:w-[410px] sm:h-[400px] flex items-center justify-center select-none"
             >
               <div
-                className="absolute inset-6 rounded-full border pointer-events-none opacity-45"
+                className="absolute inset-4 rounded-full border pointer-events-none"
                 style={{
-                  borderColor: themeMeta.orbitRingColor,
-                  boxShadow: `0 0 48px ${themeMeta.orbitGlow}`,
+                  borderColor: 'rgba(167, 139, 250, 0.2)',
+                  boxShadow: '0 0 60px rgba(124, 58, 237, 0.22)',
+                }}
+              />
+              <div
+                className="absolute inset-x-3 inset-y-24 rounded-full border pointer-events-none"
+                style={{
+                  borderColor: 'rgba(196, 181, 253, 0.24)',
+                  transform: 'rotate(-14deg)',
                 }}
               />
 
               <div className="orbit-wheel absolute inset-0">
                 <div
-                  className="absolute inset-[52px] rounded-full border-2 pointer-events-none"
+                  className="absolute inset-[52px] rounded-full border pointer-events-none"
                   style={{
-                    borderColor: themeMeta.orbitRingColor,
-                    boxShadow: `inset 0 0 24px ${themeMeta.orbitGlow}, 0 0 24px ${themeMeta.orbitGlow}`,
+                    borderColor: themeMeta.orbitRingColor || 'rgba(167, 139, 250, 0.3)',
+                    boxShadow: 'inset 0 0 28px rgba(139, 92, 246, 0.14), 0 0 28px rgba(139, 92, 246, 0.14)',
                   }}
                 />
                 <div
-                  className="absolute inset-[92px] rounded-full border border-dashed pointer-events-none opacity-75"
+                  className="absolute inset-[98px] rounded-full border border-dashed pointer-events-none"
                   style={{
-                    borderColor: themeMeta.orbitRingColor,
+                    borderColor: 'rgba(196, 181, 253, 0.24)',
                   }}
                 />
 
                 <svg
-                  viewBox="0 0 360 360"
+                  viewBox="0 0 400 400"
                   className="absolute inset-0 w-full h-full pointer-events-none"
                   aria-hidden="true"
                 >
@@ -283,15 +419,15 @@ export default function StaffDashboard({
                       markerHeight="5"
                       orient="auto"
                     >
-                      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={themeMeta.orbitArrowColor || '#ffffff'} />
+                      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={themeMeta.orbitArrowColor || '#c4b5fd'} />
                     </marker>
                   </defs>
                   {orbitNodes.map((node) => {
                     const rad = (node.angle * Math.PI) / 180;
-                    const x1 = 180 + Math.cos(rad) * 104;
-                    const y1 = 180 + Math.sin(rad) * 104;
-                    const x2 = 180 + Math.cos(rad) * 62;
-                    const y2 = 180 + Math.sin(rad) * 62;
+                    const x1 = 200 + Math.cos(rad) * 114;
+                    const y1 = 200 + Math.sin(rad) * 114;
+                    const x2 = 200 + Math.cos(rad) * 68;
+                    const y2 = 200 + Math.sin(rad) * 68;
                     return (
                       <line
                         key={`arrow-${node.id}`}
@@ -299,19 +435,20 @@ export default function StaffDashboard({
                         y1={y1.toFixed(1)}
                         x2={x2.toFixed(1)}
                         y2={y2.toFixed(1)}
-                        stroke={themeMeta.orbitArrowColor || '#ffffff'}
-                        strokeWidth="1.7"
-                        strokeOpacity="0.85"
+                        stroke={themeMeta.orbitArrowColor || '#c4b5fd'}
+                        strokeWidth="1.25"
+                        strokeOpacity="0.45"
                         markerEnd="url(#fcInwardArrow)"
                         className="orbit-arrow-flow"
                       />
                     );
                   })}
+                  <polygon points="338,162 348,154 345,168" fill="#ffffff" fillOpacity="0.92" />
                 </svg>
 
                 {orbitNodes.map((node) => {
                   const rad = (node.angle * Math.PI) / 180;
-                  const r = 128;
+                  const r = 142;
                   const x = Math.cos(rad) * r;
                   const y = Math.sin(rad) * r;
                   return (
@@ -329,11 +466,13 @@ export default function StaffDashboard({
                           type="button"
                           aria-label={`Orbit ${node.label}`}
                           onClick={() => handleOrbitClick(node.id)}
-                          className="flex flex-col items-center justify-center w-[62px] h-[56px] sm:w-[70px] sm:h-[62px] rounded-2xl bg-slate-900/75 hover:bg-white hover:text-slate-900 text-white border border-white/30 backdrop-blur-md shadow-xl transition transform hover:scale-110 cursor-pointer px-1"
+                          className="group flex flex-col items-center justify-center cursor-pointer focus:outline-none"
                           title={`Open ${node.label} (auto-hides sidebar)`}
                         >
-                          <span className="text-base sm:text-lg leading-none">{node.icon}</span>
-                          <span className="text-[9px] sm:text-[10px] font-bold mt-1 leading-tight text-center truncate w-full">
+                          <span className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-[#231d5c]/80 group-hover:bg-[#31297a]/95 border border-indigo-200/25 group-hover:border-white/60 backdrop-blur-md shadow-[0_8px_22px_rgba(8,6,28,0.6)] flex items-center justify-center transition duration-200 group-hover:scale-110">
+                            <OrbitIcon id={node.id} />
+                          </span>
+                          <span className="mt-1.5 text-[10px] sm:text-[11px] font-semibold text-indigo-100/95 group-hover:text-white tracking-wide whitespace-nowrap drop-shadow">
                             {node.label}
                           </span>
                         </button>
@@ -344,25 +483,25 @@ export default function StaffDashboard({
               </div>
 
               <div className="relative z-30 flex flex-col items-center justify-center pointer-events-none">
-                <span className="mb-[-10px] z-40 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow">
+                <span className="mb-1.5 px-2.5 py-0.5 rounded-full text-[9px] font-bold bg-[#231d5c]/90 text-emerald-300 border border-indigo-200/30 shadow-md backdrop-blur-xs">
                   &#10003; All Data in FC
                 </span>
                 <div
-                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-full flex flex-col items-center justify-center shadow-2xl border-[5px] border-white/95"
+                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-full flex flex-col items-center justify-center border-[6px] border-white"
                   style={{
-                    backgroundColor: themeMeta.orbitCoreBg,
-                    color: themeMeta.orbitCoreText,
-                    boxShadow: `0 0 38px ${themeMeta.orbitGlow}, inset 0 0 18px ${themeMeta.orbitGlow}`,
+                    backgroundColor: '#130f40',
+                    color: '#ffffff',
+                    boxShadow: '0 0 34px rgba(168, 85, 247, 0.52), 0 0 70px rgba(236, 72, 153, 0.22)',
                   }}
                 >
-                  <span className="text-2xl sm:text-3xl font-black tracking-tight leading-none">FC</span>
-                  <span className="text-[8px] font-extrabold uppercase tracking-widest opacity-85 mt-1">
+                  <span className="text-2xl sm:text-3xl font-black tracking-tight leading-none text-white">FC</span>
+                  <span className="text-[8px] font-extrabold uppercase tracking-widest text-indigo-200/90 mt-1">
                     Fast Cash
                   </span>
                 </div>
               </div>
             </div>
-            <p className="text-[11px] text-white/80 font-medium text-center mt-1">
+            <p className="text-[11px] text-indigo-200/70 font-medium text-center mt-1">
               Orbit revolves around Fast Cash (hover to pause). Click any page to launch cleanly &amp; auto-hide the sidebar.
             </p>
           </div>
