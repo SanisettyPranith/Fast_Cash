@@ -15,6 +15,9 @@ from .models import (
     Expense,
     CardToCardPayment,
     CustomerDebtPayment,
+    CompanyBankAccount,
+    WalletLedgerEntry,
+    BankOption,
 )
 
 class TransactionAPITests(TestCase):
@@ -888,8 +891,7 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             charge_value='20.00',
             sub_gateways=[{'name': 'N TRAVEL', 'charge_percent': 1.56}],
         )
-        # 11 digits rejected
-        bad_res = self.client.post('/api/card-to-card/', {
+        flex_res = self.client.post('/api/card-to-card/', {
             'branch': 'Vijayawada',
             'staff_name': 'Manohar',
             'customer_name': 'Ravi',
@@ -903,7 +905,8 @@ class EmployeeSalaryAttendanceAndExpensesTests(TestCase):
             'principal_amount': '10000.00',
             'customer_charge_rate': '2.50',
         }, format='json', **staff_headers)
-        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(flex_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(len(flex_res.data['customer_phone']), 11)
 
         # Valid 10-digit mobile succeeds, calculates payout, and hides profit/our rate from Staff
         ok_res = self.client.post('/api/card-to-card/', {
@@ -2933,6 +2936,159 @@ class OperationalControlsTestCase(TestCase):
         self.assertEqual(sync_res.status_code, status.HTTP_200_OK)
         payout.refresh_from_db()
         self.assertEqual(float(payout.bonus_amount), 1500.0)
+
+
+class TenPointChecklistBackendTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin_headers = {
+            'HTTP_X_USER_ROLE': 'admin',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'admin',
+        }
+        self.staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'raju',
+        }
+        PlatformCharge.objects.create(
+            name='N1 PAY',
+            charge_type='flat',
+            charge_value='20.00',
+            sub_gateways=[
+                {'name': 'N TRAVEL', 'charge_percent': 1.50},
+                {'name': 'CORP PREMIUM', 'charge_percent': 2.00},
+            ],
+        )
+
+    def test_bank_list_add_new_and_duplicate_validation(self):
+        list_res = self.client.get('/api/banks/', **self.staff_headers)
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        names = [b['name'] for b in list_res.data]
+        self.assertIn('HDFC', names)
+        self.assertIn('SBI', names)
+
+        create_res = self.client.post('/api/banks/', {'name': 'au small finance'}, format='json', **self.staff_headers)
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create_res.data['name'], 'AU SMALL FINANCE')
+
+        dup_res = self.client.post('/api/banks/', {'name': 'AU Small Finance'}, format='json', **self.staff_headers)
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_wallet_ledger_export_csv_and_cash_qr_debts_excel_exports(self):
+        acc = CompanyBankAccount.objects.create(
+            branch='Vijayawada',
+            account_no='1234567890',
+            ifsc_code='HDFC0001234',
+            account_holder_name='FAST CASH, CORP',
+            bank_name='HDFC',
+        )
+        WalletLedgerEntry.objects.create(
+            branch='Vijayawada',
+            wallet_scope='GATEWAY',
+            gateway='N1 PAY',
+            entry_type='DEDUCT',
+            amount='5000.00',
+            bank_account=acc,
+            account_no=acc.account_no,
+            ifsc_code=acc.ifsc_code,
+            account_holder_name=acc.account_holder_name,
+            bank_name=acc.bank_name,
+            note='Transfer "urgent", settled',
+            created_by='admin',
+            date=datetime.date.today(),
+        )
+        csv_res = self.client.get('/api/wallet-ledger/export-csv/?branch=Vijayawada&wallet_scope=GATEWAY&entry_type=DEDUCT', **self.staff_headers)
+        self.assertEqual(csv_res.status_code, status.HTTP_200_OK)
+        self.assertIn('text/csv', csv_res['Content-Type'])
+        csv_body = csv_res.content.decode('utf-8-sig')
+        self.assertIn('"FAST CASH, CORP"', csv_body)
+        self.assertIn('"Transfer ""urgent"", settled"', csv_body)
+
+        import io
+        import openpyxl
+        for endpoint in ['/api/cash/export-excel/?branch=Vijayawada', '/api/qr/export-excel/?branch=Vijayawada', '/api/debts/export-excel/?branch=Vijayawada']:
+            xls_res = self.client.get(endpoint, **self.staff_headers)
+            self.assertEqual(xls_res.status_code, status.HTTP_200_OK)
+            self.assertIn('spreadsheetml.sheet', xls_res['Content-Type'])
+            wb = openpyxl.load_workbook(io.BytesIO(xls_res.content))
+            self.assertGreaterEqual(len(wb.sheetnames), 1)
+
+    def test_multi_card_subgateway_per_card_customer_charges_no_double_charge(self):
+        res = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'title': 'Multi Card Test',
+            'client_name': 'Raju',
+            'customer_name': 'Kiran',
+            'amount': '70000.00',
+            'rate': '2.29',
+            'payment_mode': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'bank_issuer': 'HDFC, SBI',
+            'last_4_digits': '1111, 2222',
+            'swipe_splits': [
+                {
+                    'card_last4': '1111',
+                    'bank_issuer': 'HDFC',
+                    'gateway': 'N1 PAY',
+                    'sub_gateway': 'N TRAVEL',
+                    'cust_rate': 2.0,
+                    'amount': 30000,
+                },
+                {
+                    'card_last4': '2222',
+                    'bank_issuer': 'SBI',
+                    'gateway': 'N1 PAY',
+                    'sub_gateway': 'CORP PREMIUM',
+                    'cust_rate': 2.5,
+                    'amount': 40000,
+                },
+            ],
+            'payout_splits': [
+                {'gateway': 'N1 PAY', 'payment_method': 'BANK TRANSFER', 'amount': 68400},
+            ],
+            'wallet_settled': True,
+            'date': str(datetime.date.today()),
+        }, format='json', **self.admin_headers)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['source_id'], '68400.00')
+        self.assertEqual(float(res.data['pending_customer_payout']), 0.0)
+        self.assertAlmostEqual(float(res.data['settled_wallet_amount']), 68710.0, places=2)
+
+    def test_c2c_principal_account_routing_and_relaxed_validation(self):
+        acc = CompanyBankAccount.objects.create(
+            branch='Vijayawada',
+            account_no='9988776655',
+            ifsc_code='ICIC0000123',
+            account_holder_name='FAST CASH PRINCIPAL',
+            bank_name='ICICI',
+        )
+        res = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'staff_name': 'Raju',
+            'customer_name': 'Suresh',
+            'customer_phone': '98765',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '12',
+            'target_card_bank': 'SBI',
+            'target_card_last4': '',
+            'gateway': 'N1 PAY',
+            'sub_gateway': 'N TRAVEL',
+            'principal_account': acc.id,
+            'route_through_principal_account': True,
+            'principal_amount': '20000.00',
+            'customer_charge_rate': '2.50',
+            'payout_splits': [{'gateway': 'N1 PAY', 'payment_method': 'IMPS', 'amount': 19500}],
+            'date': str(datetime.date.today()),
+        }, format='json', **self.staff_headers)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['principal_account'], acc.id)
+        self.assertTrue(res.data['route_through_principal_account'])
+        self.assertIn('ICICI', res.data['principal_account_label'])
+        ledger = WalletLedgerEntry.objects.filter(branch='Vijayawada', bank_account=acc).first()
+        self.assertIsNotNone(ledger)
+        self.assertEqual(float(ledger.amount), 19680.0)
+
 
 
 

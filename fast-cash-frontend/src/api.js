@@ -247,4 +247,63 @@ export const createAchievementBonus = (data) => API.post('achievement-bonuses/',
 export const syncBonusToSalary = (id) => API.post(`achievement-bonuses/${id}/sync-to-salary/`);
 export const deleteAchievementBonus = (id) => API.delete(`achievement-bonuses/${id}/`);
 
+export const getBanks = () => API.get('banks/');
+export const createBank = (data) => API.post('banks/', data);
+
+export const exportWalletLedgerCsv = (params) => API.get('wallet-ledger/export-csv/', { params, responseType: 'blob' });
+export const exportCashExcel = (params) => API.get('cash/export-excel/', { params, responseType: 'blob' });
+export const exportQrExcel = (params) => API.get('qr/export-excel/', { params, responseType: 'blob' });
+export const exportDebtsExcel = (params) => API.get('debts/export-excel/', { params, responseType: 'blob' });
+
+export const escapeCSV = (value) => {
+  const s = value === null || value === undefined ? '' : String(value);
+  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+};
+
+export const downloadBlobFile = (blobData, filename) => {
+  const blob = blobData instanceof Blob ? blobData : new Blob([blobData]);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
+export const exportRowsToExcelXML = (filename, sheets) => {
+  const xmlEsc = (val) => String(val === null || val === undefined ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const worksheets = (sheets || []).map((sheet, idx) => {
+    const title = xmlEsc(String(sheet.title || `Sheet${idx + 1}`).slice(0, 31));
+    const headerRow = (sheet.headers || []).length
+      ? `<Row>${sheet.headers.map((h) => `<Cell><Data ss:Type="String">${xmlEsc(h)}</Data></Cell>`).join('')}</Row>`
+      : '';
+    const dataRows = (sheet.rows || []).map((row) => {
+      const cells = (row || []).map((cell) => {
+        const isNum = typeof cell === 'number' && Number.isFinite(cell);
+        return `<Cell><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEsc(cell)}</Data></Cell>`;
+      }).join('');
+      return `<Row>${cells}</Row>`;
+    }).join('');
+    const totalsRow = sheet.totals
+      ? `<Row>${sheet.totals.map((cell) => {
+          const isNum = typeof cell === 'number' && Number.isFinite(cell);
+          return `<Cell><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEsc(cell)}</Data></Cell>`;
+        }).join('')}</Row>`
+      : '';
+    return `<Worksheet ss:Name="${title}"><Table>${headerRow}${dataRows}${totalsRow}</Table></Worksheet>`;
+  }).join('');
+  const xml = `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">${worksheets}</Workbook>`;
+  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  downloadBlobFile(blob, filename);
+};
+
 export default API;

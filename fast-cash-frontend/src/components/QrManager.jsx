@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { getGatewayWallets, topUpGatewayWallet, getBankAccounts, reconcileWalletEntry } from '../api';
+import {
+  getGatewayWallets,
+  topUpGatewayWallet,
+  getBankAccounts,
+  reconcileWalletEntry,
+  exportQrExcel,
+  downloadBlobFile,
+  exportRowsToExcelXML,
+} from '../api';
 
 const EMPTY_LIST = [];
 
@@ -389,9 +397,40 @@ export default function QrManager({
     }
   };
 
+  const handleDownloadQrExcel = async () => {
+    const branchSlug = (activeBranch || 'All').replace(/\s+/g, '_');
+    const filename = `central_qr_ledger_${branchSlug}${dateFilter ? `_${dateFilter}` : ''}.xlsx`;
+    try {
+      const res = await exportQrExcel({ branch: activeBranch || 'Vijayawada', date: dateFilter || '' });
+      if (res?.data && (res.data instanceof Blob ? res.data.size > 0 : Boolean(res.data))) {
+        downloadBlobFile(res.data, filename);
+        return;
+      }
+    } catch {
+    }
+    const fallbackRows = filteredRows.map((row) => [
+      row.date || '',
+      row.source || '',
+      row.flow || '',
+      row.employeeName || '',
+      row.qrAccount || '',
+      row.utr || '',
+      row.reconciliationStatus || '',
+      row.detail || '',
+      Number(row.amount || 0),
+    ]);
+    exportRowsToExcelXML(`central_qr_ledger_${branchSlug}.xls`, [
+      {
+        title: 'Central QR Ledger',
+        headers: ['Date', 'Source', 'Flow', 'Staff', 'QR Account', 'UTR', 'Status', 'Detail', 'Amount (INR)'],
+        rows: fallbackRows,
+        totals: ['NET CENTRAL QR BALANCE', '', '', '', '', '', '', '', Number(effectiveBalance || 0)],
+      },
+    ]);
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header + Add QR Inflow Button */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
@@ -401,20 +440,29 @@ export default function QrManager({
             Tracks Central QR charges collected from Bill Payments, Debt recoveries, manual QR adjustments, and Central QR payouts.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setInflowType('ADD');
-            setInflowAmount('');
-            setInflowQrAccount('');
-            setInflowNote('');
-            setInflowError('');
-            setShowInflowModal(true);
-          }}
-          className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer"
-        >
-          + Add QR Inflow
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadQrExcel}
+            className="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer"
+          >
+            Download Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInflowType('ADD');
+              setInflowAmount('');
+              setInflowQrAccount('');
+              setInflowNote('');
+              setInflowError('');
+              setShowInflowModal(true);
+            }}
+            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer"
+          >
+            + Add QR Inflow
+          </button>
+        </div>
       </div>
 
       {/* KPI Summary Cards */}

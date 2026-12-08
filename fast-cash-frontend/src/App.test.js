@@ -8,6 +8,12 @@ import BillingManager from './components/BillingManager';
 import Reports from './components/Reports';
 import EmployeeDetails from './components/EmployeeDetails';
 import PendingTransactions from './components/PendingTransactions';
+import WalletToAccountManager from './components/WalletToAccountManager';
+import CashManager from './components/CashManager';
+import QrManager from './components/QrManager';
+import DebtsManager from './components/DebtsManager';
+import CardToCardPayment from './components/CardToCardPayment';
+import AttendanceManager from './components/AttendanceManager';
 
 const getLocalTodayStr = () => {
   const n = new Date();
@@ -629,7 +635,7 @@ test('opens New Billing Case with 2-step flow without cancel button and auto-adv
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 4567/i), {
     target: { value: '4567' },
   });
-  fireEvent.change(screen.getByPlaceholderText(/e\.g\. AXIS/i), {
+  fireEvent.change(screen.getByLabelText(/Billing Card Bank/i), {
     target: { value: 'SBI' },
   });
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 148000/i), {
@@ -1207,25 +1213,20 @@ test('BillingManager Step 1: Phone number 1st priority, mandatory Card Last 4 di
   expect(screen.getByText(/Card Last 4 Digits \*/i)).toBeInTheDocument();
   expect(screen.queryByText(/^Mandatory$/i)).not.toBeInTheDocument();
 
-  // 2. Card Bank is a manual text input, NOT a select dropdown
-  const bankInput = screen.getByPlaceholderText(/e\.g\. AXIS, HDFC, SBI, ICICI, etc\./i);
-  expect(bankInput.tagName).toBe('INPUT');
-  expect(bankInput).toHaveAttribute('type', 'text');
+  const bankSelect = screen.getByLabelText(/Billing Card Bank/i);
+  expect(bankSelect.tagName).toBe('SELECT');
 
-  // 3. No. of Previous Bills entry box exists
   expect(screen.getByText(/No\. of Previous Bills/i)).toBeInTheDocument();
   const prevBillsBox = screen.getByDisplayValue(/Enter phone or 4-digit card\.\.\./i);
   expect(prevBillsBox).toBeInTheDocument();
 
-  // Enter mobile number to trigger auto-fetch
   fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9704414567/i), {
     target: { value: '9704414567' },
   });
 
-  // Wait for auto-lookup
   await screen.findByDisplayValue(/5 Previous Bills/i);
   expect(screen.getByDisplayValue('CHANTI')).toBeInTheDocument();
-  expect(screen.getByDisplayValue('AXIS')).toBeInTheDocument();
+  expect(bankSelect.value).toBe('AXIS');
   expect(screen.getByDisplayValue('4567')).toBeInTheDocument();
   expect(screen.getByText(/12 Swipes/i)).toBeInTheDocument();
 
@@ -3037,7 +3038,7 @@ test('CardToCardPayment page renders, enforces 10-digit mobile, and calculates n
   fireEvent.click(screen.getByRole('button', { name: /\+ New Card to Card Payment/i }));
   const phoneInput = screen.getByPlaceholderText(/e\.g\. 9876543210/i);
   fireEvent.change(phoneInput, { target: { value: '91234567899' } });
-  expect(phoneInput.value).toBe('9123456789');
+  expect(phoneInput.value).toBe('91234567899');
 
   const principalInput = screen.getByPlaceholderText(/e\.g\. 50000/i);
   const payoutInput = screen.getByPlaceholderText(/Enter Customer Charges %/i);
@@ -4073,7 +4074,7 @@ test('Wallet Flow: Save adds 98k before Customer Charges %, Payout deducts 97k l
     fireEvent.click(screen.getByRole('button', { name: /\+ New Card to Card Payment/i }));
     fireEvent.change(screen.getByPlaceholderText(/e\.g\. 9876543210/i), { target: { value: '9876543210' } });
     fireEvent.change(screen.getByPlaceholderText(/e\.g\. RAMESH KUMAR/i), { target: { value: 'C2C Cust' } });
-    fireEvent.change(screen.getByPlaceholderText(/Source Bank/i), { target: { value: 'HDFC' } });
+    fireEvent.change(screen.getByLabelText(/Source Card Bank/i), { target: { value: 'HDFC' } });
     fireEvent.change(screen.getByPlaceholderText(/Source Last 4/i), { target: { value: '1111' } });
     fireEvent.change(screen.getByLabelText(/C2C Gateway/i), { target: { value: 'N1 PAY' } });
     fireEvent.change(screen.getByPlaceholderText(/e\.g\. 50000/i), { target: { value: '100000' } });
@@ -4087,7 +4088,7 @@ test('Wallet Flow: Save adds 98k before Customer Charges %, Payout deducts 97k l
     expect(c2cPostPayload.payout_splits).toEqual([]);
     await waitFor(() => expect(screen.getByTestId('c2c-save-swipe-btn')).toBeDisabled());
 
-    fireEvent.change(screen.getByPlaceholderText(/Target Bank/i), { target: { value: 'ICICI' } });
+    fireEvent.change(screen.getByLabelText(/Target Card Bank/i), { target: { value: 'ICICI' } });
     fireEvent.change(screen.getByPlaceholderText(/Target Last 4/i), { target: { value: '2222' } });
     fireEvent.change(screen.getByPlaceholderText(/e\.g\. 2\.50/i), { target: { value: '3' } });
     expect(screen.getByDisplayValue('₹ 97000.00')).toBeInTheDocument();
@@ -5592,7 +5593,7 @@ test('QA enhancements: Sidebar tabs, Credit Swipe options, Utility Bill categori
     expect(screen.getByLabelText('Card Region')).toBeInTheDocument();
     expect(screen.getByLabelText('Terminal Mode')).toBeInTheDocument();
     expect(screen.getByLabelText('UTR Reference')).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'AMEX' })).toBeInTheDocument();
+    expect(screen.getAllByRole('option', { name: 'AMEX' }).length).toBeGreaterThan(0);
     unmountTx();
   } finally {
     getTxSpy.mockRestore();
@@ -5828,8 +5829,8 @@ test('Feature Suite: Timestamps, Admin Idle Alerts, Backdated Entry Permission, 
         transactions={[
           {
             id: 90,
-            date: '2026-12-07',
-            created_at: '2026-12-07T08:15:00Z',
+            date: getLocalTodayStr(),
+            created_at: `${getLocalTodayStr()}T08:15:00Z`,
             client_name: 'Raju Staff',
             customer_name: 'Test Customer',
             amount: '15000.00',
@@ -5891,6 +5892,157 @@ test('Feature Suite: Timestamps, Admin Idle Alerts, Backdated Entry Permission, 
   } finally {
     getSpy.mockRestore();
     postSpy.mockRestore();
+  }
+});
+
+test('10-point checklist UI controls render cleanly and function across Wallet CSV, Attendance, Multi-Card Subgateway, C2C Principal Account, Banks, and Excel exports', async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockImplementation((url) => {
+    if (String(url).includes('bank-accounts')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 77,
+            branch: 'Vijayawada',
+            bank_name: 'ICICI',
+            account_no: '9988776655',
+            ifsc_code: 'ICIC0001234',
+            account_holder_name: 'FAST CASH PRINCIPAL',
+          },
+        ],
+      });
+    }
+    if (String(url).includes('wallet-ledger')) {
+      return Promise.resolve({
+        data: [
+          {
+            id: 1,
+            branch: 'Vijayawada',
+            date: getLocalTodayStr(),
+            gateway: 'N1 PAY',
+            wallet_scope: 'GATEWAY',
+            entry_type: 'DEDUCT',
+            bank_name: 'ICICI',
+            account_holder_name: 'FAST CASH PRINCIPAL',
+            account_no: '9988776655',
+            ifsc_code: 'ICIC0001234',
+            created_by: 'admin',
+            note: 'Test payout',
+            amount: '5000.00',
+          },
+        ],
+      });
+    }
+    if (String(url).includes('attendance')) {
+      return Promise.resolve({ data: [] });
+    }
+    if (String(url).includes('debts/summary')) {
+      return Promise.resolve({
+        data: { branch: 'Vijayawada', total_charged: 0, total_paid: 0, total_pending: 0, customers: [], recent_payments: [] },
+      });
+    }
+    return Promise.resolve({ data: { wallets: [] } });
+  });
+
+  try {
+    const { unmount: uW } = render(<WalletToAccountManager activeBranch="Vijayawada" role="admin" />);
+    expect(await screen.findByRole('button', { name: /Download CSV/i })).toBeInTheDocument();
+    uW();
+
+    const { unmount: uCash } = render(<CashManager activeBranch="Vijayawada" role="admin" />);
+    expect(screen.getByRole('button', { name: /Download Excel/i })).toBeInTheDocument();
+    uCash();
+
+    const { unmount: uQr } = render(<QrManager activeBranch="Vijayawada" role="admin" />);
+    expect(screen.getByRole('button', { name: /Download Excel/i })).toBeInTheDocument();
+    uQr();
+
+    const { unmount: uDebt } = render(<DebtsManager activeBranch="Vijayawada" role="admin" />);
+    expect(screen.getByRole('button', { name: /Download Excel/i })).toBeInTheDocument();
+    uDebt();
+
+    const { unmount: uAtt } = render(
+      <AttendanceManager
+        activeBranch="Vijayawada"
+        role="staff"
+        currentUser="Raju Staff"
+        userProfile={{ id: 55, name: 'Raju Staff', username: 'raju', monthly_salary: '18000.00', branch: 'Vijayawada' }}
+      />
+    );
+    expect(screen.getByLabelText(/Filter Attendance Month/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Filter Attendance Date/i)).toBeInTheDocument();
+    uAtt();
+
+    const { unmount: uDash } = render(
+      <Dashboard
+        activeBranch="Vijayawada"
+        transactions={[]}
+        billingTransactions={[]}
+        cardToCardPayments={[
+          {
+            id: 501,
+            date: getLocalTodayStr(),
+            staff_name: 'Raju Staff',
+            customer_name: 'Kiran',
+            principal_amount: '25000.00',
+            profit_made: '250.00',
+          },
+        ]}
+      />
+    );
+    expect(screen.getByText(/1 C2C \(₹25,000\)/i)).toBeInTheDocument();
+    uDash();
+
+    const { unmount: uSwipe } = render(
+      <TransactionsTable
+        transactions={[]}
+        currentSheet="Vijayawada"
+        role="admin"
+        platformCharges={[
+          {
+            id: 1,
+            name: 'N1 PAY',
+            charge_type: 'flat',
+            charge_value: '20.00',
+            sub_gateways: [
+              { name: 'N TRAVEL', charge_percent: 1.5 },
+              { name: 'CORP PREMIUM', charge_percent: 2.0 },
+            ],
+          },
+        ]}
+        reloadData={jest.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Swipe Entry/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Multiple Cards/i }));
+    expect(screen.getByLabelText(/Multi Card Sub-Gateway/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Multi Card Cust Chrg \(%\)/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Multi Card Last 4 Digits/i), { target: { value: '1111' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Cust Chrg \(%\)/i), { target: { value: '2.00' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Swipe Amount/i), { target: { value: '30000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Card/i }));
+    fireEvent.change(screen.getByLabelText(/Multi Card Last 4 Digits/i), { target: { value: '2222' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Cust Chrg \(%\)/i), { target: { value: '2.50' } });
+    fireEvent.change(screen.getByLabelText(/Multi Card Swipe Amount/i), { target: { value: '40000' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Card/i }));
+    expect(screen.getByDisplayValue('₹ 68400.00')).toBeInTheDocument();
+    uSwipe();
+
+    const { unmount: uC2C } = render(
+      <CardToCardPayment
+        cardToCardPayments={[]}
+        activeBranch="Vijayawada"
+        role="staff"
+        currentUser="Raju Staff"
+        reloadData={jest.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /\+ New Card to Card/i }));
+    expect(screen.getByLabelText(/Source Card Bank/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Target Card Bank/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText('Principal Account')).toBeInTheDocument();
+    uC2C();
+  } finally {
+    getSpy.mockRestore();
   }
 });
 

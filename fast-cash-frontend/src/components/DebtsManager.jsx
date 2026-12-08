@@ -6,6 +6,9 @@ import {
   deleteDebtCharge,
   deleteDebtPayment,
   getBankAccounts,
+  exportDebtsExcel,
+  downloadBlobFile,
+  exportRowsToExcelXML,
 } from '../api';
 
 const EMPTY_LIST = [];
@@ -331,9 +334,67 @@ export default function DebtsManager({
     }
   };
 
+  const handleDownloadDebtsExcel = async () => {
+    const branchSlug = (activeBranch || 'All').replace(/\s+/g, '_');
+    const filename = `debts_ledger_${branchSlug}.xlsx`;
+    try {
+      const res = await exportDebtsExcel({
+        branch: activeBranch || 'Vijayawada',
+        pending_only: showPendingOnly ? 'true' : 'false',
+        q: searchQuery.trim(),
+      });
+      if (res?.data && (res.data instanceof Blob ? res.data.size > 0 : Boolean(res.data))) {
+        downloadBlobFile(res.data, filename);
+        return;
+      }
+    } catch {
+    }
+    const custRows = filteredCustomers.map((c) => [
+      c.customer_name || '',
+      c.customer_phone || '',
+      (c.cards || []).join(', '),
+      (c.staff_names || []).join(', '),
+      c.latest_date || '',
+      Number(c.total_charged || 0),
+      Number(c.total_paid || 0),
+      Number(c.pending_amount || 0),
+    ]);
+    const payRows = filteredPayments.map((p) => [
+      p.payment_date || '',
+      p.customer_name || '',
+      p.customer_phone || '',
+      p.staff_name || '',
+      p.payment_mode || '',
+      p.qr_account_details || '',
+      p.remark || '',
+      Number(p.amount_paid || 0),
+    ]);
+    exportRowsToExcelXML(`debts_ledger_${branchSlug}.xls`, [
+      {
+        title: 'Customer Debts',
+        headers: ['Customer Name', 'Phone', 'Cards', 'Staff', 'Latest Date', 'Total Charged (INR)', 'Total Collected (INR)', 'Pending Balance (INR)'],
+        rows: custRows,
+        totals: [
+          'TOTALS',
+          '',
+          '',
+          '',
+          '',
+          Number(effectiveSummary.total_charged || 0),
+          Number(effectiveSummary.total_paid || 0),
+          Number(effectiveSummary.total_pending || 0),
+        ],
+      },
+      {
+        title: 'Debt Collections',
+        headers: ['Payment Date', 'Customer Name', 'Phone', 'Staff', 'Mode', 'QR Account', 'Remark', 'Amount Paid (INR)'],
+        rows: payRows,
+      },
+    ]);
+  };
+
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Header Banner */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -351,6 +412,13 @@ export default function DebtsManager({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadDebtsExcel}
+              className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-extrabold shadow-xs transition cursor-pointer"
+            >
+              Download Excel
+            </button>
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2 text-right">
               <span className="text-[10px] uppercase font-bold text-emerald-700 block">
                 Total Collected

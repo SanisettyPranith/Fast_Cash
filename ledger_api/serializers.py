@@ -25,6 +25,7 @@ from .models import (
     BackdatedEntryApproval,
     EmployeeTarget,
     AchievementBonus,
+    BankOption,
 )
 
 
@@ -312,15 +313,22 @@ class ExpenseSerializer(serializers.ModelSerializer):
 
 
 class CardToCardPaymentSerializer(serializers.ModelSerializer):
+    principal_account_label = serializers.SerializerMethodField()
+
     class Meta:
         model = CardToCardPayment
         fields = '__all__'
 
+    def get_principal_account_label(self, obj):
+        acc = getattr(obj, 'principal_account', None)
+        if not acc:
+            return ''
+        tail = str(acc.account_no or '')[-4:]
+        return f"{acc.bank_name} ({'****' + tail if tail else ''})".strip()
+
     def validate_customer_phone(self, value):
         digits = ''.join(c for c in str(value or '') if c.isdigit())
-        if len(digits) != 10:
-            raise serializers.ValidationError("Customer mobile number must be strictly 10 digits.")
-        return digits
+        return digits[:20]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -543,6 +551,23 @@ class AchievementBonusSerializer(serializers.ModelSerializer):
 
     def get_synced_to_salary(self, obj):
         return obj.status == 'PAID'
+
+
+class BankOptionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BankOption
+        fields = '__all__'
+
+    def validate_name(self, value):
+        clean = ' '.join(str(value or '').strip().upper().split())
+        if not clean:
+            raise serializers.ValidationError('Bank name is required.')
+        qs = BankOption.objects.filter(name__iexact=clean)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f'Bank "{clean}" already exists.')
+        return clean
 
 
 

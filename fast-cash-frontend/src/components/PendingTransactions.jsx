@@ -125,6 +125,7 @@ export default function PendingTransactions({
   const [discardingKey, setDiscardingKey] = useState('');
   const [backdateRequests, setBackdateRequests] = useState([]);
   const [backdateBusyId, setBackdateBusyId] = useState(null);
+  const [backdateError, setBackdateError] = useState('');
   const showBillingItems = role !== 'staff' || Boolean(canAccessBilling);
   const canReviewBackdate = role === 'team_lead' || role === 'admin';
 
@@ -141,15 +142,17 @@ export default function PendingTransactions({
 
   useEffect(() => {
     loadBackdateRequests();
-  }, [loadBackdateRequests]);
+  }, [loadBackdateRequests, drafts, transactions]);
 
   const handleApproveBackdate = async (id) => {
     setBackdateBusyId(id);
+    setBackdateError('');
     try {
       await approveBackdateRequest(id);
       await loadBackdateRequests();
       if (onReload) await onReload();
-    } catch {
+    } catch (err) {
+      setBackdateError(err?.response?.data?.detail || 'Failed to approve backdated request.');
       await loadBackdateRequests();
     } finally {
       setBackdateBusyId(null);
@@ -158,15 +161,23 @@ export default function PendingTransactions({
 
   const handleRejectBackdate = async (id) => {
     setBackdateBusyId(id);
+    setBackdateError('');
     try {
       await rejectBackdateRequest(id, 'Rejected by reviewer');
       await loadBackdateRequests();
-    } catch {
+      if (onReload) await onReload();
+    } catch (err) {
+      setBackdateError(err?.response?.data?.detail || 'Failed to reject backdated request.');
       await loadBackdateRequests();
     } finally {
       setBackdateBusyId(null);
     }
   };
+
+  const pendingBackdateCount = useMemo(
+    () => backdateRequests.filter((r) => r.status === 'PENDING').length,
+    [backdateRequests]
+  );
 
   const {
     pendingMultipleSwipes,
@@ -333,7 +344,7 @@ export default function PendingTransactions({
               ⏳ Pending Transactions ({activeBranch})
             </h3>
             <span className="text-[10px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 rounded-full">
-              {totalPendingCount} Pending
+              {totalPendingCount + pendingBackdateCount} Pending
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
@@ -419,6 +430,111 @@ export default function PendingTransactions({
               </p>
             </div>
           </>
+        )}
+      </div>
+
+      <div className="bg-white rounded-xl shadow-sm border border-rose-200 p-4 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <span>Backdated Entry Permission Requests</span>
+              <span className="text-xs font-bold bg-rose-50 text-rose-800 border border-rose-200 px-2 py-0.5 rounded-full">
+                {pendingBackdateCount}
+              </span>
+            </h4>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Past-date entries require explicit Team Lead permission before staff can commit them.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadBackdateRequests}
+            className="px-3 py-1 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg text-xs font-bold text-slate-700 cursor-pointer"
+          >
+            Refresh
+          </button>
+        </div>
+
+        {backdateError && (
+          <div className="bg-rose-50 border border-rose-300 text-rose-700 text-xs font-bold rounded-lg px-3 py-2">
+            {backdateError}
+          </div>
+        )}
+
+        {backdateRequests.length > 0 ? (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left text-xs text-slate-700">
+              <thead className="bg-slate-900 text-white uppercase text-[11px]">
+                <tr>
+                  <th className="p-3">Requested At</th>
+                  <th className="p-3">Staff</th>
+                  <th className="p-3">Entry Type</th>
+                  <th className="p-3">Target Past Date</th>
+                  <th className="p-3">Reason &amp; Summary</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {backdateRequests.map((req) => (
+                  <tr key={req.id} className="hover:bg-slate-50">
+                    <td className="p-3 font-mono text-[11px] whitespace-nowrap">{formatTimestampIST(req.created_at)}</td>
+                    <td className="p-3 font-bold uppercase text-slate-900">{req.requested_by}</td>
+                    <td className="p-3 font-bold">{req.entry_type}</td>
+                    <td className="p-3 font-mono font-bold text-indigo-700">{req.target_date}</td>
+                    <td className="p-3">
+                      <div className="font-medium text-slate-800">{req.reason || '—'}</div>
+                      {req.payload_summary && <div className="text-[11px] text-slate-500">{req.payload_summary}</div>}
+                    </td>
+                    <td className="p-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                          req.status === 'PENDING'
+                            ? 'bg-amber-50 text-amber-800 border-amber-300'
+                            : req.status === 'APPROVED' || req.status === 'USED'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                              : 'bg-rose-50 text-rose-700 border-rose-300'
+                        }`}
+                      >
+                        {req.status}
+                      </span>
+                      {req.reviewed_by && (
+                        <div className="text-[10px] text-slate-500 mt-0.5">by {req.reviewed_by}</div>
+                      )}
+                    </td>
+                    <td className="p-3 text-right whitespace-nowrap space-x-1.5">
+                      {canReviewBackdate && req.status === 'PENDING' ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={backdateBusyId === req.id}
+                            onClick={() => handleApproveBackdate(req.id)}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={backdateBusyId === req.id}
+                            onClick={() => handleRejectBackdate(req.id)}
+                            className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-md text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
+            No backdated entry permission requests.
+          </div>
         )}
       </div>
 
@@ -732,105 +848,6 @@ export default function PendingTransactions({
         ) : (
           <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
             No saved draft entries right now.
-          </div>
-        )}
-      </div>
-
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div>
-            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <span>Backdated Entry Permission Requests</span>
-              <span className="text-xs font-bold bg-rose-50 text-rose-800 border border-rose-200 px-2 py-0.5 rounded-full">
-                {backdateRequests.filter((r) => r.status === 'PENDING').length}
-              </span>
-            </h4>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Past-date entries require explicit Team Lead permission before staff can commit them.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={loadBackdateRequests}
-            className="px-3 py-1 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg text-xs font-bold text-slate-700 cursor-pointer"
-          >
-            Refresh
-          </button>
-        </div>
-
-        {backdateRequests.length > 0 ? (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-left text-xs text-slate-700">
-              <thead className="bg-slate-900 text-white uppercase text-[11px]">
-                <tr>
-                  <th className="p-3">Requested At</th>
-                  <th className="p-3">Staff</th>
-                  <th className="p-3">Entry Type</th>
-                  <th className="p-3">Target Past Date</th>
-                  <th className="p-3">Reason &amp; Summary</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {backdateRequests.map((req) => (
-                  <tr key={req.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-mono text-[11px] whitespace-nowrap">{formatTimestampIST(req.created_at)}</td>
-                    <td className="p-3 font-bold uppercase text-slate-900">{req.requested_by}</td>
-                    <td className="p-3 font-bold">{req.entry_type}</td>
-                    <td className="p-3 font-mono font-bold text-indigo-700">{req.target_date}</td>
-                    <td className="p-3">
-                      <div className="font-medium text-slate-800">{req.reason || '—'}</div>
-                      {req.payload_summary && <div className="text-[11px] text-slate-500">{req.payload_summary}</div>}
-                    </td>
-                    <td className="p-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                          req.status === 'PENDING'
-                            ? 'bg-amber-50 text-amber-800 border-amber-300'
-                            : req.status === 'APPROVED' || req.status === 'USED'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                              : 'bg-rose-50 text-rose-700 border-rose-300'
-                        }`}
-                      >
-                        {req.status}
-                      </span>
-                      {req.reviewed_by && (
-                        <div className="text-[10px] text-slate-500 mt-0.5">by {req.reviewed_by}</div>
-                      )}
-                    </td>
-                    <td className="p-3 text-right whitespace-nowrap space-x-1.5">
-                      {canReviewBackdate && req.status === 'PENDING' ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={backdateBusyId === req.id}
-                            onClick={() => handleApproveBackdate(req.id)}
-                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            disabled={backdateBusyId === req.id}
-                            onClick={() => handleRejectBackdate(req.id)}
-                            className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-md text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                          >
-                            Reject
-                          </button>
-                        </>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="text-center py-6 text-slate-400 border border-dashed border-slate-200 rounded-xl text-xs">
-            No backdated entry permission requests.
           </div>
         )}
       </div>

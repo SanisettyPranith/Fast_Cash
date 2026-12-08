@@ -5,10 +5,10 @@ from django.utils import timezone
 
 class Transaction(models.Model):
     title = models.CharField(max_length=200, blank=True, default='')
-    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True, db_index=True)
     amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     transaction_type = models.CharField(max_length=100, default='Income', blank=True)
-    client_name = models.CharField(max_length=150, blank=True, default='')
+    client_name = models.CharField(max_length=150, blank=True, default='', db_index=True)
     customer_name = models.CharField(max_length=150, blank=True, default='')
     source_id = models.CharField(max_length=100, blank=True, default='')
     payment_mode = models.CharField(max_length=100, blank=True, default='')
@@ -32,7 +32,7 @@ class Transaction(models.Model):
     settled_wallet_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     settlement_status = models.CharField(max_length=20, blank=True, default='SETTLED')
     utr_reference = models.CharField(max_length=120, blank=True, default='')
-    date = models.DateField(default=datetime.date.today, blank=True)
+    date = models.DateField(default=datetime.date.today, blank=True, db_index=True)
     is_verified = models.BooleanField(default=False)
     created_by_role = models.CharField(max_length=30, blank=True, default='')
     created_at = models.DateTimeField(default=timezone.now)
@@ -74,9 +74,9 @@ class PlatformCharge(models.Model):
         return f"{self.name} - {self.charge_value} ({self.charge_type})"
 
 class BillingTransaction(models.Model):
-    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
-    date = models.DateField(default=datetime.date.today, blank=True)
-    employee_name = models.CharField(max_length=150, blank=True, default='')
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True, db_index=True)
+    date = models.DateField(default=datetime.date.today, blank=True, db_index=True)
+    employee_name = models.CharField(max_length=150, blank=True, default='', db_index=True)
     customer_name = models.CharField(max_length=150, blank=True, default='')
     customer_phone = models.CharField(max_length=50, blank=True, default='')
     bill_category = models.CharField(max_length=40, blank=True, default='CREDIT_CARD')
@@ -271,14 +271,14 @@ class Expense(models.Model):
         ('REJECTED', 'Rejected'),
     ]
 
-    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True, db_index=True)
     logged_by = models.CharField(max_length=150)
     logged_by_username = models.CharField(max_length=100, blank=True, default='')
     logged_by_role = models.CharField(max_length=30, blank=True, default='staff')
     category = models.CharField(max_length=50, blank=True, default='LOCAL_OPS')
     payment_source = models.CharField(max_length=30, blank=True, default='CASH_DRAWER')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
-    expense_date = models.DateField(default=datetime.date.today)
+    expense_date = models.DateField(default=datetime.date.today, db_index=True)
     expense_time = models.TimeField(default=datetime.time(9, 0))
     remark = models.CharField(max_length=500, blank=True, default='')
     receipt = models.FileField(upload_to='expense_receipts/', blank=True, null=True)
@@ -296,11 +296,11 @@ class Expense(models.Model):
 
 
 class CardToCardPayment(models.Model):
-    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
-    date = models.DateField(default=datetime.date.today, blank=True)
-    staff_name = models.CharField(max_length=150, blank=True, default='')
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True, db_index=True)
+    date = models.DateField(default=datetime.date.today, blank=True, db_index=True)
+    staff_name = models.CharField(max_length=150, blank=True, default='', db_index=True)
     customer_name = models.CharField(max_length=150, blank=True, default='')
-    customer_phone = models.CharField(max_length=10, blank=True, default='')
+    customer_phone = models.CharField(max_length=20, blank=True, default='')
 
     # Source Card (Swiped Card) & Gateway
     source_card_bank = models.CharField(max_length=100, blank=True, default='')
@@ -324,6 +324,14 @@ class CardToCardPayment(models.Model):
 
     payment_method = models.CharField(max_length=100, blank=True, default='IMPS')
     payout_gateway = models.CharField(max_length=100, blank=True, default='')
+    principal_account = models.ForeignKey(
+        'CompanyBankAccount',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='c2c_principal_transfers',
+    )
+    route_through_principal_account = models.BooleanField(default=False)
     payout_splits = models.JSONField(default=list, blank=True)
     total_customer_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     pending_customer_payout = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -373,8 +381,8 @@ class WalletLedgerEntry(models.Model):
         ('CASH', 'Cash Wallet'),
         ('QR', 'Central QR Wallet'),
     ]
-    branch = models.CharField(max_length=100, default='Vijayawada', blank=True)
-    wallet_scope = models.CharField(max_length=20, choices=WALLET_SCOPE_CHOICES, default='SWIPE')
+    branch = models.CharField(max_length=100, default='Vijayawada', blank=True, db_index=True)
+    wallet_scope = models.CharField(max_length=20, choices=WALLET_SCOPE_CHOICES, default='SWIPE', db_index=True)
     gateway = models.CharField(max_length=100)
     entry_type = models.CharField(max_length=20, choices=ENTRY_TYPE_CHOICES, default='ADD')
     amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -394,7 +402,7 @@ class WalletLedgerEntry(models.Model):
     reconciliation_status = models.CharField(max_length=20, blank=True, default='MATCHED')
     note = models.CharField(max_length=255, blank=True, default='')
     created_by = models.CharField(max_length=150, blank=True, default='')
-    date = models.DateField(default=datetime.date.today)
+    date = models.DateField(default=datetime.date.today, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -800,6 +808,20 @@ class AchievementBonus(models.Model):
 
     def __str__(self):
         return f"[{self.branch}] {self.employee.name}: {self.title} (₹{self.bonus_amount})"
+
+
+class BankOption(models.Model):
+    name = models.CharField(max_length=120, unique=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.CharField(max_length=150, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
 
 
 

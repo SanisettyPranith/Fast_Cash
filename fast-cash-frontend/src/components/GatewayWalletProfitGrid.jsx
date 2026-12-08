@@ -338,38 +338,41 @@ export default function GatewayWalletProfitGrid({
 
   useEffect(() => {
     let cancelled = false;
-    const params = { wallet_scope: walletScope };
-    if (activeBranch) params.branch = activeBranch;
-    if (selectedDate) params.date = selectedDate;
-    else if (selectedYear && selectedYear !== 'ALL') params.year = selectedYear;
+    const timerId = setTimeout(() => {
+      const params = { wallet_scope: walletScope };
+      if (activeBranch) params.branch = activeBranch;
+      if (selectedDate) params.date = selectedDate;
+      else if (selectedYear && selectedYear !== 'ALL') params.year = selectedYear;
 
-    getGatewayWallets(params)
-      .then((res) => {
-        if (!cancelled && res?.data && Array.isArray(res.data.wallets)) {
-          setServerWallets(
-            res.data.wallets.map((w) => ({
-              gateway: w.gateway,
-              walletTitle: w.wallet_title || `${w.gateway} Wallet`,
-              addedBalance: Number(w.added_balance || 0),
-              swipeBalance: Number(w.swipe_balance || 0),
-              c2cBalance: Number(w.c2c_balance || 0),
-              billBalance: Number(w.bill_balance || 0),
-              earnedBalance: Number(w.earned_balance || (Number(w.swipe_balance || 0) + Number(w.c2c_balance || 0) + Number(w.bill_balance || 0))),
-              paidOut: Number(w.paid_out || 0),
-              totalBalance: Number(w.total_balance || 0),
-              txCount: Number(w.tx_count || 0),
-            }))
-          );
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setServerWallets(null);
-      });
+      getGatewayWallets(params)
+        .then((res) => {
+          if (!cancelled && res?.data && Array.isArray(res.data.wallets)) {
+            setServerWallets(
+              res.data.wallets.map((w) => ({
+                gateway: w.gateway,
+                walletTitle: w.wallet_title || `${w.gateway} Wallet`,
+                addedBalance: Number(w.added_balance || 0),
+                swipeBalance: Number(w.swipe_balance || 0),
+                c2cBalance: Number(w.c2c_balance || 0),
+                billBalance: Number(w.bill_balance || 0),
+                earnedBalance: Number(w.earned_balance || (Number(w.swipe_balance || 0) + Number(w.c2c_balance || 0) + Number(w.bill_balance || 0))),
+                paidOut: Number(w.paid_out || 0),
+                totalBalance: Number(w.total_balance || 0),
+                txCount: Number(w.tx_count || 0),
+              }))
+            );
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setServerWallets(null);
+        });
+    }, 60);
 
     return () => {
       cancelled = true;
+      clearTimeout(timerId);
     };
-  }, [activeBranch, selectedDate, selectedYear, role, walletScope, transactions.length, txSignature, billingTransactions.length, cardToCardPayments.length, platformCharges.length, refreshTick]);
+  }, [activeBranch, selectedDate, selectedYear, role, walletScope, txSignature, platformCharges.length, refreshTick]);
 
   const localWallets = useMemo(
     () =>

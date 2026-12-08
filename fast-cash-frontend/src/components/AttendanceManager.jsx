@@ -61,6 +61,7 @@ export default function AttendanceManager({
   }, []);
 
   const [selectedMonth, setSelectedMonth] = useState(defaultMonth);
+  const [historyDateFilter, setHistoryDateFilter] = useState('');
   const [records, setRecords] = useState([]);
   const [branchSummaries, setBranchSummaries] = useState([]);
   const [branchConfigs, setBranchConfigs] = useState([]);
@@ -130,12 +131,35 @@ export default function AttendanceManager({
         (d.username || '').trim().toLowerCase() === clean ||
         (d.name || '').trim().toLowerCase() === clean
     );
+    if (userProfile && userProfile.id) {
+      return { ...(matched || {}), ...userProfile };
+    }
     if (matched) return matched;
     if (userProfile && (userProfile.id || userProfile.name)) {
       return userProfile;
     }
     return null;
   }, [directory, currentUser, userProfile]);
+
+  const filteredRecords = useMemo(() => {
+    if (!historyDateFilter) return records;
+    return (records || []).filter((r) => String(r.date || '').slice(0, 10) === historyDateFilter);
+  }, [records, historyDateFilter]);
+
+  const attendanceBreakdown = useMemo(() => {
+    let present = 0;
+    let halfDay = 0;
+    let paidLeave = 0;
+    let absent = 0;
+    (filteredRecords || []).forEach((r) => {
+      const st = String(r.status || '').toUpperCase();
+      if (st === 'PRESENT') present += 1;
+      else if (st === 'HALF_DAY') halfDay += 1;
+      else if (st === 'PAID_LEAVE' || st === 'WEEK_OFF' || st === 'HOLIDAY') paidLeave += 1;
+      else if (st === 'ABSENT') absent += 1;
+    });
+    return { present, halfDay, paidLeave, absent, total: (filteredRecords || []).length };
+  }, [filteredRecords]);
 
   const branchEmployees = useMemo(() => {
     return (directory || []).filter(
@@ -1160,9 +1184,8 @@ export default function AttendanceManager({
         </div>
       )}
 
-      {/* Attendance & Anti-Proxy Audit Log Table */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
           <div>
             <h4 className="text-base font-bold text-slate-900">
               {isAdmin ? `Branch Attendance & Anti-Proxy Audit Log (${selectedMonth})` : `My Attendance History (${selectedMonth})`}
@@ -1170,10 +1193,58 @@ export default function AttendanceManager({
             <p className="text-xs text-slate-500">
               Logs check-in timestamp, bound device ID, IP address, branch location verification, and audit selfie.
             </p>
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full">
+                Present: {attendanceBreakdown.present}
+              </span>
+              <span className="text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-full">
+                Half Day: {attendanceBreakdown.halfDay}
+              </span>
+              <span className="text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
+                Paid Leave / Off: {attendanceBreakdown.paidLeave}
+              </span>
+              <span className="text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full">
+                Absent: {attendanceBreakdown.absent}
+              </span>
+            </div>
           </div>
-          <span className="text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg">
-            {records.length} {records.length === 1 ? 'Record' : 'Records'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <label className="text-[11px] font-bold text-slate-600 uppercase">Month</label>
+              <input
+                type="month"
+                aria-label="Filter Attendance Month"
+                value={selectedMonth}
+                onChange={(e) => {
+                  setSelectedMonth(e.target.value);
+                  setHistoryDateFilter('');
+                }}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <label className="text-[11px] font-bold text-slate-600 uppercase">Date</label>
+              <input
+                type="date"
+                aria-label="Filter Attendance Date"
+                value={historyDateFilter}
+                onChange={(e) => setHistoryDateFilter(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
+              />
+              {historyDateFilter && (
+                <button
+                  type="button"
+                  onClick={() => setHistoryDateFilter('')}
+                  className="px-2 py-1 text-[11px] font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-md cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <span className="text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg">
+              {filteredRecords.length} {filteredRecords.length === 1 ? 'Record' : 'Records'}
+            </span>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -1190,8 +1261,8 @@ export default function AttendanceManager({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {records.length > 0 ? (
-                records.map((rec) => (
+              {filteredRecords.length > 0 ? (
+                filteredRecords.map((rec) => (
                   <tr key={rec.id} className="hover:bg-slate-50">
                     <td className="p-3 font-semibold text-slate-800 whitespace-nowrap">
                       <div>{rec.date}</div>

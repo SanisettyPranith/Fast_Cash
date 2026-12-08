@@ -10,10 +10,14 @@ import {
   removeLocalPendingDraft,
   setTransactionSettlement,
   formatTimestampIST,
+  getBackdateApprovals,
+  approveBackdateRequest,
+  rejectBackdateRequest,
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import { computeCashLedgerSummary } from './CashManager';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
+import BankSelectWithAdd from './BankSelectWithAdd';
 
 const EMPTY_LIST = [];
 
@@ -28,6 +32,8 @@ export default function TransactionsTable({
   reloadData, 
   directory = EMPTY_LIST,
   platformCharges = EMPTY_LIST,
+  banks = EMPTY_LIST,
+  onBankAdded,
   resumeRequest = null,
   onClearResumeRequest,
   onDraftsChanged,
@@ -54,8 +60,12 @@ export default function TransactionsTable({
   }, [role, todayStr]);
   const [entryDate, setEntryDate] = useState(todayStr);
   const [unlockBackdate, setUnlockBackdate] = useState(false);
+  const [backdateRequestSent, setBackdateRequestSent] = useState(false);
   const [backdateApprovalId, setBackdateApprovalId] = useState(null);
   const [teamLeadBackdateReason, setTeamLeadBackdateReason] = useState('');
+  const [pendingSwipeBackdates, setPendingSwipeBackdates] = useState([]);
+  const [backdateBusyId, setBackdateBusyId] = useState(null);
+  const [backdateReviewError, setBackdateReviewError] = useState('');
 
   // Dynamic staff members based strictly on staff created in Staff Manager for this branch + current logged-in user
   const branchStaffOptions = useMemo(() => {
@@ -132,6 +142,40 @@ export default function TransactionsTable({
     return { count, volume, profit };
   }, [filteredTransactions]);
 
+  const c2cStats = useMemo(() => {
+    const cleanUser = (currentUser || '').trim().toLowerCase();
+    const cleanLogin = (loginUsername || '').trim().toLowerCase();
+    const list = (cardToCardPayments || []).filter((item) => {
+      if (role === 'staff' && (cleanUser || cleanLogin)) {
+        const staffName = String(item.staff_name || '').trim().toLowerCase();
+        const creator = String(item.created_by_username || '').trim().toLowerCase();
+        if (staffName !== cleanUser && creator !== cleanLogin && staffName !== cleanLogin) {
+          return false;
+        }
+      }
+      if (selectedDate) return String(item.date || '').slice(0, 10) === selectedDate;
+      if (selectedYear !== 'ALL' && item.date) {
+        return String(item.date).split('-')[0] === selectedYear;
+      }
+      return true;
+    });
+    const byStaff = {};
+    let volume = 0;
+    list.forEach((item) => {
+      const amt = Number(item.principal_amount || 0);
+      volume += amt;
+      const key = String(item.staff_name || item.created_by_username || 'Staff').trim().toUpperCase();
+      if (!byStaff[key]) byStaff[key] = { staff: key, count: 0, volume: 0 };
+      byStaff[key].count += 1;
+      byStaff[key].volume += amt;
+    });
+    return {
+      count: list.length,
+      volume,
+      staffRows: Object.values(byStaff).sort((a, b) => b.volume - a.volume),
+    };
+  }, [cardToCardPayments, role, currentUser, loginUsername, selectedDate, selectedYear]);
+
   // Form state fields
   const [clientName, setClientName] = useState(() => (currentUser || '').trim() || branchStaffOptions[0] || '');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -172,11 +216,13 @@ export default function TransactionsTable({
   const [mcAmount, setMcAmount] = useState('');
   const [mcGateway, setMcGateway] = useState(platformOptions[0] || 'N1 PAY');
   const [mcSubGateway, setMcSubGateway] = useState('');
+  const [mcCustRate, setMcCustRate] = useState('');
   const [mcError, setMcError] = useState('');
   const [editingSplitIdx, setEditingSplitIdx] = useState(null);
   const [editSplitAmount, setEditSplitAmount] = useState('');
   const [editSplitGateway, setEditSplitGateway] = useState('');
   const [editSplitSubGateway, setEditSplitSubGateway] = useState('');
+  const [editSplitCustRate, setEditSplitCustRate] = useState('');
   const [editSplitLast4, setEditSplitLast4] = useState('');
   const [editSplitBank, setEditSplitBank] = useState('');
   const [editSplitNetwork, setEditSplitNetwork] = useState('RUPAY');
@@ -344,6 +390,19 @@ export default function TransactionsTable({
       setPrincipalAmount(String(nextTotal));
     }
     const gw = String(mcGateway || paymentMode || 'BANKPAY').trim().toUpperCase();
+    const resolvedRateRaw = mcCustRate !== '' ? parseFloat(mcCustRate) : parseFloat(customerChargesRate);
+    const effCustRate = !isNaN(resolvedRateRaw) && resolvedRateRaw >= 0 ? resolvedRateRaw : 0;
+    const custChargeAmt = Number(((amt * effCustRate) / 100).toFixed(2));
+    const resolvedSub =
+      mcSubGateway ||
+      (() => {
+        const gwObj = (platformCharges || []).find(
+          (p) => String(p.name).trim().toUpperCase() === gw
+        );
+        return gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0
+          ? gwObj.sub_gateways[0].name
+          : subGateway || '';
+      })();
     const newCardSplit = {
       id: Date.now() + swipeSplits.length,
       card_last4: cleanL4,
@@ -351,7 +410,9 @@ export default function TransactionsTable({
       network: mcNetwork || 'RUPAY',
       card_variant: String(mcVariant || '').trim(),
       gateway: gw,
-      sub_gateway: mcSubGateway || subGateway || '',
+      sub_gateway: resolvedSub,
+      cust_rate: Number(effCustRate.toFixed(2)),
+      cust_charge: custChargeAmt,
       amount: Number(amt.toFixed(2)),
       date: todayStr || new Date().toISOString().split('T')[0],
     };
@@ -359,6 +420,7 @@ export default function TransactionsTable({
     setSwipeSplits(nextSplits);
     setMcLast4('');
     setMcVariant('');
+    setMcCustRate('');
     const effectiveTarget = isAutoPrincipal ? nextTotal : currentPrincipal;
     const nextRem = Math.max(0, Number((effectiveTarget - nextTotal).toFixed(2)));
     setMcAmount(nextRem > 0 ? String(nextRem) : '');
@@ -371,6 +433,7 @@ export default function TransactionsTable({
     setEditSplitAmount(String(sp.amount ?? ''));
     setEditSplitGateway(String(sp.gateway || paymentMode || 'N1 PAY').trim().toUpperCase());
     setEditSplitSubGateway(sp.sub_gateway || '');
+    setEditSplitCustRate(sp.cust_rate !== undefined && sp.cust_rate !== null ? String(sp.cust_rate) : '');
     setEditSplitLast4(sp.card_last4 || '');
     setEditSplitBank(sp.bank_issuer || 'HDFC');
     setEditSplitNetwork(sp.network || 'RUPAY');
@@ -405,11 +468,15 @@ export default function TransactionsTable({
     setSwipeSplits((prev) =>
       prev.map((sp, i) => {
         if (i !== idx) return sp;
+        const rateParsed = editSplitCustRate !== '' ? parseFloat(editSplitCustRate) : parseFloat(customerChargesRate);
+        const effRate = !isNaN(rateParsed) && rateParsed >= 0 ? rateParsed : (Number(sp.cust_rate) || 0);
         const updated = {
           ...sp,
           amount: Number(newAmt.toFixed(2)),
           gateway: String(editSplitGateway || sp.gateway || paymentMode || 'N1 PAY').trim().toUpperCase(),
           sub_gateway: editSplitSubGateway || '',
+          cust_rate: Number(effRate.toFixed(2)),
+          cust_charge: Number(((newAmt * effRate) / 100).toFixed(2)),
         };
         if (cardMode === 'multiple' || sp.card_last4 || editSplitLast4) {
           updated.card_last4 = String(editSplitLast4 || sp.card_last4 || '').replace(/\D/g, '').slice(-4);
@@ -879,22 +946,42 @@ export default function TransactionsTable({
     const principal = parseFloat(principalAmount) || 0;
     const rawRate = String(customerChargesRate ?? '').trim();
     const hasCustRate = rawRate !== '' && !isNaN(parseFloat(rawRate));
-    const custRate = hasCustRate ? parseFloat(rawRate) : 0;
+    const baseCustRate = hasCustRate ? parseFloat(rawRate) : 0;
     const origRate = parseFloat(originalChargesRate) || 0;
 
-    // Customer Amount is only computed after BOTH Principal and Customer Charges (%) are entered
-    if (principal > 0 && hasCustRate) {
-      const calcCustAmount = principal - (principal * (custRate / 100));
+    const multiCardExplicitCustSum =
+      cardMode === 'multiple' && Array.isArray(swipeSplits) && swipeSplits.length > 0
+        ? swipeSplits.reduce((acc, s) => {
+            const amt = Number(s.amount || 0);
+            const spRate = s.cust_rate !== undefined && s.cust_rate !== null && s.cust_rate !== ''
+              ? Number(s.cust_rate)
+              : baseCustRate;
+            return acc + (amt * spRate) / 100;
+          }, 0)
+        : null;
+
+    const hasPerCardRates =
+      cardMode === 'multiple' &&
+      Array.isArray(swipeSplits) &&
+      swipeSplits.some((s) => s.cust_rate !== undefined && s.cust_rate !== null && Number(s.cust_rate) > 0);
+
+    if (principal > 0 && (hasCustRate || hasPerCardRates)) {
+      let totalChargeAmt = principal * (baseCustRate / 100);
+      if (hasPerCardRates && multiCardExplicitCustSum !== null) {
+        const coveredAmt = swipeSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+        const uncoveredAmt = Math.max(0, principal - coveredAmt);
+        totalChargeAmt = multiCardExplicitCustSum + uncoveredAmt * (baseCustRate / 100);
+      }
+      const calcCustAmount = principal - totalChargeAmt;
       setCustomerAmount(calcCustAmount.toFixed(2));
+      const effCustRate = principal > 0 ? (totalChargeAmt / principal) * 100 : baseCustRate;
+      const calcGrossProfit = principal * ((effCustRate - origRate) / 100);
+      setGrossProfit(calcGrossProfit.toFixed(2));
     } else {
       setCustomerAmount('');
+      setGrossProfit('0.00');
     }
 
-    // Gross Spread Profit = Principal * ((Customer Charges % - Original Charges %) / 100)
-    const calcGrossProfit = principal > 0 && hasCustRate ? principal * ((custRate - origRate) / 100) : 0;
-    setGrossProfit(principal > 0 && hasCustRate ? calcGrossProfit.toFixed(2) : '0.00');
-
-    // Look up IMPS / Platform Charge configured by Admin
     let chargeDeduction = 0;
     if (selectedGatewayObj) {
       const pmUpper = String(payoutDest || '').trim().toUpperCase();
@@ -913,10 +1000,21 @@ export default function TransactionsTable({
     }
     setDeductedCharge(principal > 0 ? chargeDeduction.toFixed(2) : '0.00');
 
-    // Net Profit Made = Gross Spread Profit - Platform Charge
-    const calcNetProfit = calcGrossProfit - chargeDeduction;
+    const grossVal =
+      principal > 0 && (hasCustRate || hasPerCardRates)
+        ? (() => {
+            if (hasPerCardRates && multiCardExplicitCustSum !== null) {
+              const coveredAmt = swipeSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+              const uncoveredAmt = Math.max(0, principal - coveredAmt);
+              const totalChg = multiCardExplicitCustSum + uncoveredAmt * (baseCustRate / 100);
+              return principal * ((((totalChg / principal) * 100) - origRate) / 100);
+            }
+            return principal * ((baseCustRate - origRate) / 100);
+          })()
+        : 0;
+    const calcNetProfit = grossVal - chargeDeduction;
     setProfitMade(principal > 0 ? calcNetProfit.toFixed(2) : '0.00');
-  }, [principalAmount, customerChargesRate, originalChargesRate, selectedGatewayObj, payoutDest]);
+  }, [principalAmount, customerChargesRate, originalChargesRate, selectedGatewayObj, payoutDest, cardMode, swipeSplits]);
 
   // Reset all form inputs to clean defaults
   const resetForm = () => {
@@ -937,6 +1035,9 @@ export default function TransactionsTable({
         ? defaultGwObj.sub_gateways[0]
         : null;
     setSubGateway(defaultSub ? defaultSub.name : '');
+    setMcGateway(defaultGw);
+    setMcSubGateway(defaultSub ? defaultSub.name : '');
+    setMcCustRate('');
     setOriginalChargesRate(
       defaultSub && defaultSub.charge_percent !== undefined ? String(defaultSub.charge_percent) : ''
     );
@@ -982,6 +1083,7 @@ export default function TransactionsTable({
     setSplitDraftAmount('');
     setEntryDate(todayStr);
     setUnlockBackdate(false);
+    setBackdateRequestSent(false);
     setBackdateApprovalId(null);
     setTeamLeadBackdateReason('');
     setClientName((currentUser || '').trim() || branchStaffOptions[0] || '');
@@ -1110,7 +1212,11 @@ export default function TransactionsTable({
         suppressLast4AutoFill: true,
         autoFilledPhoneKey: String(f.customerPhone || d.customer_phone || ''),
       };
-      setEntryDate(f.entryDate || todayStr);
+      const restoredDate = f.entryDate || todayStr;
+      const isBackdated = Boolean(f.unlockBackdate || (restoredDate && restoredDate < todayStr));
+      setEntryDate(restoredDate);
+      setUnlockBackdate(isBackdated);
+      setBackdateRequestSent(Boolean(f.backdateRequestSent || isBackdated));
       setClientName(f.clientName || d.staff_name || (currentUser || '').trim() || branchStaffOptions[0] || '');
       setCustomerPhone(f.customerPhone || d.customer_phone || '');
       setLast4Digits(f.last4Digits || '');
@@ -1135,6 +1241,7 @@ export default function TransactionsTable({
       setMcAmount(f.mcAmount || '');
       setMcGateway(f.mcGateway || f.paymentMode || platformOptions[0] || 'N1 PAY');
       setMcSubGateway(f.mcSubGateway || '');
+      setMcCustRate(f.mcCustRate || '');
       setSwipeMode(f.swipeMode || 'full');
       setSwipeSplits(Array.isArray(f.swipeSplits) ? f.swipeSplits : []);
       setSavedSwipedTotal(
@@ -1167,26 +1274,12 @@ export default function TransactionsTable({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumeRequest]);
 
-  // Auto-save Swipe draft continuously while modal is open for a new entry (power-cut recovery)
-  const autosaveTimerRef = useRef(null);
-  useEffect(() => {
-    if (!showModal || editingTx || !activeDraftKey) return;
-    const hasMeaningfulData = Boolean(
-      customerPhone ||
-        last4Digits ||
-        customerName ||
-        principalAmount ||
-        customerChargesRate ||
-        cardVariant ||
-        payoutDest ||
-        swipeSplits.length > 0 ||
-        payoutSplits.length > 0 ||
-        savedSwipeTxId
+  const buildSwipeDraftObject = (draftKeyVal, forceBackdateFlag = false) => {
+    const isBackdatedEntry = Boolean(
+      forceBackdateFlag || unlockBackdate || backdateRequestSent || (entryDate && entryDate < todayStr)
     );
-    if (!hasMeaningfulData) return;
-
-    const draftObj = {
-      draft_key: activeDraftKey,
+    return {
+      draft_key: draftKeyVal,
       branch: currentSheet,
       entry_type: 'SWIPE',
       staff_name: clientName,
@@ -1198,6 +1291,8 @@ export default function TransactionsTable({
       date: todayStr,
       form_data: {
         entryDate,
+        unlockBackdate: isBackdatedEntry,
+        backdateRequestSent: Boolean(forceBackdateFlag || backdateRequestSent),
         clientName,
         customerPhone,
         last4Digits,
@@ -1220,6 +1315,7 @@ export default function TransactionsTable({
         mcAmount,
         mcGateway,
         mcSubGateway,
+        mcCustRate,
         swipeMode,
         swipeSplits,
         swipeDraftAmount,
@@ -1233,6 +1329,29 @@ export default function TransactionsTable({
         walletCreditSummary,
       },
     };
+  };
+
+  const autosaveTimerRef = useRef(null);
+  useEffect(() => {
+    if (!showModal || editingTx || !activeDraftKey) return;
+    const hasMeaningfulData = Boolean(
+      customerPhone ||
+        last4Digits ||
+        customerName ||
+        principalAmount ||
+        customerChargesRate ||
+        cardVariant ||
+        payoutDest ||
+        swipeSplits.length > 0 ||
+        payoutSplits.length > 0 ||
+        savedSwipeTxId ||
+        unlockBackdate ||
+        backdateRequestSent ||
+        (entryDate && entryDate < todayStr)
+    );
+    if (!hasMeaningfulData) return;
+
+    const draftObj = buildSwipeDraftObject(activeDraftKey);
 
     saveLocalPendingDraft(draftObj);
     if (typeof onDraftsChanged === 'function') onDraftsChanged();
@@ -1290,8 +1409,77 @@ export default function TransactionsTable({
     splitDraftAmount,
     savedSwipeTxId,
     walletCreditSummary,
+    unlockBackdate,
+    backdateRequestSent,
     onDraftsChanged,
   ]);
+
+  const loadPendingBackdateApprovals = async () => {
+    if (role !== 'team_lead' && role !== 'admin') {
+      setPendingSwipeBackdates([]);
+      return;
+    }
+    try {
+      const res = await getBackdateApprovals({
+        branch: currentSheet,
+        status: 'PENDING',
+      });
+      if (Array.isArray(res?.data)) {
+        setPendingSwipeBackdates(res.data);
+      }
+    } catch {
+      setPendingSwipeBackdates([]);
+    }
+  };
+
+  useEffect(() => {
+    loadPendingBackdateApprovals();
+  }, [currentSheet, role, transactions]);
+
+  const handleBackdateRequestSent = async () => {
+    setBackdateRequestSent(true);
+    const draftKeyVal =
+      activeDraftKey ||
+      `swipe_${currentSheet}_${String(loginUsername || currentUser || role || 'user').trim().toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now()}`;
+    if (!activeDraftKey) setActiveDraftKey(draftKeyVal);
+    const draftObj = buildSwipeDraftObject(draftKeyVal, true);
+    saveLocalPendingDraft(draftObj);
+    if (typeof onDraftsChanged === 'function') onDraftsChanged();
+    try {
+      await autosavePendingDraft(draftObj);
+    } catch {
+      saveLocalPendingDraft(draftObj);
+    }
+    if (typeof reloadData === 'function') await reloadData();
+  };
+
+  const handleInlineApproveBackdate = async (id) => {
+    setBackdateBusyId(id);
+    setBackdateReviewError('');
+    try {
+      await approveBackdateRequest(id);
+      await loadPendingBackdateApprovals();
+      if (typeof reloadData === 'function') await reloadData();
+    } catch (err) {
+      setBackdateReviewError(err?.response?.data?.detail || 'Could not approve backdated request.');
+    } finally {
+      setBackdateBusyId(null);
+    }
+  };
+
+  const handleInlineRejectBackdate = async (id) => {
+    setBackdateBusyId(id);
+    setBackdateReviewError('');
+    try {
+      await rejectBackdateRequest(id, 'Rejected by reviewer');
+      await loadPendingBackdateApprovals();
+      if (typeof reloadData === 'function') await reloadData();
+    } catch (err) {
+      setBackdateReviewError(err?.response?.data?.detail || 'Could not reject backdated request.');
+    } finally {
+      setBackdateBusyId(null);
+    }
+  };
 
   const openPendingPayModal = (tx) => {
     const rem = Number(tx.pending_customer_payout || 0);
@@ -1346,10 +1534,11 @@ export default function TransactionsTable({
 
   const handleCloseModal = () => {
     const keyToDiscard = activeDraftKey;
+    const keepForPendingApproval = Boolean(backdateRequestSent || (entryDate && entryDate < todayStr));
     resetForm();
     setActiveDraftKey('');
     setShowModal(false);
-    if (keyToDiscard) {
+    if (keyToDiscard && !keepForPendingApproval) {
       clearDraftByKey(keyToDiscard);
     }
   };
@@ -1357,10 +1546,21 @@ export default function TransactionsTable({
   const buildBaseTransactionPayload = (overrideSplits = null) => {
     const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
     const principalVal = parseFloat(principalAmount) || 0;
-    const rateVal = parseFloat(customerChargesRate) || 0;
-    const computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
     const activeSplits = Array.isArray(overrideSplits) ? overrideSplits : swipeSplits;
     const multiCardMode = cardMode === 'multiple' && activeSplits.length > 0;
+    const baseRate = parseFloat(customerChargesRate) || 0;
+    let rateVal = baseRate;
+    let computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
+    if (multiCardMode && activeSplits.some((s) => Number(s.cust_rate) > 0)) {
+      const chargeSum = activeSplits.reduce(
+        (acc, s) => acc + ((Number(s.amount || 0) * Number(s.cust_rate ?? baseRate)) / 100),
+        0
+      );
+      if (principalVal > 0) {
+        rateVal = Number(((chargeSum / principalVal) * 100).toFixed(2));
+        computedSourceId = customerAmount || Number((principalVal - chargeSum).toFixed(2)).toFixed(2);
+      }
+    }
     const derivedBankIssuer = multiCardMode
       ? Array.from(new Set(activeSplits.map((s) => String(s.bank_issuer || '').trim().toUpperCase()).filter(Boolean))).join(', ')
       : bankIssuer;
@@ -1563,6 +1763,8 @@ export default function TransactionsTable({
       if (cardMode === 'multiple') {
         const mcAmt = parseFloat(mcAmount);
         if (effectiveSplits.length === 0 && mcAmt > 0 && String(mcLast4 || '').trim().length === 4 && mcBank) {
+          const fallbackRate = mcCustRate !== '' ? parseFloat(mcCustRate) : (parseFloat(customerChargesRate) || 0);
+          const resolvedRate = !isNaN(fallbackRate) ? fallbackRate : 0;
           effectiveSplits = [
             {
               id: Date.now(),
@@ -1572,6 +1774,8 @@ export default function TransactionsTable({
               card_variant: String(mcVariant || '').trim(),
               gateway: String(mcGateway || paymentMode || 'BANKPAY').trim().toUpperCase(),
               sub_gateway: mcSubGateway || subGateway || '',
+              cust_rate: Number(resolvedRate.toFixed(2)),
+              cust_charge: Number(((mcAmt * resolvedRate) / 100).toFixed(2)),
               amount: Number(mcAmt.toFixed(2)),
               date: todayStr || new Date().toISOString().split('T')[0],
             },
@@ -1753,6 +1957,7 @@ export default function TransactionsTable({
         mcAmount,
         mcGateway,
         mcSubGateway,
+        mcCustRate,
         swipeMode,
         swipeSplits,
         swipeDraftAmount,
@@ -1798,11 +2003,15 @@ export default function TransactionsTable({
       alert('Please select a platform or website.');
       return;
     }
-    if (!editingTx && String(customerChargesRate ?? '').trim() === '') {
+    const hasPerCardRate =
+      cardMode === 'multiple' &&
+      Array.isArray(swipeSplits) &&
+      swipeSplits.some((s) => s.cust_rate !== undefined && s.cust_rate !== null && Number(s.cust_rate) > 0);
+    if (!editingTx && String(customerChargesRate ?? '').trim() === '' && !hasPerCardRate) {
       alert('Please enter Customer Charges (%) to calculate Customer Amount.');
       return;
     }
-    if (editingTx && canUnlockCustomerPayout && String(customerChargesRate ?? '').trim() === '') {
+    if (editingTx && canUnlockCustomerPayout && String(customerChargesRate ?? '').trim() === '' && !hasPerCardRate) {
       alert('Please enter Customer Charges (%) to calculate Customer Amount.');
       return;
     }
@@ -2317,9 +2526,25 @@ export default function TransactionsTable({
               {monthStats.count} {monthStats.count === 1 ? 'Record' : 'Records'}
             </span>
             <span className="text-slate-600">• Volume: <strong className="text-slate-900">₹{monthStats.volume.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            {c2cStats.count > 0 && (
+              <span
+                className="font-bold text-purple-800 bg-purple-50 border border-purple-200 px-2.5 py-0.5 rounded-md shadow-2xs"
+                title={c2cStats.staffRows.map((r) => `${r.staff}: ${r.count} (₹${r.volume.toLocaleString('en-IN')})`).join(' | ')}
+              >
+                C2C: {c2cStats.count} • ₹{c2cStats.volume.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {c2cStats.staffRows.slice(0, 4).map((sr) => (
+              <span
+                key={sr.staff}
+                className="text-[11px] font-bold text-slate-700 bg-white border border-purple-200 px-2 py-0.5 rounded-md"
+              >
+                {sr.staff} C2C: {sr.count} (₹{sr.volume.toLocaleString('en-IN')})
+              </span>
+            ))}
             {(role === 'team_lead' || role === 'staff') && filteredTransactions.length > 0 && (
               <button
                 onClick={handleDownloadCSV}
@@ -2329,6 +2554,68 @@ export default function TransactionsTable({
                 <span>Download CSV</span>
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {(role === 'team_lead' || role === 'admin') && pendingSwipeBackdates.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-extrabold text-amber-950">
+                Pending Backdated Entry Permission Requests ({pendingSwipeBackdates.length})
+              </h4>
+              <p className="text-xs text-amber-800">
+                Approve or reject staff past-date entry requests for {currentSheet}.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadPendingBackdateApprovals}
+              className="px-2.5 py-1 bg-white border border-amber-300 rounded-lg text-xs font-bold text-amber-900 cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
+          {backdateReviewError && (
+            <div className="bg-rose-50 border border-rose-300 text-rose-700 text-xs font-bold rounded-lg px-3 py-2">
+              {backdateReviewError}
+            </div>
+          )}
+          <div className="space-y-2">
+            {pendingSwipeBackdates.map((req) => (
+              <div
+                key={req.id}
+                className="bg-white border border-amber-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="text-xs">
+                  <span className="font-extrabold text-slate-900">{req.requested_by}</span>{' '}
+                  <span className="text-slate-600">requested</span>{' '}
+                  <span className="font-mono font-bold text-indigo-700">{req.entry_type}</span>{' '}
+                  <span className="text-slate-600">for</span>{' '}
+                  <span className="font-mono font-bold text-rose-700">{req.target_date}</span>
+                  {req.reason && <span className="text-slate-500"> &bull; {req.reason}</span>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={backdateBusyId === req.id}
+                    onClick={() => handleInlineApproveBackdate(req.id)}
+                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    disabled={backdateBusyId === req.id}
+                    onClick={() => handleInlineRejectBackdate(req.id)}
+                    className="px-3 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -2344,9 +2631,9 @@ export default function TransactionsTable({
               <th className="p-3">Customer Amt</th>
               <th className="p-3">Gateway / Sub-Gateway</th>
               <th className="p-3">Principal</th>
-              <th className="p-3">Cust Chrg (%)</th>
-              <th className="p-3">Our Chrg (%)</th>
-              {isAdmin && <th className="p-3">Profit (₹)</th>}
+              <th className="p-3 min-w-[120px] whitespace-nowrap">Cust Chrg (%)</th>
+              <th className="p-3 min-w-[115px] whitespace-nowrap">Our Chrg (%)</th>
+              {isAdmin && <th className="p-3 whitespace-nowrap">Profit (₹)</th>}
               <th className="p-3">Bank / Network</th>
               <th className="p-3">Payment Method</th>
               <th className="p-3">Card Verification</th>
@@ -2668,6 +2955,7 @@ export default function TransactionsTable({
                   summary={`Credit Swipe ₹${principalAmount || 0} (${customerName || 'Customer'})`}
                   onApprovalReady={setBackdateApprovalId}
                   onTeamLeadReasonChange={setTeamLeadBackdateReason}
+                  onRequestSent={handleBackdateRequestSent}
                 />
 
                 {/* PRIORITY ROW: Customer Mobile Number & Customer Full Name */}
@@ -2819,9 +3107,8 @@ export default function TransactionsTable({
                   </p>
                 </div>
 
-                {/* Customer Charges (%) - Mandatory for All */}
-                <div className={isAdmin ? '' : 'md:col-span-2'}>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1">
+                <div className={isAdmin ? 'min-w-[190px]' : 'md:col-span-2 min-w-[210px]'}>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 mb-1 whitespace-nowrap">
                     Customer Charges (%) <span className="text-rose-600 font-black">*</span>
                   </label>
                   <input
@@ -2831,7 +3118,7 @@ export default function TransactionsTable({
                     onChange={(e) => setCustomerChargesRate(e.target.value)}
                     onWheel={(e) => e.currentTarget.blur()}
                     placeholder="e.g. 1.50"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     required
                   />
                 </div>
@@ -2979,7 +3266,16 @@ export default function TransactionsTable({
                           setSwipeMode('partial');
                           setMcError('');
                           setEditingSplitIdx(null);
-                          if (!mcGateway) setMcGateway(paymentMode || 'N1 PAY');
+                          const targetGw = mcGateway || paymentMode || 'N1 PAY';
+                          if (!mcGateway) setMcGateway(targetGw);
+                          if (!mcSubGateway) {
+                            const gwObj = (platformCharges || []).find(
+                              (p) => String(p.name).trim().toUpperCase() === String(targetGw).trim().toUpperCase()
+                            );
+                            if (gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0) {
+                              setMcSubGateway(gwObj.sub_gateways[0].name);
+                            }
+                          }
                         }}
                         disabled={!editingTx && Boolean(savedSwipeTxId)}
                         className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
@@ -3028,34 +3324,25 @@ export default function TransactionsTable({
                         <label htmlFor="swipeBankIssuerSelect" className="block text-xs font-bold uppercase text-indigo-950 mb-1">
                           Bank Issuer *
                         </label>
-                        <select
+                        <BankSelectWithAdd
                           id="swipeBankIssuerSelect"
-                          aria-label="Bank Issuer"
+                          ariaLabel="Bank Issuer"
                           value={bankIssuer}
-                          onChange={(e) => handleBankIssuerChange(e.target.value)}
-                          className={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 font-semibold ${
+                          onChange={handleBankIssuerChange}
+                          banks={banks}
+                          onBankAdded={onBankAdded}
+                          placeholder="-- Select Bank --"
+                          extraOptions={
+                            !editingTx && (last4Digits || knownCustomerCards.length > 0 || isAddingNewCard)
+                              ? [{ value: '__ADD_NEW_CARD__', label: '+ Add New Card' }]
+                              : []
+                          }
+                          selectClassName={`w-full px-3 py-2 border rounded-lg text-sm bg-white focus:ring-2 font-semibold ${
                             bankIssuerError
                               ? 'border-red-500 text-red-700 focus:ring-red-400'
                               : 'border-indigo-200 focus:ring-indigo-500'
                           }`}
-                          required
-                        >
-                          <option value="">-- Select Bank --</option>
-                          {!editingTx && (last4Digits || knownCustomerCards.length > 0 || isAddingNewCard) && (
-                            <option value="__ADD_NEW_CARD__">+ Add New Card</option>
-                          )}
-                          <option value="HDFC">HDFC</option>
-                          <option value="SBI">SBI</option>
-                          <option value="ICICI">ICICI</option>
-                          <option value="AXIS">AXIS</option>
-                          <option value="KOTAK">KOTAK</option>
-                          <option value="RBL">RBL</option>
-                          <option value="YES">YES</option>
-                          <option value="INDUSIND">INDUSIND</option>
-                          <option value="FEDERAL">FEDERAL</option>
-                          <option value="IDFC FIRST">IDFC FIRST</option>
-                          <option value="OTHER">OTHER</option>
-                        </select>
+                        />
                       </div>
 
                       <div>
@@ -3165,7 +3452,7 @@ export default function TransactionsTable({
                       )}
 
                       {(editingTx || !canUnlockCustomerPayout) && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-2 items-end bg-purple-50/50 border border-purple-100 rounded-xl p-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end bg-purple-50/50 border border-purple-100 rounded-xl p-3">
                           <div>
                             <label htmlFor="multiCardLast4Input" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
                               Card Last 4 Digits *
@@ -3186,25 +3473,15 @@ export default function TransactionsTable({
                             <label htmlFor="multiCardBankSelect" className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
                               Bank Issuer *
                             </label>
-                            <select
+                            <BankSelectWithAdd
                               id="multiCardBankSelect"
-                              aria-label="Multi Card Bank Issuer"
+                              ariaLabel="Multi Card Bank Issuer"
                               value={mcBank}
-                              onChange={(e) => setMcBank(e.target.value)}
-                              className="w-full px-2.5 py-2 border border-indigo-200 rounded-lg text-xs font-bold bg-white"
-                            >
-                              <option value="HDFC">HDFC</option>
-                              <option value="SBI">SBI</option>
-                              <option value="ICICI">ICICI</option>
-                              <option value="AXIS">AXIS</option>
-                              <option value="KOTAK">KOTAK</option>
-                              <option value="RBL">RBL</option>
-                              <option value="YES">YES</option>
-                              <option value="INDUSIND">INDUSIND</option>
-                              <option value="FEDERAL">FEDERAL</option>
-                              <option value="IDFC FIRST">IDFC FIRST</option>
-                              <option value="OTHER">OTHER</option>
-                            </select>
+                              onChange={setMcBank}
+                              banks={banks}
+                              onBankAdded={onBankAdded}
+                              selectClassName="w-full px-2.5 py-2 border border-indigo-200 rounded-lg text-xs font-bold bg-white"
+                            />
                           </div>
 
                           <div>
@@ -3260,6 +3537,52 @@ export default function TransactionsTable({
                                 <option key={gw} value={gw}>{gw}</option>
                               ))}
                             </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                              Sub-Gateway
+                            </label>
+                            {(() => {
+                              const gwObj = (platformCharges || []).find(
+                                (p) => String(p.name).trim().toUpperCase() === String(mcGateway).trim().toUpperCase()
+                              );
+                              const subs = gwObj && Array.isArray(gwObj.sub_gateways) ? gwObj.sub_gateways : [];
+                              return (
+                                <select
+                                  aria-label="Multi Card Sub-Gateway"
+                                  value={mcSubGateway}
+                                  onChange={(e) => setMcSubGateway(e.target.value)}
+                                  disabled={subs.length === 0}
+                                  className="w-full px-2 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white disabled:bg-slate-100"
+                                >
+                                  {subs.length > 0 ? (
+                                    subs.map((sg) => (
+                                      <option key={sg.name} value={sg.name}>
+                                        {sg.name} ({sg.charge_percent}%)
+                                      </option>
+                                    ))
+                                  ) : (
+                                    <option value="">Default Rate</option>
+                                  )}
+                                </select>
+                              );
+                            })()}
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                              Cust Chrg (%)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              aria-label="Multi Card Cust Chrg (%)"
+                              value={mcCustRate}
+                              onChange={(e) => setMcCustRate(e.target.value)}
+                              placeholder={customerChargesRate ? `Auto (${customerChargesRate}%)` : 'e.g. 2.00'}
+                              className="w-full px-2.5 py-2 border border-indigo-200 rounded-lg text-xs font-bold bg-white"
+                            />
                           </div>
 
                           <div>
@@ -3478,24 +3801,16 @@ export default function TransactionsTable({
                                         placeholder="Last 4"
                                         className="w-16 px-2 py-1 border border-slate-300 rounded text-xs font-mono font-bold bg-white"
                                       />
-                                      <select
-                                        aria-label="Edit Split Bank"
-                                        value={editSplitBank}
-                                        onChange={(e) => setEditSplitBank(e.target.value)}
-                                        className="px-2 py-1 border border-slate-300 rounded text-xs font-bold bg-white"
-                                      >
-                                        <option value="HDFC">HDFC</option>
-                                        <option value="SBI">SBI</option>
-                                        <option value="ICICI">ICICI</option>
-                                        <option value="AXIS">AXIS</option>
-                                        <option value="KOTAK">KOTAK</option>
-                                        <option value="RBL">RBL</option>
-                                        <option value="YES">YES</option>
-                                        <option value="INDUSIND">INDUSIND</option>
-                                        <option value="FEDERAL">FEDERAL</option>
-                                        <option value="IDFC FIRST">IDFC FIRST</option>
-                                        <option value="OTHER">OTHER</option>
-                                      </select>
+                                      <div className="min-w-[160px]">
+                                        <BankSelectWithAdd
+                                          ariaLabel="Edit Split Bank"
+                                          value={editSplitBank}
+                                          onChange={setEditSplitBank}
+                                          banks={banks}
+                                          onBankAdded={onBankAdded}
+                                          selectClassName="px-2 py-1 border border-slate-300 rounded text-xs font-bold bg-white"
+                                        />
+                                      </div>
                                       <input
                                         type="text"
                                         aria-label="Edit Split Card Variant"
@@ -3509,13 +3824,58 @@ export default function TransactionsTable({
                                   <select
                                     aria-label="Edit Split Gateway"
                                     value={editSplitGateway}
-                                    onChange={(e) => setEditSplitGateway(e.target.value)}
+                                    onChange={(e) => {
+                                      const nextGw = e.target.value;
+                                      setEditSplitGateway(nextGw);
+                                      const gwObj = (platformCharges || []).find(
+                                        (p) => String(p.name).trim().toUpperCase() === String(nextGw).trim().toUpperCase()
+                                      );
+                                      setEditSplitSubGateway(
+                                        gwObj && Array.isArray(gwObj.sub_gateways) && gwObj.sub_gateways.length > 0
+                                          ? gwObj.sub_gateways[0].name
+                                          : ''
+                                      );
+                                    }}
                                     className="px-2 py-1 border border-slate-300 rounded text-xs font-bold bg-white"
                                   >
                                     {platformOptions.map((gw) => (
                                       <option key={gw} value={gw}>{gw}</option>
                                     ))}
                                   </select>
+                                  {(() => {
+                                    const gwObj = (platformCharges || []).find(
+                                      (p) => String(p.name).trim().toUpperCase() === String(editSplitGateway).trim().toUpperCase()
+                                    );
+                                    const subs = gwObj && Array.isArray(gwObj.sub_gateways) ? gwObj.sub_gateways : [];
+                                    return (
+                                      <select
+                                        aria-label="Edit Split Sub-Gateway"
+                                        value={editSplitSubGateway}
+                                        onChange={(e) => setEditSplitSubGateway(e.target.value)}
+                                        disabled={subs.length === 0}
+                                        className="px-2 py-1 border border-slate-300 rounded text-xs font-semibold bg-white disabled:bg-slate-100"
+                                      >
+                                        {subs.length > 0 ? (
+                                          subs.map((sg) => (
+                                            <option key={sg.name} value={sg.name}>
+                                              {sg.name} ({sg.charge_percent}%)
+                                            </option>
+                                          ))
+                                        ) : (
+                                          <option value="">Default Rate</option>
+                                        )}
+                                      </select>
+                                    );
+                                  })()}
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    aria-label="Edit Split Cust Chrg (%)"
+                                    value={editSplitCustRate}
+                                    onChange={(e) => setEditSplitCustRate(e.target.value)}
+                                    placeholder="Cust %"
+                                    className="w-20 px-2 py-1 border border-slate-300 rounded text-xs font-bold bg-white"
+                                  />
                                   <input
                                     type="number"
                                     step="0.01"
@@ -3547,6 +3907,9 @@ export default function TransactionsTable({
                                       ? `${sw.bank_issuer || 'CARD'} [${sw.card_last4}]${sw.card_variant ? ` (${sw.card_variant})` : ''} — `
                                       : ''}
                                     Swiped ₹{Number(sw.amount).toLocaleString('en-IN')} via {sw.gateway}{sw.sub_gateway ? ` (${sw.sub_gateway})` : ''}
+                                    {sw.cust_rate !== undefined && sw.cust_rate !== null && Number(sw.cust_rate) > 0
+                                      ? ` • Cust: ${Number(sw.cust_rate).toFixed(2)}% (₹${Number(sw.cust_charge || ((Number(sw.amount || 0) * Number(sw.cust_rate)) / 100)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`
+                                      : ''}
                                   </span>
                                   {(editingTx || !canUnlockCustomerPayout) && (
                                     <div className="flex items-center space-x-2">

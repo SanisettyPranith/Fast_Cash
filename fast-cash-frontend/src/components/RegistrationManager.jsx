@@ -6,6 +6,7 @@ import {
   deleteRegistration,
   resolveMediaUrl,
 } from '../api';
+import BankSelectWithAdd from './BankSelectWithAdd';
 
 const BANK_OPTIONS = [
   'HDFC',
@@ -34,6 +35,8 @@ export default function RegistrationManager({
   activeBranch = 'Vijayawada',
   role = 'staff',
   currentUser = 'Staff',
+  banks = EMPTY_LIST,
+  onBankAdded,
   reloadData,
 }) {
   const isAdmin = (role || '').toLowerCase() === 'admin';
@@ -586,18 +589,14 @@ export default function RegistrationManager({
                   <label htmlFor="reg-bank-select" className="block text-xs font-bold uppercase text-slate-600 mb-1">
                     Bank Name *
                   </label>
-                  <select
-                    id="reg-bank-select"
+                  <BankSelectWithAdd
+                    ariaLabel="Primary Bank Name"
                     value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold"
-                  >
-                    {BANK_OPTIONS.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setBankName}
+                    banks={banks}
+                    onBankAdded={onBankAdded}
+                    selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold"
+                  />
                 </div>
 
                 <div>
@@ -796,18 +795,14 @@ export default function RegistrationManager({
                 <label htmlFor="newcard-bank-select" className="block text-xs font-bold uppercase text-slate-700 mb-1">
                   New Card Bank *
                 </label>
-                <select
-                  id="newcard-bank-select"
+                <BankSelectWithAdd
+                  ariaLabel="New Card Bank"
                   value={newCardBank}
-                  onChange={(e) => setNewCardBank(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold"
-                >
-                  {BANK_OPTIONS.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setNewCardBank}
+                  banks={banks}
+                  onBankAdded={onBankAdded}
+                  selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold"
+                />
               </div>
 
               <div>

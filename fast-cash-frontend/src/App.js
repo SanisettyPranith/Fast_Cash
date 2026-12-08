@@ -32,6 +32,8 @@ import {
   getPendingDrafts,
   getMyPermissions,
   getSalaryPayouts,
+  getBackdateApprovals,
+  getBanks,
   readLocalPendingDrafts,
   setAuthHeaders 
 } from './api';
@@ -109,10 +111,23 @@ export default function App() {
   const [expenses, setExpenses] = useState([]);
   const [cardToCardPayments, setCardToCardPayments] = useState([]);
   const [salaryPayouts, setSalaryPayouts] = useState([]);
+  const [banks, setBanks] = useState([]);
   const [pendingDrafts, setPendingDrafts] = useState(() => readLocalPendingDrafts());
   const [resumeRequest, setResumeRequest] = useState(null);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [pendingBackdateCount, setPendingBackdateCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const handleBankAdded = useCallback((newBank) => {
+    const cleanName = String(typeof newBank === 'string' ? newBank : newBank?.name || '').trim().toUpperCase();
+    if (!cleanName) return;
+    setBanks((prev) => {
+      const exists = (prev || []).some((b) => String(b?.name || b).trim().toUpperCase() === cleanName);
+      if (exists) return prev;
+      const obj = typeof newBank === 'object' && newBank !== null ? { ...newBank, name: cleanName } : { id: Date.now(), name: cleanName, is_active: true };
+      return [...(prev || []), obj].sort((a, b) => String(a?.name || a).localeCompare(String(b?.name || b)));
+    });
+  }, []);
 
   const matchesLoggedInUser = useCallback(
     (rawOwner) => {
@@ -161,7 +176,6 @@ export default function App() {
       ? { role: userRole, branch: currentSheet, username: activeUsername }
       : { branch: currentSheet };
 
-    // Refresh staff permissions live so Admin toggle takes effect immediately
     let effectiveBillingAccess = userRole !== 'staff' || canAccessBilling;
     if (isStaff) {
       try {
@@ -174,110 +188,106 @@ export default function App() {
           }
         }
       } catch {
-        // ignore if offline / mocked
       }
     } else {
       setCanAccessBilling(true);
     }
 
-    // 1. Fetch transactions
-    try {
-      const txnRes = await getTransactions(queryParams);
-      if (Array.isArray(txnRes.data)) {
-        setTransactions(txnRes.data);
-      }
-    } catch (tErr) {
-      console.warn('Could not fetch transactions:', tErr);
+    const canViewDir = userRole === 'admin' || userRole === 'team_lead';
+    const canViewBilling = !isStaff || effectiveBillingAccess;
+
+    const [
+      txnRes,
+      dirRes,
+      chargesRes,
+      banksRes,
+      billRes,
+      appRes,
+      bdRes,
+      expRes,
+      c2cRes,
+      salRes,
+      draftRes,
+    ] = await Promise.allSettled([
+      getTransactions(queryParams),
+      canViewDir ? getDirectory() : Promise.resolve(null),
+      getPlatformCharges(),
+      getBanks(),
+      canViewBilling ? getBillingTransactions(queryParams) : Promise.resolve(null),
+      canViewDir ? getBillingApprovals({ branch: currentSheet, status: 'PENDING' }) : Promise.resolve(null),
+      getBackdateApprovals({ branch: currentSheet, status: 'PENDING' }),
+      getExpenses(queryParams),
+      getCardToCardPayments(queryParams),
+      userRole === 'admin' ? getSalaryPayouts({ branch: currentSheet }) : Promise.resolve(null),
+      getPendingDrafts(queryParams),
+    ]);
+
+    if (txnRes.status === 'fulfilled' && Array.isArray(txnRes.value?.data)) {
+      setTransactions(txnRes.value.data);
     }
 
-    // 2. Fetch directory (Admin and Team Lead)
-    if (userRole === 'admin' || userRole === 'team_lead') {
-      try {
-        const dirRes = await getDirectory();
-        if (Array.isArray(dirRes.data)) {
-          setDirectory(dirRes.data);
-        }
-      } catch (dErr) {
-        console.warn('Could not fetch directory:', dErr);
+    if (canViewDir) {
+      if (dirRes.status === 'fulfilled' && Array.isArray(dirRes.value?.data)) {
+        setDirectory(dirRes.value.data);
       }
     } else {
-      setDirectory([{ id: 1, name: currentUser, username: currentUser, branch: currentSheet, is_active: true }]);
+      setDirectory([
+        {
+          ...(userProfile || {}),
+          id: userProfile?.id || 1,
+          name: currentUser,
+          username: loginUsername || currentUser,
+          branch: currentSheet,
+          is_active: true,
+        },
+      ]);
     }
 
-    // 3. Fetch platform charges
-    try {
-      const chargesRes = await getPlatformCharges();
-      if (Array.isArray(chargesRes.data)) {
-        setPlatformCharges(chargesRes.data);
-      }
-    } catch (cErr) {
-      console.warn('Could not fetch platform charges:', cErr);
+    if (chargesRes.status === 'fulfilled' && Array.isArray(chargesRes.value?.data)) {
+      setPlatformCharges(chargesRes.value.data);
     }
 
-    // 4. Fetch billing transactions (skip if staff without billing access)
-    if (!isStaff || effectiveBillingAccess) {
-      try {
-        const billRes = await getBillingTransactions(queryParams);
-        if (Array.isArray(billRes.data)) {
-          setBillingTransactions(billRes.data);
-        }
-      } catch (bErr) {
-        console.warn('Could not fetch billing transactions:', bErr);
+    if (banksRes.status === 'fulfilled' && Array.isArray(banksRes.value?.data)) {
+      setBanks(banksRes.value.data);
+    }
+
+    if (canViewBilling) {
+      if (billRes.status === 'fulfilled' && Array.isArray(billRes.value?.data)) {
+        setBillingTransactions(billRes.value.data);
       }
     } else {
       setBillingTransactions([]);
     }
 
-    // 5. Fetch pending new-customer billing approvals count for Admin & Team Lead
-    if (userRole === 'admin' || userRole === 'team_lead') {
-      try {
-        const appRes = await getBillingApprovals({ branch: currentSheet, status: 'PENDING' });
-        if (Array.isArray(appRes.data)) {
-          setPendingApprovalsCount(appRes.data.length);
-        }
-      } catch (aErr) {
-        // ignore silently if offline
+    if (canViewDir) {
+      if (appRes.status === 'fulfilled' && Array.isArray(appRes.value?.data)) {
+        setPendingApprovalsCount(appRes.value.data.length);
       }
     } else {
       setPendingApprovalsCount(0);
     }
-    // 6. Fetch branch expenses (shared across roles)
-    try {
-      const expRes = await getExpenses(queryParams);
-      if (Array.isArray(expRes.data)) {
-        setExpenses(expRes.data);
-      }
-    } catch (eErr) {
-      console.warn('Could not fetch expenses:', eErr);
+
+    if (bdRes.status === 'fulfilled' && Array.isArray(bdRes.value?.data)) {
+      setPendingBackdateCount(bdRes.value.data.length);
+    } else {
+      setPendingBackdateCount(0);
     }
 
-    // 7. Fetch Card to Card payments
-    try {
-      const c2cRes = await getCardToCardPayments(queryParams);
-      if (Array.isArray(c2cRes.data)) {
-        setCardToCardPayments(c2cRes.data);
-      }
-    } catch (c2cErr) {
-      console.warn('Could not fetch card-to-card payments:', c2cErr);
+    if (expRes.status === 'fulfilled' && Array.isArray(expRes.value?.data)) {
+      setExpenses(expRes.value.data);
     }
 
-    // 7b. Fetch Salary Payouts (Admin only for P&L / Payroll overview)
-    if (userRole === 'admin') {
-      try {
-        const salRes = await getSalaryPayouts({ branch: currentSheet });
-        if (Array.isArray(salRes?.data)) {
-          setSalaryPayouts(salRes.data);
-        }
-      } catch {
-        // ignore if offline
-      }
+    if (c2cRes.status === 'fulfilled' && Array.isArray(c2cRes.value?.data)) {
+      setCardToCardPayments(c2cRes.value.data);
     }
 
-    // 8. Fetch Pending Transaction Drafts (merged with localStorage power-cut drafts)
-    try {
-      const draftRes = await getPendingDrafts(queryParams);
-      const serverDrafts = Array.isArray(draftRes?.data)
-        ? draftRes.data.map((d) => ({ ...d, _source: 'server' }))
+    if (userRole === 'admin' && salRes.status === 'fulfilled' && Array.isArray(salRes.value?.data)) {
+      setSalaryPayouts(salRes.value.data);
+    }
+
+    if (draftRes.status === 'fulfilled') {
+      const serverDrafts = Array.isArray(draftRes.value?.data)
+        ? draftRes.value.data.map((d) => ({ ...d, _source: 'server' }))
         : [];
       const localDrafts = readLocalPendingDrafts();
       const map = new Map();
@@ -293,10 +303,10 @@ export default function App() {
         }
       });
       setPendingDrafts(Array.from(map.values()));
-    } catch {
+    } else {
       refreshLocalDrafts();
     }
-  }, [userRole, currentSheet, currentUser, loginUsername, canAccessBilling, currentTab, refreshLocalDrafts]);
+  }, [userRole, currentSheet, currentUser, loginUsername, userProfile, canAccessBilling, currentTab, refreshLocalDrafts]);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -304,21 +314,26 @@ export default function App() {
     }
   }, [isAuthenticated, loadData]);
 
-  // Periodically refresh pending approval badge for Admin & Team Lead
   useEffect(() => {
-    if (!isAuthenticated || (userRole !== 'admin' && userRole !== 'team_lead')) {
+    if (!isAuthenticated) {
       return;
     }
     const timer = setInterval(async () => {
-      try {
-        const appRes = await getBillingApprovals({ branch: currentSheet, status: 'PENDING' });
-        if (Array.isArray(appRes.data)) {
-          setPendingApprovalsCount(appRes.data.length);
-        }
-      } catch (err) {
-        // ignore offline polling errors
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
       }
-    }, 8000);
+      const isApprover = userRole === 'admin' || userRole === 'team_lead';
+      const [appRes, bdRes] = await Promise.allSettled([
+        isApprover ? getBillingApprovals({ branch: currentSheet, status: 'PENDING' }) : Promise.resolve(null),
+        getBackdateApprovals({ branch: currentSheet, status: 'PENDING' }),
+      ]);
+      if (isApprover && appRes.status === 'fulfilled' && Array.isArray(appRes.value?.data)) {
+        setPendingApprovalsCount(appRes.value.data.length);
+      }
+      if (bdRes.status === 'fulfilled' && Array.isArray(bdRes.value?.data)) {
+        setPendingBackdateCount(bdRes.value.data.length);
+      }
+    }, 10000);
     return () => clearInterval(timer);
   }, [isAuthenticated, userRole, currentSheet]);
 
@@ -399,8 +414,10 @@ export default function App() {
       const matchBranch = b ? (b.includes(target) || target.includes(b)) : target === 'vijayawada';
       if (!matchBranch) return false;
       if (userRole === 'staff' || userRole === 'team_lead') {
+        const entryDt = String(d.form_data?.entryDate || d.date || '').slice(0, 10);
+        const isBackdatedDraft = Boolean(d.form_data?.unlockBackdate || (entryDt && entryDt < todayStr));
         const dt = String(d.date || d.updated_at || '').slice(0, 10);
-        if (dt && dt !== todayStr) return false;
+        if (!isBackdatedDraft && dt && dt !== todayStr) return false;
         return matchesLoggedInUser(d.username || d.staff_name);
       }
       return true;
@@ -414,8 +431,8 @@ export default function App() {
         transactions: branchTransactions,
         billingTransactions: branchBillingTransactions,
         showBillingItems: userRole !== 'staff' || canAccessBilling,
-      }).totalPendingCount,
-    [branchPendingDrafts, branchTransactions, branchBillingTransactions, userRole, canAccessBilling]
+      }).totalPendingCount + pendingBackdateCount,
+    [branchPendingDrafts, branchTransactions, branchBillingTransactions, userRole, canAccessBilling, pendingBackdateCount]
   );
 
   const handleLogout = useCallback(() => {
@@ -538,12 +555,17 @@ export default function App() {
     [userRole, canAccessBilling]
   );
 
-  // Safe sheet setter: enforces strict branch lock for staff
   const handleSetCurrentSheet = (newSheet) => {
     if (userRole === 'staff') {
-      return; // Staff cannot change their branch
+      return;
     }
     setCurrentSheet(newSheet);
+    setAuthHeaders({
+      role: userRole,
+      branch: newSheet,
+      username: loginUsername || currentUser || 'Administrator',
+      token: userProfile?.token || '',
+    });
   };
 
   if (!isAuthenticated) {
@@ -593,6 +615,8 @@ export default function App() {
               reloadData={loadData} 
               directory={branchDirectory}
               platformCharges={platformCharges}
+              banks={banks}
+              onBankAdded={handleBankAdded}
               resumeRequest={resumeRequest?.targetTab === 'transactions' ? resumeRequest : null}
               onClearResumeRequest={() => setResumeRequest(null)}
               onDraftsChanged={refreshLocalDrafts}
@@ -639,6 +663,8 @@ export default function App() {
               activeBranch={currentSheet}
               directory={branchDirectory}
               platformCharges={platformCharges}
+              banks={banks}
+              onBankAdded={handleBankAdded}
               role={userRole}
               currentUser={currentUser}
               canAccessBilling={canAccessBilling}
@@ -657,6 +683,8 @@ export default function App() {
               loginUsername={loginUsername}
               directory={branchDirectory}
               platformCharges={platformCharges}
+              banks={banks}
+              onBankAdded={handleBankAdded}
               reloadData={loadData}
               resumeRequest={resumeRequest?.targetTab === 'card-to-card' ? resumeRequest : null}
               onClearResumeRequest={() => setResumeRequest(null)}
@@ -677,6 +705,8 @@ export default function App() {
               activeBranch={currentSheet}
               role={userRole}
               currentUser={currentUser}
+              banks={banks}
+              onBankAdded={handleBankAdded}
               reloadData={loadData}
             />
           )}

@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { getGatewayWallets, topUpGatewayWallet, getCashShifts, createCashShiftClose } from '../api';
+import {
+  getGatewayWallets,
+  topUpGatewayWallet,
+  getCashShifts,
+  createCashShiftClose,
+  exportCashExcel,
+  downloadBlobFile,
+  exportRowsToExcelXML,
+} from '../api';
 
 const EMPTY_LIST = [];
 
@@ -341,9 +349,38 @@ export default function CashManager({
     }
   };
 
+  const handleDownloadCashExcel = async () => {
+    const branchSlug = (activeBranch || 'All').replace(/\s+/g, '_');
+    const filename = `cash_inflow_ledger_${branchSlug}${dateFilter ? `_${dateFilter}` : ''}.xlsx`;
+    try {
+      const res = await exportCashExcel({ branch: activeBranch || 'Vijayawada', date: dateFilter || '' });
+      if (res?.data && (res.data instanceof Blob ? res.data.size > 0 : Boolean(res.data))) {
+        downloadBlobFile(res.data, filename);
+        return;
+      }
+    } catch {
+    }
+    const fallbackRows = filteredRows.map((row) => [
+      row.date || '',
+      row.source || '',
+      row.flow || '',
+      row.employeeName || '',
+      row.customerName || '',
+      row.detail || '',
+      Number(row.amount || 0),
+    ]);
+    exportRowsToExcelXML(`cash_inflow_ledger_${branchSlug}.xls`, [
+      {
+        title: 'Cash Ledger',
+        headers: ['Date', 'Source', 'Flow', 'Staff', 'Customer', 'Detail', 'Amount (INR)'],
+        rows: fallbackRows,
+        totals: ['NET CASH BALANCE', '', '', '', '', '', Number(effectiveBalance || 0)],
+      },
+    ]);
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header + Add Cash Inflow Button */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
@@ -354,6 +391,13 @@ export default function CashManager({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadCashExcel}
+            className="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-extrabold shadow-sm transition cursor-pointer"
+          >
+            Download Excel
+          </button>
           <button
             type="button"
             onClick={() => {

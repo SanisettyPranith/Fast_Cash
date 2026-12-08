@@ -3,6 +3,7 @@ import axios from 'axios';
 import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement, formatTimestampIST } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
+import BankSelectWithAdd from './BankSelectWithAdd';
 
 const isWithChargesSwipe = (sw) =>
   Boolean(sw?.with_charges) || String(sw?.swipe_mode || '').toUpperCase() === 'WITH_CHARGES';
@@ -43,6 +44,8 @@ export default function BillingManager({
   activeBranch = 'Vijayawada',
   directory = [],
   platformCharges = [],
+  banks = [],
+  onBankAdded,
   role = 'admin',
   currentUser = '',
   canAccessBilling = false,
@@ -1237,7 +1240,6 @@ export default function BillingManager({
         </table>
       </div>
 
-      {/* ================= MODAL 1: ADD NEW BILLING CASE ================= */}
       {showAddModal && (
         <AddBillingModal
           key={resumeDraft?.id || 'new'}
@@ -1245,6 +1247,8 @@ export default function BillingManager({
           staffOptions={staffOptions}
           gatewayOptions={gatewayOptions}
           platformCharges={platformCharges}
+          banks={banks}
+          onBankAdded={onBankAdded}
           role={role}
           currentUser={currentUser}
           initialDraft={resumeDraft}
@@ -1269,13 +1273,14 @@ export default function BillingManager({
         />
       )}
 
-      {/* ================= MODAL 2: EDIT BILLING CASE & MANAGE SPLITS ================= */}
       {editingItem && (
         <EditBillingModal
           item={editingItem}
           initialStep={editingInitialStep}
           gatewayOptions={gatewayOptions}
           platformCharges={platformCharges}
+          banks={banks}
+          onBankAdded={onBankAdded}
           role={role}
           walletBalances={walletBalances}
           onWalletsUpdated={setWalletBalances}
@@ -1299,6 +1304,8 @@ function AddBillingModal({
   staffOptions,
   gatewayOptions,
   platformCharges = [],
+  banks = [],
+  onBankAdded,
   role,
   currentUser = '',
   initialDraft = null,
@@ -2130,19 +2137,18 @@ function AddBillingModal({
               </p>
             </div>
 
-            {/* Row 4: Card Bank (Manual Text Input, Not Dropdown) & Card Network */}
             <div>
               <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
-                Card Bank * <span className="text-[10px] text-slate-400 font-normal">(Manual Entry)</span>
+                Card Bank *
               </label>
-              <input
-                type="text"
-                list="bank-suggestions"
+              <BankSelectWithAdd
+                ariaLabel="Billing Card Bank"
                 value={bank}
-                onChange={(e) => setBank(e.target.value.toUpperCase())}
-                placeholder="e.g. AXIS, HDFC, SBI, ICICI, etc."
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold uppercase text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                required
+                onChange={setBank}
+                banks={banks}
+                onBankAdded={onBankAdded}
+                placeholder="Select Bank"
+                selectClassName="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold uppercase text-slate-800 bg-white focus:ring-2 focus:ring-indigo-500"
               />
               <datalist id="bank-suggestions">
                 <option value="AXIS" />
@@ -2369,6 +2375,8 @@ function EditBillingModal({
   initialStep = 2,
   gatewayOptions,
   platformCharges = [],
+  banks = [],
+  onBankAdded,
   role,
   walletBalances = [],
   onWalletsUpdated,
@@ -3183,14 +3191,14 @@ function EditBillingModal({
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
                     Card Bank *
                   </label>
-                  <input
-                    type="text"
-                    list="bank-suggestions"
+                  <BankSelectWithAdd
+                    ariaLabel="Edit Billing Card Bank"
                     value={bank}
-                    onChange={(e) => setBank(e.target.value.toUpperCase())}
-                    placeholder="e.g. AXIS, HDFC, SBI, ICICI"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold uppercase text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                    required
+                    onChange={setBank}
+                    banks={banks}
+                    onBankAdded={onBankAdded}
+                    placeholder="Select Bank"
+                    selectClassName="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold uppercase text-slate-800 bg-white focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
@@ -3602,9 +3610,9 @@ function EditBillingModal({
                   <th className="p-2.5">Amount (₹)</th>
                   <th className="p-2.5">Gateway / Sub-Gateway</th>
                   <th className="p-2.5">Payment Method</th>
-                  <th className="p-2.5">Cust %</th>
-                  <th className="p-2.5 bg-indigo-50 text-indigo-900">Cust Chrg (₹)</th>
-                  <th className="p-2.5">Our %</th>
+                  <th className="p-2.5 min-w-[90px] whitespace-nowrap">Cust %</th>
+                  <th className="p-2.5 bg-indigo-50 text-indigo-900 min-w-[125px] whitespace-nowrap">Cust Chrg (₹)</th>
+                  <th className="p-2.5 min-w-[85px] whitespace-nowrap">Our %</th>
                   {isAdmin && <th className="p-2.5">PG Charges</th>}
                   {isAdmin && <th className="p-2.5">Profit (₹)</th>}
                   <th className="p-2.5 text-right">Action</th>
@@ -3678,7 +3686,7 @@ function EditBillingModal({
               </span>
             </div>
           ) : (
-            <form onSubmit={handleAddSwipeSplit} className="bg-white p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end font-sans">
+            <form onSubmit={handleAddSwipeSplit} className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 items-end font-sans">
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[11px] font-bold uppercase text-slate-700">
@@ -3788,8 +3796,8 @@ function EditBillingModal({
                 </datalist>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
+              <div className="min-w-[150px]">
+                <label className="block text-xs font-bold uppercase text-slate-700 mb-1 whitespace-nowrap">
                   Cust Chrg (%) <span className="text-rose-600 font-black">*</span>
                 </label>
                 <input
@@ -3800,7 +3808,7 @@ function EditBillingModal({
                   onWheel={(e) => e.currentTarget.blur()}
                   placeholder="2.00"
                   required
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-base font-mono font-bold [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                 />
               </div>
 
@@ -3824,7 +3832,7 @@ function EditBillingModal({
                 />
               </div>
 
-              <div className="sm:col-span-6 flex justify-end">
+              <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
                 <button
                   type="submit"
                   className="w-full sm:w-auto px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-bold shadow-sm transition"

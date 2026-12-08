@@ -19,6 +19,7 @@ from django.core import signing
 from django.core.files.base import ContentFile
 from django.db import models
 from django.db.models.functions import Lower, Replace
+from django.http import HttpResponse
 from django.utils import timezone
 from .models import (
     Transaction,
@@ -46,6 +47,7 @@ from .models import (
     BackdatedEntryApproval,
     EmployeeTarget,
     AchievementBonus,
+    BankOption,
 )
 from .serializers import (
     TransactionSerializer,
@@ -73,6 +75,7 @@ from .serializers import (
     BackdatedEntryApprovalSerializer,
     EmployeeTargetSerializer,
     AchievementBonusSerializer,
+    BankOptionSerializer,
 )
 
 def normalize_col(header):
@@ -499,8 +502,10 @@ def evaluate_target_progress(emp, target):
     }
 
 
-def sync_target_achievements(target, granted_by='System'):
-    if target.employee:
+def sync_target_achievements(target, granted_by='System', employees=None):
+    if employees is not None:
+        emps = list(employees)
+    elif target.employee:
         emps = [target.employee]
     else:
         qs = Directory.objects.exclude(category__iexact='Admin').filter(is_active=True)
@@ -598,11 +603,7 @@ def resolve_user_billing_access(role, username):
         return bool(emp and emp.can_access_billing)
     return False
 
-def resolve_gateway_charges(gateway_name, sub_gateway_name='', payment_method='', principal=Decimal('0.00'), network='', card_region='DOMESTIC'):
-    """
-    Look up Our Charge (%) from the selected Gateway + Sub-Gateway + optional
-    Network/Slab/International rules and IMPS/Platform fee from Gateway config.
-    """
+def resolve_gateway_charges(gateway_name, sub_gateway_name='', payment_method='', principal=Decimal('0.00'), network='', card_region='DOMESTIC', pc_cache=None):
     gw_clean = (gateway_name or '').strip()
     sub_clean = (sub_gateway_name or '').strip().lower()
     pm_clean = (payment_method or '').strip().upper()
@@ -616,7 +617,10 @@ def resolve_gateway_charges(gateway_name, sub_gateway_name='', payment_method=''
     if not gw_clean:
         return our_rate, gateway_fee
 
-    pc = PlatformCharge.objects.filter(name__iexact=gw_clean).first()
+    if isinstance(pc_cache, dict):
+        pc = pc_cache.get(gw_clean.lower())
+    else:
+        pc = PlatformCharge.objects.filter(name__iexact=gw_clean).first()
     if not pc:
         return our_rate, gateway_fee
 
@@ -748,12 +752,15 @@ class TransactionViewSet(viewsets.ModelViewSet):
         raw_swipe_splits = validated_data.get('swipe_splits')
 
         if isinstance(raw_swipe_splits, list) and len(raw_swipe_splits) > 0:
+            pc_cache = {str(p.name or '').strip().lower(): p for p in PlatformCharge.objects.all()}
             clean_swipe_splits = []
             seen_ids = set()
             total_swiped = Decimal('0.00')
             total_profit = Decimal('0.00')
             total_pg_fee = Decimal('0.00')
             total_settled = Decimal('0.00')
+            total_cust_charge = Decimal('0.00')
+            has_per_split_cust_rate = False
             weighted_orig_sum = Decimal('0.00')
             fallback_dt = str(validated_data.get('date') or datetime.date.today().isoformat()).strip()
 
@@ -775,9 +782,20 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 sp_pm = str(s.get('payment_method') or payment_method or '').strip()
                 sp_net = str(s.get('network') or card_network or '').strip()
 
+                raw_sp_cust_rate = s.get('cust_rate')
+                if raw_sp_cust_rate not in (None, ''):
+                    sp_cust_rate = parse_decimal_safe(raw_sp_cust_rate)
+                    has_per_split_cust_rate = True
+                else:
+                    sp_cust_rate = rate
+
+                sp_cust_charge = (sp_amt * (sp_cust_rate / Decimal('100'))).quantize(Decimal('0.01'))
+
                 explicit_split_orig = s.get('orig_rate')
                 if is_restricted or explicit_split_orig is None:
-                    sp_our_rate, sp_fee = resolve_gateway_charges(sp_gw, sp_sub, sp_pm, sp_amt, network=sp_net, card_region=card_region)
+                    sp_our_rate, sp_fee = resolve_gateway_charges(
+                        sp_gw, sp_sub, sp_pm, sp_amt, network=sp_net, card_region=card_region, pc_cache=pc_cache
+                    )
                 else:
                     sp_our_rate = Decimal(str(explicit_split_orig or 0))
                     sp_fee = (
@@ -786,7 +804,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
                         else Decimal('0.00')
                     )
 
-                sp_gross = sp_amt * ((rate - sp_our_rate) / Decimal('100'))
+                sp_gross = sp_amt * ((sp_cust_rate - sp_our_rate) / Decimal('100'))
                 sp_profit = Decimal('0.00') if is_failed_or_rev else (sp_gross - sp_fee).quantize(Decimal('0.01'))
                 sp_settled = Decimal('0.00') if is_failed_or_rev else max(
                     Decimal('0.00'),
@@ -799,6 +817,8 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     'gateway': sp_gw,
                     'sub_gateway': sp_sub,
                     'amount': float(sp_amt),
+                    'cust_rate': float(sp_cust_rate),
+                    'cust_charge': float(sp_cust_charge),
                     'orig_rate': float(sp_our_rate),
                     'pg_charges': float(sp_fee),
                     'profit': float(sp_profit),
@@ -813,6 +833,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 total_profit += sp_profit
                 total_pg_fee += sp_fee
                 total_settled += sp_settled
+                total_cust_charge += sp_cust_charge
                 weighted_orig_sum += sp_amt * sp_our_rate
 
             if clean_swipe_splits:
@@ -824,9 +845,15 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     amount = total_swiped
                     validated_data['amount'] = total_swiped
 
-                cust_amt = (amount - (amount * (rate / Decimal('100')))).quantize(Decimal('0.01'))
-                if not validated_data.get('source_id'):
+                if has_per_split_cust_rate and total_swiped > Decimal('0.00'):
+                    eff_rate = ((total_cust_charge / total_swiped) * Decimal('100')).quantize(Decimal('0.01'))
+                    validated_data['rate'] = eff_rate
+                    cust_amt = max(Decimal('0.00'), (amount - total_cust_charge).quantize(Decimal('0.01')))
                     validated_data['source_id'] = str(cust_amt)
+                else:
+                    cust_amt = (amount - (amount * (rate / Decimal('100')))).quantize(Decimal('0.01'))
+                    if not validated_data.get('source_id'):
+                        validated_data['source_id'] = str(cust_amt)
 
                 validated_data['swipe_splits'] = clean_swipe_splits
                 validated_data['payment_mode'] = clean_swipe_splits[0]['gateway']
@@ -3885,6 +3912,55 @@ class WalletLedgerEntryViewSet(viewsets.ModelViewSet):
             qs = qs.filter(date=date_param)
         return qs
 
+    @action(detail=False, methods=['get'], url_path='export-csv')
+    def export_csv(self, request):
+        qs = self.get_queryset()
+        search_param = str(request.query_params.get('search') or '').strip().lower()
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = 'attachment; filename="wallet_to_account_transfers.csv"'
+        response.write('\ufeff')
+        writer = csv.writer(response)
+        writer.writerow([
+            'ID',
+            'Date',
+            'Branch',
+            'Wallet Scope',
+            'Source Wallet',
+            'Entry Type',
+            'Bank Name',
+            'Account No',
+            'IFSC Code',
+            'Account Holder',
+            'UTR Reference',
+            'Reconciliation Status',
+            'Transferred By',
+            'Note',
+            'Amount (INR)',
+        ])
+        for tr in qs:
+            if search_param:
+                hay = f"{tr.gateway} {tr.bank_name} {tr.account_no} {tr.ifsc_code} {tr.account_holder_name} {tr.created_by} {tr.note} {tr.utr_reference}".lower()
+                if search_param not in hay:
+                    continue
+            writer.writerow([
+                tr.id,
+                str(tr.date or ''),
+                tr.branch,
+                tr.wallet_scope,
+                tr.gateway,
+                tr.entry_type,
+                tr.bank_name,
+                tr.account_no,
+                tr.ifsc_code,
+                tr.account_holder_name,
+                tr.utr_reference,
+                tr.reconciliation_status,
+                tr.created_by,
+                tr.note,
+                f"{Decimal(str(tr.amount or 0)):.2f}",
+            ])
+        return response
+
 
 class CardToCardPaymentViewSet(viewsets.ModelViewSet):
     serializer_class = CardToCardPaymentSerializer
@@ -3982,6 +4058,49 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         pending = max(Decimal('0.00'), (cust_amt_dec - total_paid).quantize(Decimal('0.01')))
         return clean_splits, total_paid, pending
 
+    def _sync_c2c_principal_account_ledger(self, c2c):
+        if not c2c:
+            return
+        note_prefix = f"C2C#{c2c.id} Principal Route"
+        acc = c2c.principal_account
+        is_routed = Boolean(c2c.route_through_principal_account) if False else (bool(c2c.route_through_principal_account) or bool(acc))
+        is_failed = str(c2c.settlement_status or 'SETTLED').strip().upper() in ('FAILED', 'REVERSED', 'CHARGEBACK')
+        existing = WalletLedgerEntry.objects.filter(note__startswith=note_prefix).first()
+        if not is_routed or is_failed or not acc:
+            if existing:
+                existing.delete()
+            return
+        route_amt = Decimal(str(c2c.settled_wallet_amount or c2c.principal_amount or 0)).quantize(Decimal('0.01'))
+        if route_amt <= Decimal('0.00'):
+            if existing:
+                existing.delete()
+            return
+        note_text = f"{note_prefix} ({c2c.source_card_last4 or 'SRC'}->{c2c.target_card_last4 or 'TGT'})"
+        defaults = {
+            'branch': c2c.branch or 'Vijayawada',
+            'wallet_scope': 'SWIPE',
+            'gateway': str(c2c.gateway or 'OTHER').strip().upper(),
+            'entry_type': 'DEDUCT',
+            'amount': route_amt,
+            'bank_account': acc,
+            'account_no': acc.account_no,
+            'ifsc_code': acc.ifsc_code,
+            'account_holder_name': acc.account_holder_name,
+            'bank_name': acc.bank_name,
+            'utr_reference': c2c.utr_reference or '',
+            'reconciled': True,
+            'reconciliation_status': 'MATCHED',
+            'note': note_text[:255],
+            'created_by': c2c.staff_name or '',
+            'date': c2c.date or datetime.date.today(),
+        }
+        if existing:
+            for k, v in defaults.items():
+                setattr(existing, k, v)
+            existing.save()
+        else:
+            WalletLedgerEntry.objects.create(**defaults)
+
     def perform_create(self, serializer):
         role, _, username = get_requester_info(self.request)
         vd = dict(serializer.validated_data)
@@ -3996,6 +4115,8 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         if role in ('staff', 'team_lead') and username and not vd.get('staff_name'):
             emp = resolve_logged_in_employee(username)
             vd['staff_name'] = emp.name if (emp and emp.name) else username
+        if vd.get('principal_account') and not vd.get('route_through_principal_account'):
+            vd['route_through_principal_account'] = True
         enriched = self._enrich_data(vd, role)
         enriched['created_by_role'] = role or 'staff'
 
@@ -4017,6 +4138,7 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         enriched['total_customer_paid'] = total_paid
         enriched['pending_customer_payout'] = pending
         c2c = serializer.save(**enriched)
+        self._sync_c2c_principal_account_ledger(c2c)
         mark_backdate_approval_used(self.request, backdate_approval, 'CardToCardPayment', c2c.id)
         touch_employee_activity(role, username or c2c.staff_name, c2c.created_at)
         log_audit_event(self.request, 'CREATE', 'CardToCardPayment', entity_id=c2c.id, branch=c2c.branch, summary=f"Created C2C ₹{c2c.principal_amount}")
@@ -4145,6 +4267,7 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
                 enriched['pending_customer_payout'] = max(Decimal('0.00'), (payout_amt - existing_paid).quantize(Decimal('0.01')))
 
         c2c = serializer.save(**enriched)
+        self._sync_c2c_principal_account_ledger(c2c)
         mark_backdate_approval_used(self.request, upd_approval, 'CardToCardPayment', c2c.id)
         touch_employee_activity(role, username or c2c.staff_name, c2c.updated_at)
         log_audit_event(self.request, 'UPDATE', 'CardToCardPayment', entity_id=c2c.id, branch=c2c.branch, summary=f"Updated C2C #{c2c.id}")
@@ -4196,7 +4319,7 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         return Response(CardToCardPaymentSerializer(c2c, context={'request': request}).data, status=status.HTTP_200_OK)
 
     def get_queryset(self):
-        qs = CardToCardPayment.objects.all().order_by('-date', '-id')
+        qs = CardToCardPayment.objects.select_related('principal_account').all().order_by('-date', '-id')
         role, user_branch, username = get_requester_info(self.request)
         if role in ('staff', 'team_lead'):
             branch = user_branch if role == 'staff' else self.request.query_params.get('branch')
@@ -5218,8 +5341,10 @@ class BackdatedEntryApprovalViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(q_obj)
             else:
                 return BackdatedEntryApproval.objects.none()
-        elif role == 'team_lead' and user_branch:
-            qs = qs.filter(branch__iexact=user_branch)
+        elif role == 'team_lead':
+            effective_branch = branch_param or user_branch
+            if effective_branch and effective_branch.upper() != 'ALL':
+                qs = qs.filter(branch__iexact=effective_branch)
         elif branch_param and branch_param.upper() != 'ALL':
             qs = qs.filter(branch__iexact=branch_param)
 
@@ -5257,12 +5382,15 @@ class BackdatedEntryApprovalViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='approve')
     def approve(self, request, pk=None):
-        role, user_branch, username = get_requester_info(request)
+        role, _, username = get_requester_info(request)
         if role not in ('team_lead', 'admin', ''):
             raise PermissionDenied('Only a Team Lead or Administrator can approve backdated entries.')
         approval = self.get_object()
-        if role == 'team_lead' and user_branch and approval.branch.lower() != user_branch.lower():
-            raise PermissionDenied('You can only approve backdated requests for your assigned branch.')
+        if approval.status != 'PENDING':
+            return Response(
+                {'detail': f'This backdated request is already {approval.status}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         emp = resolve_logged_in_employee(username)
         reviewer = emp.name if (emp and emp.name) else (username or ('Team Lead' if role == 'team_lead' else 'Administrator'))
         approval.status = 'APPROVED'
@@ -5282,12 +5410,15 @@ class BackdatedEntryApprovalViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='reject')
     def reject(self, request, pk=None):
-        role, user_branch, username = get_requester_info(request)
+        role, _, username = get_requester_info(request)
         if role not in ('team_lead', 'admin', ''):
             raise PermissionDenied('Only a Team Lead or Administrator can reject backdated requests.')
         approval = self.get_object()
-        if role == 'team_lead' and user_branch and approval.branch.lower() != user_branch.lower():
-            raise PermissionDenied('You can only reject backdated requests for your assigned branch.')
+        if approval.status != 'PENDING':
+            return Response(
+                {'detail': f'This backdated request is already {approval.status}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         emp = resolve_logged_in_employee(username)
         reviewer = emp.name if (emp and emp.name) else (username or ('Team Lead' if role == 'team_lead' else 'Administrator'))
         approval.status = 'REJECTED'
@@ -5399,7 +5530,7 @@ class EmployeeTargetViewSet(viewsets.ModelViewSet):
         ).order_by('-start_date', '-id')
 
         for tgt in targets:
-            sync_target_achievements(tgt, granted_by='System')
+            sync_target_achievements(tgt, granted_by='System', employees=[emp])
 
         target_cards = []
         for tgt in targets:
@@ -5535,6 +5666,8 @@ class AchievementBonusViewSet(viewsets.ModelViewSet):
         bonus_obj = self.get_object()
         if bonus_obj.status == 'PAID':
             return Response(AchievementBonusSerializer(bonus_obj, context={'request': request}).data, status=status.HTTP_200_OK)
+
+
         _sync_bonus_into_salary_payout(bonus_obj)
         log_audit_event(
             request,
@@ -5545,6 +5678,334 @@ class AchievementBonusViewSet(viewsets.ModelViewSet):
             summary=f"Linked bonus ₹{bonus_obj.bonus_amount} ({bonus_obj.title}) to {bonus_obj.month} salary payout",
         )
         return Response(AchievementBonusSerializer(bonus_obj, context={'request': request}).data, status=status.HTTP_200_OK)
+
+
+DEFAULT_BANKS = [
+    'HDFC',
+    'SBI',
+    'ICICI',
+    'AXIS',
+    'KOTAK',
+    'RBL',
+    'YES',
+    'INDUSIND',
+    'FEDERAL',
+    'IDFC FIRST',
+    'BOB',
+    'CANARA',
+    'PNB',
+    'AMEX',
+    'OTHER',
+]
+
+
+def ensure_default_banks():
+    if BankOption.objects.exists():
+        return
+    for name in DEFAULT_BANKS:
+        BankOption.objects.get_or_create(name=name, defaults={'created_by': 'System'})
+
+
+class BankOptionViewSet(viewsets.ModelViewSet):
+    serializer_class = BankOptionSerializer
+
+    def get_queryset(self):
+        ensure_default_banks()
+        return BankOption.objects.filter(is_active=True).order_by('name')
+
+    def perform_create(self, serializer):
+        role, _, username = get_requester_info(self.request)
+        obj = serializer.save(created_by=username or role or 'Staff')
+        log_audit_event(self.request, 'CREATE', 'BankOption', entity_id=obj.id, summary=f"Added bank option {obj.name}")
+
+
+def _workbook_response(filename, sheets):
+    wb = openpyxl.Workbook()
+    default_ws = wb.active
+    for idx, sheet_spec in enumerate(sheets):
+        ws = default_ws if idx == 0 else wb.create_sheet()
+        ws.title = str(sheet_spec.get('title') or f'Sheet{idx + 1}')[:31]
+        headers = sheet_spec.get('headers') or []
+        rows = sheet_spec.get('rows') or []
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.font = openpyxl.styles.Font(bold=True)
+        for row in rows:
+            ws.append(row)
+        totals = sheet_spec.get('totals')
+        if totals:
+            ws.append(totals)
+            for cell in ws[ws.max_row]:
+                cell.font = openpyxl.styles.Font(bold=True)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    resp = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    resp['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return resp
+
+
+@api_view(['GET'])
+def cash_export_excel_view(request):
+    req_copy = request._request
+    old_get = req_copy.GET
+    q_mut = old_get.copy()
+    q_mut['wallet_scope'] = 'CASH'
+    req_copy.GET = q_mut
+    try:
+        res = gateway_wallets_view(req_copy)
+        data = res.data if hasattr(res, 'data') else {}
+    finally:
+        req_copy.GET = old_get
+
+    branch_val = str(data.get('branch') or request.query_params.get('branch') or 'All')
+    date_param = str(request.query_params.get('date') or '').strip()
+
+    rows = []
+    for t in data.get('recent_topups') or []:
+        flow_type = 'OUTFLOW' if str(t.get('entry_type') or '').upper() == 'DEDUCT' else 'INFLOW'
+        rows.append([
+            str(t.get('date') or ''),
+            'CASH WALLET ENTRY',
+            flow_type,
+            str(t.get('created_by') or ''),
+            str(t.get('gateway') or 'CASH'),
+            str(t.get('note') or ''),
+            float(t.get('amount') or 0),
+        ])
+    for dp in data.get('debt_cash_payments') or []:
+        rows.append([
+            str(dp.get('payment_date') or ''),
+            'DEBT RECOVERY (CASH)',
+            'INFLOW',
+            str(dp.get('staff_name') or ''),
+            str(dp.get('customer_name') or ''),
+            str(dp.get('remark') or 'Debt Collected (Cash)'),
+            float(dp.get('amount_paid') or 0),
+        ])
+
+    tx_qs = Transaction.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    bill_qs = BillingTransaction.objects.exclude(settlement_status__in=['FAILED', 'REFUNDED'])
+    c2c_qs = CardToCardPayment.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    exp_qs = Expense.objects.filter(status='APPROVED')
+    if branch_val and branch_val.lower() != 'all branches':
+        tx_qs = tx_qs.filter(branch__iexact=branch_val)
+        bill_qs = bill_qs.filter(branch__iexact=branch_val)
+        c2c_qs = c2c_qs.filter(branch__iexact=branch_val)
+        exp_qs = exp_qs.filter(branch__iexact=branch_val)
+    if date_param:
+        bill_qs = bill_qs.filter(date=date_param)
+        exp_qs = exp_qs.filter(expense_date=date_param)
+
+    for tx in tx_qs:
+        p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+        for sp in p_splits:
+            if not isinstance(sp, dict):
+                continue
+            sp_dt = str(sp.get('date') or tx.date or '').strip()
+            if date_param and sp_dt != date_param:
+                continue
+            if str(sp.get('gateway') or '').strip().upper() == 'CASH' or str(sp.get('payment_method') or '').strip().upper() == 'CASH':
+                rows.append([sp_dt, 'CREDIT SWIPE', 'OUTFLOW', tx.client_name, tx.customer_name, 'Cash Paid to Customer', float(sp.get('amount') or 0)])
+
+    for b in bill_qs:
+        if str(b.charges_payment_mode or '').strip().upper() == 'CASH' and float(b.total_customer_charges or 0) > 0:
+            rows.append([str(b.date or ''), 'BILL PAYMENT', 'INFLOW', b.employee_name, b.customer_name, 'Charges Collected (Cash)', float(b.total_customer_charges or 0)])
+        for sp in (b.bill_splits if isinstance(b.bill_splits, list) else []):
+            if isinstance(sp, dict) and str(sp.get('gateway') or '').strip().upper() == 'CASH':
+                rows.append([str(sp.get('date') or b.date or ''), 'BILL PAYMENT', 'OUTFLOW', b.employee_name, b.customer_name, 'Bill Paid in Cash', float(sp.get('amount') or 0)])
+
+    for c2c in c2c_qs:
+        for sp in (c2c.payout_splits if isinstance(c2c.payout_splits, list) else []):
+            if not isinstance(sp, dict):
+                continue
+            sp_dt = str(sp.get('date') or c2c.date or '').strip()
+            if date_param and sp_dt != date_param:
+                continue
+            if str(sp.get('gateway') or '').strip().upper() == 'CASH' or str(sp.get('payment_method') or '').strip().upper() == 'CASH':
+                rows.append([sp_dt, 'CARD TO CARD', 'OUTFLOW', c2c.staff_name, c2c.customer_name, 'C2C Payout in Cash', float(sp.get('amount') or 0)])
+
+    for exp in exp_qs:
+        if str(exp.payment_source or 'CASH_DRAWER').strip().upper() == 'CASH_DRAWER':
+            rows.append([str(exp.expense_date or ''), 'EXPENSE', 'OUTFLOW', exp.logged_by, exp.category, exp.remark or 'Approved Expense', float(exp.amount or 0)])
+
+    rows.sort(key=lambda r: r[0], reverse=True)
+    summary_rows = [
+        ['Branch', branch_val],
+        ['Added Inflow (INR)', float(data.get('added_inflow') or 0)],
+        ['Bill Cash Inflow (INR)', float(data.get('bill_cash_inflow') or 0)],
+        ['Debt Cash Inflow (INR)', float(data.get('debt_cash_inflow') or 0)],
+        ['Swipe Cash Outflow (INR)', float(data.get('swipe_cash_debit') or 0)],
+        ['Bill Cash Outflow (INR)', float(data.get('bill_cash_debit') or 0)],
+        ['C2C Cash Outflow (INR)', float(data.get('c2c_cash_debit') or 0)],
+        ['Expense Cash Outflow (INR)', float(data.get('expense_cash_debit') or 0)],
+        ['Salary Cash Outflow (INR)', float(data.get('salary_cash_debit') or 0)],
+        ['Available Cash Balance (INR)', float(data.get('total_balance') or 0)],
+    ]
+    return _workbook_response(
+        f'cash_inflow_ledger_{branch_val.replace(" ", "_")}.xlsx',
+        [
+            {
+                'title': 'Cash Ledger',
+                'headers': ['Date', 'Source', 'Flow', 'Staff', 'Customer / Party', 'Detail', 'Amount (INR)'],
+                'rows': rows,
+                'totals': ['NET CASH BALANCE', '', '', '', '', '', float(data.get('total_balance') or 0)],
+            },
+            {
+                'title': 'Summary',
+                'headers': ['Metric', 'Value'],
+                'rows': summary_rows,
+            },
+        ],
+    )
+
+
+@api_view(['GET'])
+def qr_export_excel_view(request):
+    req_copy = request._request
+    old_get = req_copy.GET
+    q_mut = old_get.copy()
+    q_mut['wallet_scope'] = 'QR'
+    req_copy.GET = q_mut
+    try:
+        res = gateway_wallets_view(req_copy)
+        data = res.data if hasattr(res, 'data') else {}
+    finally:
+        req_copy.GET = old_get
+
+    branch_val = str(data.get('branch') or request.query_params.get('branch') or 'All')
+    date_param = str(request.query_params.get('date') or '').strip()
+
+    rows = []
+    for t in data.get('recent_topups') or []:
+        flow_type = 'OUTFLOW' if str(t.get('entry_type') or '').upper() == 'DEDUCT' else 'INFLOW'
+        rows.append([
+            str(t.get('date') or ''),
+            'MANUAL QR ENTRY',
+            flow_type,
+            str(t.get('created_by') or ''),
+            str(t.get('bank_name') or ''),
+            str(t.get('utr_reference') or ''),
+            str(t.get('reconciliation_status') or ''),
+            str(t.get('note') or ''),
+            float(t.get('amount') or 0),
+        ])
+    for dp in data.get('debt_qr_payments') or []:
+        rows.append([
+            str(dp.get('payment_date') or ''),
+            'DEBT RECOVERY (QR)',
+            'INFLOW',
+            str(dp.get('staff_name') or ''),
+            str(dp.get('qr_account_details') or ''),
+            '',
+            'MATCHED',
+            str(dp.get('customer_name') or ''),
+            float(dp.get('amount_paid') or 0),
+        ])
+
+    bill_qs = BillingTransaction.objects.exclude(settlement_status__in=['FAILED', 'REFUNDED'])
+    if branch_val and branch_val.lower() != 'all branches':
+        bill_qs = bill_qs.filter(branch__iexact=branch_val)
+    if date_param:
+        bill_qs = bill_qs.filter(date=date_param)
+
+    for b in bill_qs:
+        mode_clean = re.sub(r'[^A-Z0-9]', '', str(b.charges_payment_mode or '').strip().upper())
+        if mode_clean == 'CENTRALQR' and float(b.total_customer_charges or 0) > 0:
+            rows.append([str(b.date or ''), 'BILL PAYMENT', 'INFLOW', b.employee_name, b.charges_qr_account, b.receipt_ref, 'MATCHED', f"Charges ({b.customer_name})", float(b.total_customer_charges or 0)])
+        for sp in (b.bill_splits if isinstance(b.bill_splits, list) else []):
+            if isinstance(sp, dict) and re.sub(r'[^A-Z0-9]', '', str(sp.get('gateway') or '').strip().upper()) == 'CENTRALQR':
+                rows.append([str(sp.get('date') or b.date or ''), 'BILL PAYMENT', 'OUTFLOW', b.employee_name, '', '', 'MATCHED', f"Bill Paid ({b.customer_name})", float(sp.get('amount') or 0)])
+
+    rows.sort(key=lambda r: r[0], reverse=True)
+    summary_rows = [
+        ['Branch', branch_val],
+        ['Added QR Inflow (INR)', float(data.get('added_inflow') or 0)],
+        ['Bill QR Inflow (INR)', float(data.get('bill_qr_inflow') or 0)],
+        ['Debt QR Inflow (INR)', float(data.get('debt_qr_inflow') or 0)],
+        ['Swipe QR Outflow (INR)', float(data.get('swipe_qr_debit') or 0)],
+        ['Bill QR Outflow (INR)', float(data.get('bill_qr_debit') or 0)],
+        ['C2C QR Outflow (INR)', float(data.get('c2c_qr_debit') or 0)],
+        ['Expense QR Outflow (INR)', float(data.get('expense_qr_debit') or 0)],
+        ['Salary QR Outflow (INR)', float(data.get('salary_qr_debit') or 0)],
+        ['Available Central QR Balance (INR)', float(data.get('total_balance') or 0)],
+    ]
+    return _workbook_response(
+        f'central_qr_ledger_{branch_val.replace(" ", "_")}.xlsx',
+        [
+            {
+                'title': 'Central QR Ledger',
+                'headers': ['Date', 'Source', 'Flow', 'Staff', 'QR Account', 'UTR / Ref', 'Reconciliation', 'Detail', 'Amount (INR)'],
+                'rows': rows,
+                'totals': ['NET CENTRAL QR BALANCE', '', '', '', '', '', '', '', float(data.get('total_balance') or 0)],
+            },
+            {
+                'title': 'Summary',
+                'headers': ['Metric', 'Value'],
+                'rows': summary_rows,
+            },
+        ],
+    )
+
+
+@api_view(['GET'])
+def debts_export_excel_view(request):
+    res = debts_summary_view(request._request)
+    data = res.data if hasattr(res, 'data') else {}
+    branch_val = str(data.get('branch') or request.query_params.get('branch') or 'All')
+    cust_rows = []
+    for c in data.get('customers') or []:
+        cust_rows.append([
+            str(c.get('customer_name') or ''),
+            str(c.get('customer_phone') or ''),
+            ', '.join(c.get('cards') or []),
+            ', '.join(c.get('staff_names') or []),
+            str(c.get('latest_date') or ''),
+            float(c.get('total_charged') or 0),
+            float(c.get('total_paid') or 0),
+            float(c.get('pending_amount') or 0),
+        ])
+    pay_rows = []
+    for p in data.get('recent_payments') or []:
+        pay_rows.append([
+            str(p.get('payment_date') or ''),
+            str(p.get('customer_name') or ''),
+            str(p.get('customer_phone') or ''),
+            str(p.get('staff_name') or ''),
+            str(p.get('payment_mode') or ''),
+            str(p.get('qr_account_details') or ''),
+            str(p.get('remark') or ''),
+            float(p.get('amount_paid') or 0),
+        ])
+    return _workbook_response(
+        f'debts_ledger_{branch_val.replace(" ", "_")}.xlsx',
+        [
+            {
+                'title': 'Customer Debts',
+                'headers': ['Customer Name', 'Phone', 'Cards', 'Staff', 'Latest Date', 'Total Charged (INR)', 'Total Collected (INR)', 'Pending Balance (INR)'],
+                'rows': cust_rows,
+                'totals': [
+                    'TOTALS',
+                    '',
+                    '',
+                    '',
+                    '',
+                    float(data.get('total_charged') or 0),
+                    float(data.get('total_paid') or 0),
+                    float(data.get('total_pending') or 0),
+                ],
+            },
+            {
+                'title': 'Debt Collections',
+                'headers': ['Payment Date', 'Customer Name', 'Phone', 'Staff', 'Mode', 'QR Account', 'Remark', 'Amount Paid (INR)'],
+                'rows': pay_rows,
+            },
+        ],
+    )
+
 
 
 

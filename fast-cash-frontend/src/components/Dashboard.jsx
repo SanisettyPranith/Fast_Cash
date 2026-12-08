@@ -161,6 +161,8 @@ export default function Dashboard({
           profit: 0,
           swipesCount: 0,
           billsCount: 0,
+          c2cCount: 0,
+          c2cVolume: 0,
         };
       }
 
@@ -169,6 +171,9 @@ export default function Dashboard({
       map[clientKey].profit += item.profit;
       if (item.type === 'bill') {
         map[clientKey].billsCount += 1;
+      } else if (item.type === 'c2c') {
+        map[clientKey].c2cCount += 1;
+        map[clientKey].c2cVolume += item.volume;
       } else {
         map[clientKey].swipesCount += 1;
       }
@@ -216,8 +221,9 @@ export default function Dashboard({
     return acc + vol;
   }, 0);
   const billsProfit = todayBills.reduce((acc, b) => acc + Number(b.total_profit || 0), 0);
+  const c2cProfit = todayC2C.reduce((acc, c) => acc + Number(c.profit_made || 0), 0);
 
-  const totalHistoricalCount = (transactions || []).length + (billingTransactions || []).length;
+  const totalHistoricalCount = (transactions || []).length + (billingTransactions || []).length + (cardToCardPayments || []).length;
 
   const todayFormatted = new Date().toLocaleDateString('en-IN', {
     weekday: 'short',
@@ -426,7 +432,7 @@ export default function Dashboard({
           </h3>
           <div className="mt-3 flex items-center space-x-1.5">
             <span className="inline-block text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200/70 px-2 py-0.5 rounded-md">
-              {totalCount} {totalCount === 1 ? 'Transaction' : 'Transactions'} Today ({todaySwipes.length} Swipes • {todayBills.length} Bills)
+              {totalCount} {totalCount === 1 ? 'Transaction' : 'Transactions'} Today ({todaySwipes.length} Swipes • {todayBills.length} Bills{todayC2C.length > 0 ? ` • ${todayC2C.length} C2C` : ''})
             </span>
           </div>
         </div>
@@ -466,7 +472,7 @@ export default function Dashboard({
           </h3>
           <div className="mt-3 flex items-center space-x-1.5">
             <span className="inline-block text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-100 px-2 py-0.5 rounded-md">
-              Swipes: ₹{swipesProfit.toLocaleString('en-IN')} • Bills: ₹{billsProfit.toLocaleString('en-IN')}
+              Swipes: ₹{swipesProfit.toLocaleString('en-IN')} • Bills: ₹{billsProfit.toLocaleString('en-IN')}{c2cProfit !== 0 ? ` • C2C: ₹${c2cProfit.toLocaleString('en-IN')}` : ''}
             </span>
           </div>
         </div>
@@ -651,10 +657,18 @@ export default function Dashboard({
                             <p className="text-sm font-bold text-slate-800 leading-tight">
                               {item.name}
                             </p>
-                            <div className="flex items-center space-x-2 text-[11px] text-slate-500 font-medium mt-0.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 font-medium mt-0.5">
                               <span className="text-indigo-700 font-semibold">{item.swipesCount} Swipes</span>
                               <span>&bull;</span>
                               <span className="text-emerald-700 font-semibold">{item.billsCount} Bills</span>
+                              {item.c2cCount > 0 && (
+                                <>
+                                  <span>&bull;</span>
+                                  <span className="text-purple-700 font-semibold">
+                                    {item.c2cCount} C2C (₹{item.c2cVolume.toLocaleString('en-IN')})
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </div>
                         </div>

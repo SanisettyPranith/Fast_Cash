@@ -5,6 +5,7 @@ import {
   deleteCardToCardPayment,
   addCardToCardPayout,
   getGatewayWallets,
+  getBankAccounts,
   autosavePendingDraft,
   discardPendingDraft,
   saveLocalPendingDraft,
@@ -14,6 +15,7 @@ import {
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
+import BankSelectWithAdd from './BankSelectWithAdd';
 
 const EMPTY_LIST = [];
 
@@ -29,6 +31,8 @@ export default function CardToCardPayment({
   loginUsername = '',
   directory = EMPTY_LIST,
   platformCharges = EMPTY_LIST,
+  banks = EMPTY_LIST,
+  onBankAdded,
   reloadData,
   resumeRequest = null,
   onClearResumeRequest,
@@ -75,6 +79,7 @@ export default function CardToCardPayment({
   // Modal Form state
   const [entryDate, setEntryDate] = useState(todayStr);
   const [unlockBackdate, setUnlockBackdate] = useState(false);
+  const [backdateRequestSent, setBackdateRequestSent] = useState(false);
   const [backdateApprovalId, setBackdateApprovalId] = useState(null);
   const [teamLeadBackdateReason, setTeamLeadBackdateReason] = useState('');
   const [staffName, setStaffName] = useState(() => (currentUser || '').trim() || staffOptions[0] || '');
@@ -96,6 +101,23 @@ export default function CardToCardPayment({
   const [remarks, setRemarks] = useState('');
   const [isVerified, setIsVerified] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [bankAccounts, setBankAccounts] = useState([]);
+  const [principalAccountId, setPrincipalAccountId] = useState('');
+  const [routeThroughPrincipalAccount, setRouteThroughPrincipalAccount] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getBankAccounts({ branch: activeBranch })
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.data)) {
+          setBankAccounts(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBranch, showModal]);
 
   // Two-step wallet settlement + split payout state (same workflow as Credit Swipe)
   const [savedC2CSwipeId, setSavedC2CSwipeId] = useState(null);
@@ -288,6 +310,8 @@ export default function CardToCardPayment({
     setPaymentMethod('IMPS');
     setRemarks('');
     setIsVerified(true);
+    setPrincipalAccountId('');
+    setRouteThroughPrincipalAccount(false);
   };
 
   const clearDraftByKey = async (draftKey) => {
@@ -334,6 +358,8 @@ export default function CardToCardPayment({
     setPaymentMethod(rec.payment_method || 'IMPS');
     setRemarks(rec.remarks || '');
     setIsVerified(rec.is_verified !== false);
+    setPrincipalAccountId(rec.principal_account ? String(rec.principal_account) : '');
+    setRouteThroughPrincipalAccount(Boolean(rec.route_through_principal_account));
     const existingPayouts = Array.isArray(rec.payout_splits) ? rec.payout_splits : [];
     const hasPending = Number(rec.pending_customer_payout || 0) > 0.01;
     if (existingPayouts.length > 1 || hasPending) {
@@ -352,7 +378,11 @@ export default function CardToCardPayment({
     const f = d.form_data || {};
     setEditingRecord(null);
     setActiveDraftKey(d.draft_key || '');
-    setEntryDate(f.entryDate || todayStr);
+    const restoredDate = f.entryDate || todayStr;
+    const isBackdated = Boolean(f.unlockBackdate || (restoredDate && restoredDate < todayStr));
+    setEntryDate(restoredDate);
+    setUnlockBackdate(isBackdated);
+    setBackdateRequestSent(Boolean(f.backdateRequestSent || isBackdated));
     setStaffName(f.staffName || d.staff_name || (currentUser || '').trim() || staffOptions[0] || '');
     setCustomerPhone(f.customerPhone || d.customer_phone || '');
     setCustomerName(f.customerName || d.customer_name || '');
@@ -371,30 +401,20 @@ export default function CardToCardPayment({
     setPaymentMethod(f.paymentMethod || 'IMPS');
     setRemarks(f.remarks || '');
     setIsVerified(f.isVerified !== false);
+    setPrincipalAccountId(f.principalAccountId || '');
+    setRouteThroughPrincipalAccount(Boolean(f.routeThroughPrincipalAccount));
     setShowModal(true);
     if (typeof onClearResumeRequest === 'function') {
       onClearResumeRequest();
     }
   }, [resumeRequest, onClearResumeRequest, todayStr, currentUser, staffOptions, gatewayOptions]);
 
-  // Auto-save C2C draft while typing in Create mode (power-cut recovery)
-  const autosaveTimerRef = useRef(null);
-  useEffect(() => {
-    if (!showModal || editingRecord || !activeDraftKey) return;
-    const hasMeaningfulData = Boolean(
-      customerPhone ||
-        customerName ||
-        sourceCardBank ||
-        sourceCardLast4 ||
-        targetCardBank ||
-        targetCardLast4 ||
-        principalAmount ||
-        customerChargeRate
+  const buildC2CDraftObject = (draftKeyVal, forceBackdateFlag = false) => {
+    const isBackdatedEntry = Boolean(
+      forceBackdateFlag || unlockBackdate || backdateRequestSent || (entryDate && entryDate < todayStr)
     );
-    if (!hasMeaningfulData) return;
-
-    const draftObj = {
-      draft_key: activeDraftKey,
+    return {
+      draft_key: draftKeyVal,
       branch: activeBranch,
       entry_type: 'CARD_TO_CARD',
       staff_name: staffName,
@@ -406,6 +426,8 @@ export default function CardToCardPayment({
       date: todayStr,
       form_data: {
         entryDate,
+        unlockBackdate: isBackdatedEntry,
+        backdateRequestSent: Boolean(forceBackdateFlag || backdateRequestSent),
         staffName,
         customerPhone,
         customerName,
@@ -424,8 +446,31 @@ export default function CardToCardPayment({
         paymentMethod,
         remarks,
         isVerified,
+        principalAccountId,
+        routeThroughPrincipalAccount,
       },
     };
+  };
+
+  const autosaveTimerRef = useRef(null);
+  useEffect(() => {
+    if (!showModal || editingRecord || !activeDraftKey) return;
+    const hasMeaningfulData = Boolean(
+      customerPhone ||
+        customerName ||
+        sourceCardBank ||
+        sourceCardLast4 ||
+        targetCardBank ||
+        targetCardLast4 ||
+        principalAmount ||
+        customerChargeRate ||
+        unlockBackdate ||
+        backdateRequestSent ||
+        (entryDate && entryDate < todayStr)
+    );
+    if (!hasMeaningfulData) return;
+
+    const draftObj = buildC2CDraftObject(activeDraftKey);
 
     saveLocalPendingDraft(draftObj);
     if (typeof onDraftsChanged === 'function') onDraftsChanged();
@@ -468,35 +513,44 @@ export default function CardToCardPayment({
     paymentMethod,
     remarks,
     isVerified,
+    unlockBackdate,
+    backdateRequestSent,
     onDraftsChanged,
   ]);
 
+  const handleC2CBackdateRequestSent = async () => {
+    setBackdateRequestSent(true);
+    const draftKeyVal =
+      activeDraftKey ||
+      `c2c_${activeBranch}_${String(loginUsername || currentUser || role || 'user').trim().toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now()}`;
+    if (!activeDraftKey) setActiveDraftKey(draftKeyVal);
+    const draftObj = buildC2CDraftObject(draftKeyVal, true);
+    saveLocalPendingDraft(draftObj);
+    if (typeof onDraftsChanged === 'function') onDraftsChanged();
+    try {
+      await autosavePendingDraft(draftObj);
+    } catch {
+      saveLocalPendingDraft(draftObj);
+    }
+    if (typeof reloadData === 'function') await reloadData();
+  };
+
   const handleCloseModal = () => {
     const keyToDiscard = activeDraftKey;
+    const keepForPendingApproval = Boolean(backdateRequestSent || (entryDate && entryDate < todayStr));
     resetForm();
+    setBackdateRequestSent(false);
+    setUnlockBackdate(false);
     setActiveDraftKey('');
     setShowModal(false);
-    if (keyToDiscard) {
+    if (keyToDiscard && !keepForPendingApproval) {
       clearDraftByKey(keyToDiscard);
     }
   };
 
-  // Step 1 One-Time Save: Saves Source Card Swipe & credits Net Settled amount to Gateway Wallet ONCE
   const handleSaveSwipeToWallet = async () => {
     if (savedC2CSwipeId || savingSwipeStep) return;
-    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
-    if (phoneDigits.length !== 10) {
-      alert('Customer Mobile Number must be strictly 10 digits.');
-      return;
-    }
-    if (!customerName || !customerName.trim()) {
-      alert('Please enter Customer Full Name.');
-      return;
-    }
-    if (!sourceCardLast4 || sourceCardLast4.length !== 4) {
-      alert('Source Card Last 4 digits must be strictly 4 digits.');
-      return;
-    }
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '').slice(0, 20);
     if (!gateway || !gateway.trim()) {
       alert('Please select a Gateway / Website.');
       return;
@@ -514,17 +568,17 @@ export default function CardToCardPayment({
         branch: activeBranch,
         date: entryDate || todayStr,
         staff_name: staffName,
-        customer_name: customerName.trim(),
+        customer_name: customerName.trim() || 'Customer',
         customer_phone: phoneDigits,
         source_card_bank: sourceCardBank.trim(),
         source_card_network: sourceCardNetwork,
-        source_card_last4: sourceCardLast4,
+        source_card_last4: String(sourceCardLast4 || '').replace(/\D/g, '').slice(0, 4),
         gateway: gwUpper,
         sub_gateway: subGateway,
         payout_gateway: gwUpper,
         target_card_bank: targetCardBank.trim(),
         target_card_network: targetCardNetwork,
-        target_card_last4: targetCardLast4,
+        target_card_last4: String(targetCardLast4 || '').replace(/\D/g, '').slice(0, 4),
         principal_amount: parseFloat(principalAmount) || 0,
         customer_charge_rate: hasCustRate ? parseFloat(customerChargeRate) || 0 : 0,
         customer_payout_amount: hasCustRate ? parseFloat(computedPayout) || 0 : 0,
@@ -532,6 +586,8 @@ export default function CardToCardPayment({
         payout_splits: [],
         remarks: remarks.trim(),
         is_verified: Boolean(isVerified),
+        principal_account: principalAccountId ? Number(principalAccountId) : null,
+        route_through_principal_account: Boolean(principalAccountId && routeThroughPrincipalAccount),
       };
       if (backdateApprovalId) {
         payload.backdate_approval_id = backdateApprovalId;
@@ -608,22 +664,16 @@ export default function CardToCardPayment({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
-    if (phoneDigits.length !== 10) {
-      alert('Customer Mobile Number must be strictly 10 digits.');
-      return;
-    }
-    if (!sourceCardLast4 || sourceCardLast4.length !== 4 || !targetCardLast4 || targetCardLast4.length !== 4) {
-      alert('Both Source Card and Target Card Last 4 digits must be 4 digits.');
-      return;
-    }
-    if (String(customerChargeRate ?? '').trim() === '') {
-      alert('Please enter Customer Charges (%).');
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '').slice(0, 20);
+    const principalNum = parseFloat(principalAmount) || 0;
+    if (!(principalNum > 0)) {
+      alert('Please enter Principal Amount (₹) greater than 0.');
       return;
     }
 
     const effectivePayoutGw = String(payoutGateway || gateway || '').trim().toUpperCase();
-    const custAmtNum = parseFloat(computedPayout) || 0;
+    const custRateVal = parseFloat(customerChargeRate) || 0;
+    const custAmtNum = computedPayout !== '' ? (parseFloat(computedPayout) || 0) : Number((principalNum - (principalNum * (custRateVal / 100))).toFixed(2));
     let finalPayoutSplits = [];
     if (payoutMode === 'full') {
       if (custAmtNum > 0) {
@@ -655,17 +705,17 @@ export default function CardToCardPayment({
         branch: activeBranch,
         date: entryDate || todayStr,
         staff_name: staffName,
-        customer_name: customerName.trim(),
+        customer_name: customerName.trim() || 'Customer',
         customer_phone: phoneDigits,
         source_card_bank: sourceCardBank.trim(),
         source_card_network: sourceCardNetwork,
-        source_card_last4: sourceCardLast4,
+        source_card_last4: String(sourceCardLast4 || '').replace(/\D/g, '').slice(0, 4),
         gateway,
         sub_gateway: subGateway,
         payout_gateway: finalPayoutSplits[0]?.gateway || effectivePayoutGw,
         target_card_bank: targetCardBank.trim(),
         target_card_network: targetCardNetwork,
-        target_card_last4: targetCardLast4,
+        target_card_last4: String(targetCardLast4 || '').replace(/\D/g, '').slice(0, 4),
         principal_amount: parseFloat(principalAmount) || 0,
         customer_charge_rate: parseFloat(customerChargeRate) || 0,
         customer_payout_amount: custAmtNum,
@@ -673,6 +723,8 @@ export default function CardToCardPayment({
         payout_splits: finalPayoutSplits,
         remarks: remarks.trim(),
         is_verified: Boolean(isVerified),
+        principal_account: principalAccountId ? Number(principalAccountId) : null,
+        route_through_principal_account: Boolean(principalAccountId && routeThroughPrincipalAccount),
       };
       if (backdateApprovalId) {
         payload.backdate_approval_id = backdateApprovalId;
@@ -689,9 +741,15 @@ export default function CardToCardPayment({
         await updateCardToCardPayment(editingRecord.id, payload);
       } else if (savedC2CSwipeId && typeof savedC2CSwipeId === 'number') {
         const step2Patch = {
+          gateway,
+          sub_gateway: subGateway,
+          principal_amount: payload.principal_amount,
           customer_charge_rate: payload.customer_charge_rate,
           customer_payout_amount: payload.customer_payout_amount,
           payout_gateway: payload.payout_gateway,
+          source_card_bank: payload.source_card_bank,
+          source_card_network: payload.source_card_network,
+          source_card_last4: payload.source_card_last4,
           target_card_bank: payload.target_card_bank,
           target_card_network: payload.target_card_network,
           target_card_last4: payload.target_card_last4,
@@ -699,6 +757,8 @@ export default function CardToCardPayment({
           payout_splits: finalPayoutSplits,
           remarks: payload.remarks,
           is_verified: payload.is_verified,
+          principal_account: payload.principal_account,
+          route_through_principal_account: payload.route_through_principal_account,
         };
         if (isAdmin) {
           step2Patch.profit_made = payload.profit_made;
@@ -1044,7 +1104,7 @@ export default function CardToCardPayment({
               <th className="p-3">Source Card → Target Card</th>
               <th className="p-3">Gateway</th>
               <th className="p-3 text-right">Principal (₹)</th>
-              <th className="p-3 text-right">Cust %</th>
+              <th className="p-3 text-right min-w-[95px] whitespace-nowrap">Cust %</th>
               <th className="p-3 text-right">Net Transfer (₹)</th>
               <th className="p-3 text-right">Our %</th>
               {isAdmin && <th className="p-3 text-right">Profit (₹)</th>}
@@ -1084,6 +1144,12 @@ export default function CardToCardPayment({
                     <span className="font-bold text-slate-800">{rec.gateway}</span>
                     {rec.sub_gateway && (
                       <span className="block text-[10px] text-indigo-700 font-semibold">{rec.sub_gateway}</span>
+                    )}
+                    {rec.principal_account_label && (
+                      <span className="block text-[10px] text-emerald-700 font-bold">
+                        {rec.route_through_principal_account ? 'Principal A/C: ' : 'Linked A/C: '}
+                        {rec.principal_account_label}
+                      </span>
                     )}
                   </td>
                   <td className="p-3 text-right font-bold">{formatINR(rec.principal_amount)}</td>
@@ -1240,52 +1306,51 @@ export default function CardToCardPayment({
                   summary={`Card-to-Card ₹${principalAmount || 0} (${customerName || 'Customer'})`}
                   onApprovalReady={setBackdateApprovalId}
                   onTeamLeadReasonChange={setTeamLeadBackdateReason}
+                  onRequestSent={handleC2CBackdateRequestSent}
                 />
 
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
-                    Customer Mobile Number (10 Digits) *
+                    Customer Mobile Number
                   </label>
                   <input
                     type="tel"
-                    maxLength={10}
+                    maxLength={15}
                     inputMode="numeric"
-                    pattern="[0-9]{10}"
                     value={customerPhone}
-                    onChange={(e) => setCustomerPhone(String(e.target.value || '').replace(/\D/g, '').slice(0, 10))}
-                    placeholder="e.g. 9876543210"
+                    onChange={(e) => setCustomerPhone(String(e.target.value || '').replace(/\D/g, '').slice(0, 15))}
+                    placeholder="e.g. 9876543210 (Optional)"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono font-bold"
-                    required
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Customer Full Name *</label>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Customer Full Name</label>
                   <input
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="e.g. RAMESH KUMAR"
+                    placeholder="e.g. RAMESH KUMAR (Optional)"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold uppercase"
-                    required
                   />
                 </div>
 
-                {/* Source Card (Swiped Card) */}
-                <div className="md:col-span-2 bg-amber-50/60 border border-amber-200 rounded-xl p-3 space-y-2">
+                <div className="md:col-span-2 bg-amber-50/60 border border-amber-200 rounded-xl p-3 space-y-2.5">
                   <span className="text-xs font-extrabold uppercase text-amber-900 block">
                     1. Source Card (Swiped Card) &amp; Gateway
                   </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input
-                      type="text"
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+                    <BankSelectWithAdd
+                      ariaLabel="Source Card Bank"
                       value={sourceCardBank}
-                      onChange={(e) => setSourceCardBank(e.target.value)}
-                      placeholder="Source Bank (e.g. HDFC)"
-                      className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
-                      required
+                      onChange={setSourceCardBank}
+                      banks={banks}
+                      onBankAdded={onBankAdded}
+                      placeholder="Select Source Bank"
+                      selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
                     />
                     <select
+                      aria-label="Source Card Network"
                       value={sourceCardNetwork}
                       onChange={(e) => setSourceCardNetwork(e.target.value)}
                       className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
@@ -1299,11 +1364,11 @@ export default function CardToCardPayment({
                     <input
                       type="text"
                       maxLength={4}
+                      aria-label="Source Card Last 4"
                       value={sourceCardLast4}
                       onChange={(e) => setSourceCardLast4(String(e.target.value || '').replace(/\D/g, '').slice(0, 4))}
-                      placeholder="Source Last 4 *"
+                      placeholder="Source Last 4"
                       className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold"
-                      required
                     />
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -1311,8 +1376,7 @@ export default function CardToCardPayment({
                       aria-label="C2C Gateway"
                       value={gateway}
                       onChange={(e) => setGateway(e.target.value)}
-                      disabled={Boolean(savedC2CSwipeId)}
-                      className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold disabled:bg-slate-100"
+                      className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold"
                     >
                       {gatewayOptions.map((g) => (
                         <option key={g} value={g}>{g}</option>
@@ -1323,8 +1387,7 @@ export default function CardToCardPayment({
                         aria-label="C2C Sub-Gateway"
                         value={subGateway}
                         onChange={(e) => setSubGateway(e.target.value)}
-                        disabled={Boolean(savedC2CSwipeId)}
-                        className="px-3 py-2 bg-white border border-indigo-300 rounded-lg text-xs font-bold text-indigo-900 disabled:bg-slate-100"
+                        className="px-3 py-2 bg-white border border-indigo-300 rounded-lg text-xs font-bold text-indigo-900"
                       >
                         {subGatewayOptions.map((s) => (
                           <option key={s.name} value={s.name}>
@@ -1337,15 +1400,46 @@ export default function CardToCardPayment({
                         type="text"
                         value={subGateway}
                         onChange={(e) => setSubGateway(e.target.value)}
-                        disabled={Boolean(savedC2CSwipeId)}
                         placeholder="Sub-Gateway (optional)"
-                        className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs disabled:bg-slate-100"
+                        className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
                       />
                     )}
                   </div>
+                  <div className="bg-white/90 border border-indigo-200 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-indigo-900 mb-1">
+                        Principal Account (Settlement Bank Account)
+                      </label>
+                      <select
+                        aria-label="Principal Account"
+                        value={principalAccountId}
+                        onChange={(e) => {
+                          setPrincipalAccountId(e.target.value);
+                          if (e.target.value) setRouteThroughPrincipalAccount(true);
+                        }}
+                        className="w-full px-2.5 py-1.5 border border-indigo-200 rounded-lg text-xs font-bold bg-white"
+                      >
+                        <option value="">-- Direct Website Wallet Only --</option>
+                        {bankAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.bank_name} • {acc.account_no} ({acc.account_holder_name})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <label className="inline-flex items-center space-x-2 text-xs font-semibold text-indigo-950 cursor-pointer pt-3 sm:pt-4">
+                      <input
+                        type="checkbox"
+                        checked={routeThroughPrincipalAccount}
+                        disabled={!principalAccountId}
+                        onChange={(e) => setRouteThroughPrincipalAccount(e.target.checked)}
+                        className="w-4 h-4 rounded border-indigo-300 text-indigo-600"
+                      />
+                      <span>Route / Record Ledger Transfer via Principal Account</span>
+                    </label>
+                  </div>
                 </div>
 
-                {/* Principal Amount + Step 1 Save Swipe to Wallet */}
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Principal Amount (₹) *</label>
                   <input
@@ -1353,9 +1447,8 @@ export default function CardToCardPayment({
                     step="0.01"
                     value={principalAmount}
                     onChange={(e) => setPrincipalAmount(e.target.value)}
-                    disabled={Boolean(savedC2CSwipeId)}
                     placeholder="e.g. 50000"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold disabled:bg-slate-100"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold"
                     required
                   />
                 </div>
@@ -1389,21 +1482,22 @@ export default function CardToCardPayment({
                   )}
                 </div>
 
-                {/* Target Card (Bill Paid To) */}
                 <div className="md:col-span-2 bg-emerald-50/60 border border-emerald-200 rounded-xl p-3 space-y-2">
                   <span className="text-xs font-extrabold uppercase text-emerald-900 block">
                     2. Target Credit Card (Receiving Bill Payment)
                   </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input
-                      type="text"
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+                    <BankSelectWithAdd
+                      ariaLabel="Target Card Bank"
                       value={targetCardBank}
-                      onChange={(e) => setTargetCardBank(e.target.value)}
-                      placeholder="Target Bank (e.g. ICICI)"
-                      className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
-                      required
+                      onChange={setTargetCardBank}
+                      banks={banks}
+                      onBankAdded={onBankAdded}
+                      placeholder="Select Target Bank"
+                      selectClassName="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold uppercase"
                     />
                     <select
+                      aria-label="Target Card Network"
                       value={targetCardNetwork}
                       onChange={(e) => setTargetCardNetwork(e.target.value)}
                       className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
@@ -1417,25 +1511,24 @@ export default function CardToCardPayment({
                     <input
                       type="text"
                       maxLength={4}
+                      aria-label="Target Card Last 4"
                       value={targetCardLast4}
                       onChange={(e) => setTargetCardLast4(String(e.target.value || '').replace(/\D/g, '').slice(0, 4))}
-                      placeholder="Target Last 4 *"
+                      placeholder="Target Last 4"
                       className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold"
-                      required
                     />
                   </div>
                 </div>
 
-                <div className={isAdmin ? '' : 'md:col-span-2'}>
-                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Customer Charges (%) *</label>
+                <div className={isAdmin ? 'min-w-[190px]' : 'md:col-span-2 min-w-[210px]'}>
+                  <label className="block text-xs font-bold uppercase text-slate-700 mb-1 whitespace-nowrap">Customer Charges (%)</label>
                   <input
                     type="number"
                     step="0.01"
                     value={customerChargeRate}
                     onChange={(e) => setCustomerChargeRate(e.target.value)}
                     placeholder="e.g. 2.50"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-bold"
-                    required
+                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-slate-900"
                   />
                 </div>
 

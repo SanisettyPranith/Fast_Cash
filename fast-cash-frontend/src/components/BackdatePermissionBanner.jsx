@@ -9,6 +9,7 @@ export default function BackdatePermissionBanner({
   summary = '',
   onApprovalReady,
   onTeamLeadReasonChange,
+  onRequestSent,
 }) {
   const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   const isBackdated = Boolean(targetDate && targetDate < todayStr);
@@ -92,7 +93,7 @@ export default function BackdatePermissionBanner({
     setSubmitting(true);
     setFeedback('');
     try {
-      await createBackdateApproval({
+      const res = await createBackdateApproval({
         branch: branch || 'Vijayawada',
         entry_type: entryType,
         target_date: targetDate,
@@ -100,7 +101,10 @@ export default function BackdatePermissionBanner({
         payload_summary: summary || `${entryType} entry for ${targetDate}`,
       });
       setReason('');
-      setFeedback('Request sent to Team Lead for permission.');
+      if (onRequestSent) {
+        await onRequestSent(res?.data);
+      }
+      setFeedback('Request sent to Team Lead & entry saved in Pending Transactions.');
       await fetchApprovals();
     } catch (err) {
       setFeedback(err?.response?.data?.detail || 'Failed to send backdate approval request.');

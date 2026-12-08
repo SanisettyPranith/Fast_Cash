@@ -23,6 +23,7 @@ from .views import (
     BackdatedEntryApprovalViewSet,
     EmployeeTargetViewSet,
     AchievementBonusViewSet,
+    BankOptionViewSet,
     login_view,
     my_permissions_view,
     customer_lookup_view,
@@ -37,6 +38,9 @@ from .views import (
     inactivity_config_view,
     inactivity_alerts_view,
     acknowledge_inactivity_alert_view,
+    cash_export_excel_view,
+    qr_export_excel_view,
+    debts_export_excel_view,
 )
 
 router = DefaultRouter()
@@ -62,6 +66,7 @@ router.register(r'audit-logs', AuditLogViewSet, basename='audit-log')
 router.register(r'backdate-approvals', BackdatedEntryApprovalViewSet, basename='backdate-approval')
 router.register(r'targets', EmployeeTargetViewSet, basename='employee-target')
 router.register(r'achievement-bonuses', AchievementBonusViewSet, basename='achievement-bonus')
+router.register(r'banks', BankOptionViewSet, basename='bank-option')
 
 urlpatterns = [
     path('', include(router.urls)),
@@ -72,6 +77,9 @@ urlpatterns = [
     path('admin-password/reset/', admin_password_reset_view, name='admin-password-reset'),
     path('gateway-wallets/', gateway_wallets_view, name='gateway-wallets'),
     path('gateway-wallets/topup/', gateway_wallet_topup_view, name='gateway-wallet-topup'),
+    path('cash/export-excel/', cash_export_excel_view, name='cash-export-excel'),
+    path('qr/export-excel/', qr_export_excel_view, name='qr-export-excel'),
+    path('debts/export-excel/', debts_export_excel_view, name='debts-export-excel'),
     path('debts/summary/', debts_summary_view, name='debts-summary'),
     path('debts/record-payment/', record_debt_payment_view, name='debts-record-payment'),
     path('debts/add-charge/', add_debt_charge_view, name='debts-add-charge'),

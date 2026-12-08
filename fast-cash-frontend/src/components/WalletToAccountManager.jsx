@@ -6,6 +6,9 @@ import {
   deleteBankAccount,
   getWalletLedger,
   topUpGatewayWallet,
+  exportWalletLedgerCsv,
+  escapeCSV,
+  downloadBlobFile,
 } from '../api';
 
 const EMPTY_LIST = [];
@@ -214,9 +217,56 @@ export default function WalletToAccountManager({
     [filteredTransfers]
   );
 
+  const handleDownloadCsv = async () => {
+    const branchSlug = (activeBranch || 'All').replace(/\s+/g, '_');
+    const filename = `wallet_to_account_transfers_${branchSlug}${dateFilter ? `_${dateFilter}` : ''}.csv`;
+    try {
+      const res = await exportWalletLedgerCsv({
+        branch: activeBranch || 'Vijayawada',
+        wallet_scope: 'GATEWAY',
+        entry_type: 'DEDUCT',
+        date: dateFilter || '',
+        q: searchTerm.trim(),
+      });
+      if (res?.data && (res.data instanceof Blob ? res.data.size > 0 : Boolean(res.data))) {
+        downloadBlobFile(res.data, filename);
+        return;
+      }
+    } catch {
+    }
+    const headers = [
+      'Date',
+      'Branch',
+      'Source Wallet',
+      'Wallet Scope',
+      'Bank Name',
+      'Account Holder',
+      'Account No',
+      'IFSC',
+      'Transferred By',
+      'Note',
+      'Amount (INR)',
+    ];
+    const rows = filteredTransfers.map((tr) => [
+      tr.date || '',
+      tr.branch || activeBranch || '',
+      tr.gateway || '',
+      tr.wallet_scope || '',
+      tr.bank_name || '',
+      tr.account_holder_name || '',
+      tr.account_no || '',
+      tr.ifsc_code || '',
+      tr.created_by || '',
+      tr.note || '',
+      Number(tr.amount || 0).toFixed(2),
+    ]);
+    const csvLines = [headers, ...rows].map((row) => row.map(escapeCSV).join(','));
+    const csvBlob = new Blob(['\ufeff' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    downloadBlobFile(csvBlob, filename);
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header Banner */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -231,6 +281,13 @@ export default function WalletToAccountManager({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-extrabold shadow-xs transition cursor-pointer"
+          >
+            Download CSV
+          </button>
           <button
             type="button"
             onClick={openTransferModal}
