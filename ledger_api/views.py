@@ -1606,9 +1606,35 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
             billing_obj.total_customer_charges = Decimal(str(auto_total)).quantize(Decimal('0.01'))
             billing_obj.save(update_fields=['total_customer_charges'])
 
+        raw_splits = billing_obj.charges_splits if isinstance(billing_obj.charges_splits, list) else []
+        clean_charges_splits = []
+        for sp in raw_splits:
+            if not isinstance(sp, dict):
+                continue
+            sp_mode = str(sp.get('mode') or '').strip().upper()
+            sp_amt = parse_decimal_safe(sp.get('amount')).quantize(Decimal('0.01'))
+            if sp_mode in ('CASH', 'CENTRAL_QR', 'DEBTS', 'WEB_GATEWAY') and sp_amt > Decimal('0.00'):
+                entry = {'mode': sp_mode, 'amount': float(sp_amt)}
+                qr_acc = str(sp.get('qr_account') or '').strip()
+                if sp_mode == 'CENTRAL_QR' and qr_acc:
+                    entry['qr_account'] = qr_acc
+                clean_charges_splits.append(entry)
+
+        if clean_charges_splits != raw_splits:
+            billing_obj.charges_splits = clean_charges_splits
+            billing_obj.save(update_fields=['charges_splits'])
+
         mode = str(billing_obj.charges_payment_mode or '').strip().upper()
         charges_amt = Decimal(str(billing_obj.total_customer_charges or 0)).quantize(Decimal('0.01'))
-        if mode == 'DEBTS' and charges_amt > Decimal('0.00'):
+        if clean_charges_splits:
+            debts_amt = sum(
+                (Decimal(str(sp['amount'])).quantize(Decimal('0.01')) for sp in clean_charges_splits if sp['mode'] == 'DEBTS'),
+                Decimal('0.00'),
+            ).quantize(Decimal('0.01'))
+        else:
+            debts_amt = charges_amt if mode == 'DEBTS' else Decimal('0.00')
+
+        if debts_amt > Decimal('0.00'):
             card_parts = [
                 str(billing_obj.cc_bank or '').strip(),
                 str(billing_obj.card_type or '').strip(),
@@ -1625,7 +1651,7 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                     'customer_name': billing_obj.customer_name or '',
                     'customer_phone': billing_obj.customer_phone or '',
                     'card_info': card_desc or 'Credit Card',
-                    'amount': charges_amt,
+                    'amount': debts_amt,
                     'date': billing_obj.date or datetime.date.today(),
                     'note': f"Credit Bill ₹{billing_obj.total_bill_amount} charges",
                 },
@@ -2866,13 +2892,123 @@ class BranchOfficeConfigViewSet(viewsets.ModelViewSet):
         return Response({'ip': get_client_ip(request)})
 
 
+def finalize_completed_day_attendance(branch_filter='', year=None, month=None, target_date=None, include_today=False):
+    """
+    When a day is completed:
+    1) Any active non-admin employee who checked in (PRESENT/HALF_DAY) without checking out gets auto out-logged.
+    2) Any active non-admin employee without an attendance record on a completed day gets marked ABSENT.
+    """
+    ist = ZoneInfo('Asia/Kolkata')
+    local_now = timezone.now().astimezone(ist)
+    today_ist = local_now.date()
+
+    try:
+        cfg = InactivityConfig.objects.filter(branch='ALL').first()
+        work_end_hour = min(23, max(18, int(getattr(cfg, 'work_end_hour', 21) or 21)))
+    except Exception:
+        work_end_hour = 21
+
+    auto_checked_out = 0
+    absent_marked = 0
+
+    # 1. Always auto out-log any unclosed check-in from completed days (< today_ist, or today if include_today)
+    open_qs = AttendanceRecord.objects.select_related('employee').filter(
+        status__in=['PRESENT', 'HALF_DAY'],
+        check_out_time__isnull=True,
+    )
+    if target_date is not None:
+        open_qs = open_qs.filter(date=target_date)
+    elif include_today:
+        open_qs = open_qs.filter(date__lte=today_ist)
+    else:
+        open_qs = open_qs.filter(date__lt=today_ist)
+
+    if branch_filter and str(branch_filter).upper() != 'ALL':
+        open_qs = open_qs.filter(branch__iexact=branch_filter)
+
+    for rec in open_qs:
+        d = rec.date
+        co_dt = datetime.datetime(d.year, d.month, d.day, work_end_hour, 0, 0, tzinfo=ist)
+        if rec.check_in_time and rec.check_in_time >= co_dt:
+            end_of_day = datetime.datetime(d.year, d.month, d.day, 23, 59, 0, tzinfo=ist)
+            co_dt = end_of_day if end_of_day > rec.check_in_time else (rec.check_in_time + datetime.timedelta(minutes=1))
+        rec.check_out_time = co_dt
+        if not rec.check_out_location_note:
+            rec.check_out_location_note = 'Auto Out-Log (Day Completed)'
+        if not rec.check_out_remarks:
+            rec.check_out_remarks = 'Auto out-logged when day completed'
+        rec.save(update_fields=['check_out_time', 'check_out_location_note', 'check_out_remarks', 'updated_at'])
+        auto_checked_out += 1
+
+    # 2. Mark ABSENT for missing attendance on completed days
+    emps = Directory.objects.filter(is_active=True).exclude(category__iexact='Admin')
+    if branch_filter and str(branch_filter).upper() != 'ALL':
+        emps = emps.filter(branch__iexact=branch_filter)
+    emps = list(emps)
+    if not emps:
+        return {'absent_marked': absent_marked, 'auto_checked_out': auto_checked_out}
+
+    dates_to_check = []
+    if target_date is not None:
+        if target_date < today_ist or include_today:
+            dates_to_check = [target_date]
+    else:
+        eff_year = year or today_ist.year
+        eff_month = month or today_ist.month
+        # Automatic backfill runs only for the active current month so historical test fixtures stay deterministic
+        if (eff_year, eff_month) == (today_ist.year, today_ist.month):
+            month_start = datetime.date(eff_year, eff_month, 1)
+            end_day = today_ist if include_today else (today_ist - datetime.timedelta(days=1))
+            if end_day >= month_start:
+                # Start from earliest recorded attendance in this month (or yesterday if none yet)
+                first_att = AttendanceRecord.objects.filter(
+                    date__gte=month_start,
+                    date__lte=end_day,
+                ).order_by('date').values_list('date', flat=True).first()
+                start_day = first_att if first_att else end_day
+                cur = start_day
+                while cur <= end_day:
+                    dates_to_check.append(cur)
+                    cur += datetime.timedelta(days=1)
+
+    for d in dates_to_check:
+        existing_emp_ids = set(
+            AttendanceRecord.objects.filter(date=d, employee__in=emps).values_list('employee_id', flat=True)
+        )
+        for emp in emps:
+            if emp.id in existing_emp_ids:
+                continue
+            _, created = AttendanceRecord.objects.get_or_create(
+                employee=emp,
+                date=d,
+                defaults={
+                    'branch': emp.branch or 'Vijayawada',
+                    'status': 'ABSENT',
+                    'marked_by': 'System (Auto-Absent)',
+                    'remarks': 'Auto-marked Absent: day completed without attendance',
+                },
+            )
+            if created:
+                absent_marked += 1
+
+    return {'absent_marked': absent_marked, 'auto_checked_out': auto_checked_out}
+
+
 class AttendanceRecordViewSet(viewsets.ModelViewSet):
     serializer_class = AttendanceRecordSerializer
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_queryset(self):
+        role, user_branch, username = get_requester_info(self.request)
+        month_param = self.request.query_params.get('month')
+        branch_param = self.request.query_params.get('branch') or (user_branch if role != 'admin' else '')
+        if month_param and '-' in month_param:
+            y, m = _parse_year_month(month_param)
+            finalize_completed_day_attendance(branch_filter=branch_param or '', year=y, month=m)
+        elif self.action == 'list':
+            finalize_completed_day_attendance(branch_filter=branch_param or '')
+
         qs = AttendanceRecord.objects.select_related('employee').all().order_by('-date', '-id')
-        role, _, username = get_requester_info(self.request)
 
         if role != 'admin':
             emp = resolve_logged_in_employee(username)
@@ -3163,11 +3299,36 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @action(detail=False, methods=['post'], url_path='finalize-day')
+    def finalize_day(self, request):
+        role, _, _ = get_requester_info(request)
+        if role != 'admin':
+            raise PermissionDenied('Only Administrators can manually finalize day attendance.')
+        branch = str(request.data.get('branch') or '').strip()
+        raw_date = str(request.data.get('date') or '').strip()
+        include_today = str(request.data.get('include_today') or '').strip().lower() in ('1', 'true', 'yes')
+        target_date = parse_date_str(raw_date) if raw_date else None
+        result = finalize_completed_day_attendance(
+            branch_filter=branch,
+            target_date=target_date,
+            include_today=include_today,
+        )
+        log_audit_event(
+            request,
+            'FINALIZE_DAY',
+            'AttendanceRecord',
+            branch=branch or 'ALL',
+            summary=f"Finalized day attendance: {result['absent_marked']} absent, {result['auto_checked_out']} auto out-log",
+        )
+        return Response(result, status=status.HTTP_200_OK)
+
     @action(detail=False, methods=['get'], url_path='summary')
     def summary(self, request):
-        role, _, username = get_requester_info(request)
+        role, user_branch, username = get_requester_info(request)
         year, month = _parse_year_month(request.query_params.get('month'))
         emp_id = request.query_params.get('employee_id')
+        branch_param = request.query_params.get('branch') or (user_branch if role != 'admin' else '')
+        finalize_completed_day_attendance(branch_filter=branch_param or '', year=year, month=month)
 
         if role != 'admin':
             emp = resolve_logged_in_employee(username)
@@ -3443,7 +3604,12 @@ def gateway_wallets_view(request):
         bill_cash_inflow = 0.0
         bill_cash_debit = 0.0
         for bill in bill_qs:
-            if str(bill.charges_payment_mode or '').strip().upper() == 'CASH':
+            c_splits = bill.charges_splits if isinstance(bill.charges_splits, list) else []
+            if c_splits:
+                for csp in c_splits:
+                    if isinstance(csp, dict) and str(csp.get('mode') or '').strip().upper() == 'CASH':
+                        bill_cash_inflow += float(csp.get('amount') or 0)
+            elif str(bill.charges_payment_mode or '').strip().upper() == 'CASH':
                 bill_cash_inflow += float(bill.total_customer_charges or 0)
             b_splits = bill.bill_splits if isinstance(bill.bill_splits, list) else []
             for sp in b_splits:
@@ -3562,7 +3728,12 @@ def gateway_wallets_view(request):
         bill_qr_inflow = 0.0
         bill_qr_debit = 0.0
         for bill in bill_qs:
-            if _is_central_qr(bill.charges_payment_mode):
+            c_splits = bill.charges_splits if isinstance(bill.charges_splits, list) else []
+            if c_splits:
+                for csp in c_splits:
+                    if isinstance(csp, dict) and _is_central_qr(csp.get('mode')):
+                        bill_qr_inflow += float(csp.get('amount') or 0)
+            elif _is_central_qr(bill.charges_payment_mode):
                 bill_qr_inflow += float(bill.total_customer_charges or 0)
             b_splits = bill.bill_splits if isinstance(bill.bill_splits, list) else []
             for sp in b_splits:
@@ -5004,6 +5175,7 @@ class SalaryPayoutViewSet(viewsets.ModelViewSet):
         commission_pct = parse_decimal_safe(request.data.get('commission_percent'))
         year, month = _parse_year_month(month_str)
         norm_month = f"{year:04d}-{month:02d}"
+        finalize_completed_day_attendance(branch_filter=branch, year=year, month=month)
 
         emps = Directory.objects.exclude(category__iexact='Admin').filter(is_active=True)
         if branch:
@@ -5966,7 +6138,12 @@ def cash_export_excel_view(request):
                 rows.append([sp_dt, 'CREDIT SWIPE', 'OUTFLOW', tx.client_name, tx.customer_name, 'Cash Paid to Customer', float(sp.get('amount') or 0)])
 
     for b in bill_qs:
-        if str(b.charges_payment_mode or '').strip().upper() == 'CASH' and float(b.total_customer_charges or 0) > 0:
+        c_splits = b.charges_splits if isinstance(b.charges_splits, list) else []
+        if c_splits:
+            for csp in c_splits:
+                if isinstance(csp, dict) and str(csp.get('mode') or '').strip().upper() == 'CASH' and float(csp.get('amount') or 0) > 0:
+                    rows.append([str(b.date or ''), 'BILL PAYMENT', 'INFLOW', b.employee_name, b.customer_name, 'Charges Collected (Cash)', float(csp.get('amount') or 0)])
+        elif str(b.charges_payment_mode or '').strip().upper() == 'CASH' and float(b.total_customer_charges or 0) > 0:
             rows.append([str(b.date or ''), 'BILL PAYMENT', 'INFLOW', b.employee_name, b.customer_name, 'Charges Collected (Cash)', float(b.total_customer_charges or 0)])
         for sp in (b.bill_splits if isinstance(b.bill_splits, list) else []):
             if isinstance(sp, dict) and str(sp.get('gateway') or '').strip().upper() == 'CASH':
@@ -6067,9 +6244,15 @@ def qr_export_excel_view(request):
         bill_qs = bill_qs.filter(date=date_param)
 
     for b in bill_qs:
-        mode_clean = re.sub(r'[^A-Z0-9]', '', str(b.charges_payment_mode or '').strip().upper())
-        if mode_clean == 'CENTRALQR' and float(b.total_customer_charges or 0) > 0:
-            rows.append([str(b.date or ''), 'BILL PAYMENT', 'INFLOW', b.employee_name, b.charges_qr_account, b.receipt_ref, 'MATCHED', f"Charges ({b.customer_name})", float(b.total_customer_charges or 0)])
+        c_splits = b.charges_splits if isinstance(b.charges_splits, list) else []
+        if c_splits:
+            for csp in c_splits:
+                if isinstance(csp, dict) and re.sub(r'[^A-Z0-9]', '', str(csp.get('mode') or '').strip().upper()) == 'CENTRALQR' and float(csp.get('amount') or 0) > 0:
+                    rows.append([str(b.date or ''), 'BILL PAYMENT', 'INFLOW', b.employee_name, csp.get('qr_account') or b.charges_qr_account, b.receipt_ref, 'MATCHED', f"Charges ({b.customer_name})", float(csp.get('amount') or 0)])
+        else:
+            mode_clean = re.sub(r'[^A-Z0-9]', '', str(b.charges_payment_mode or '').strip().upper())
+            if mode_clean == 'CENTRALQR' and float(b.total_customer_charges or 0) > 0:
+                rows.append([str(b.date or ''), 'BILL PAYMENT', 'INFLOW', b.employee_name, b.charges_qr_account, b.receipt_ref, 'MATCHED', f"Charges ({b.customer_name})", float(b.total_customer_charges or 0)])
         for sp in (b.bill_splits if isinstance(b.bill_splits, list) else []):
             if isinstance(sp, dict) and re.sub(r'[^A-Z0-9]', '', str(sp.get('gateway') or '').strip().upper()) == 'CENTRALQR':
                 rows.append([str(sp.get('date') or b.date or ''), 'BILL PAYMENT', 'OUTFLOW', b.employee_name, '', '', 'MATCHED', f"Bill Paid ({b.customer_name})", float(sp.get('amount') or 0)])

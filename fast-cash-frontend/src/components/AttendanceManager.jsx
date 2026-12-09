@@ -8,6 +8,7 @@ import {
   selfCheckInAttendance,
   selfCheckOutAttendance,
   adminMarkAttendance,
+  finalizeDayAttendance,
   getAttendanceSummary,
   resetEmployeeDevice,
   resolveMediaUrl,
@@ -77,6 +78,7 @@ export default function AttendanceManager({
   const [capturingGps, setCapturingGps] = useState(false);
   const [submittingCheckIn, setSubmittingCheckIn] = useState(false);
   const [submittingCheckOut, setSubmittingCheckOut] = useState(false);
+  const [finalizingDay, setFinalizingDay] = useState(false);
   const [checkInFeedback, setCheckInFeedback] = useState({ type: '', text: '' });
 
   // Live Camera Selfie state
@@ -520,6 +522,34 @@ export default function AttendanceManager({
     }
   };
 
+  const handleAdminFinalizeDay = async () => {
+    if (
+      !window.confirm(
+        `Finalize today's (${todayStr}) attendance for ${activeBranch}? Employees who haven't checked in will be marked Absent, and open shifts will be auto out-logged.`
+      )
+    ) {
+      return;
+    }
+    setFinalizingDay(true);
+    try {
+      const res = await finalizeDayAttendance({
+        branch: activeBranch,
+        date: todayStr,
+        include_today: true,
+      });
+      const d = res?.data || {};
+      alert(
+        `Day finalized: ${d.absent_marked || 0} employee(s) marked Absent, ${d.auto_checked_out || 0} shift(s) auto out-logged.`
+      );
+      setRefreshTick((t) => t + 1);
+      if (reloadData) await reloadData();
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to finalize day attendance.');
+    } finally {
+      setFinalizingDay(false);
+    }
+  };
+
   const inspectedEmployee = useMemo(() => {
     return branchEmployees.find((e) => String(e.id) === String(inspectEmpId)) || branchEmployees[0] || null;
   }, [branchEmployees, inspectEmpId]);
@@ -550,13 +580,24 @@ export default function AttendanceManager({
 
           <div className="flex flex-wrap items-center gap-2">
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setShowGeofenceConfig((prev) => !prev)}
-                className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition cursor-pointer"
-              >
-                📍 {showGeofenceConfig ? 'Hide Branch Geofence Settings' : 'Branch Geofence & IP Settings'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleAdminFinalizeDay}
+                  disabled={finalizingDay}
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition cursor-pointer disabled:opacity-50"
+                  title="Mark missing staff Absent and auto out-log unclosed check-ins for today"
+                >
+                  {finalizingDay ? 'Finalizing...' : '🌙 Finalize Day Attendance'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGeofenceConfig((prev) => !prev)}
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition cursor-pointer"
+                >
+                  📍 {showGeofenceConfig ? 'Hide Branch Geofence Settings' : 'Branch Geofence & IP Settings'}
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -1266,18 +1307,31 @@ export default function AttendanceManager({
                   <tr key={rec.id} className="hover:bg-slate-50">
                     <td className="p-3 font-semibold text-slate-800 whitespace-nowrap">
                       <div>{rec.date}</div>
-                      {rec.check_in_time && (
-                        <div className="text-[10px] text-emerald-700 font-bold">
-                          In: {formatClockTime(rec.check_in_time)}
-                        </div>
-                      )}
-                      {rec.check_out_time ? (
-                        <div className="text-[10px] text-indigo-700 font-bold">
-                          Out: {formatClockTime(rec.check_out_time)}
-                        </div>
+                      {rec.status !== 'ABSENT' && rec.status !== 'HOLIDAY' && rec.status !== 'WEEK_OFF' ? (
+                        <>
+                          {rec.check_in_time && (
+                            <div className="text-[10px] text-emerald-700 font-bold">
+                              In: {formatClockTime(rec.check_in_time)}
+                            </div>
+                          )}
+                          {rec.check_out_time ? (
+                            <div className="text-[10px] text-indigo-700 font-bold">
+                              Out: {formatClockTime(rec.check_out_time)}
+                              {String(rec.check_out_location_note || '').includes('Auto Out-Log') && (
+                                <span className="ml-1 px-1 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9px]">
+                                  Auto
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-amber-600 font-semibold">
+                              Out: Pending
+                            </div>
+                          )}
+                        </>
                       ) : (
-                        <div className="text-[10px] text-amber-600 font-semibold">
-                          Out: Pending
+                        <div className="text-[10px] text-slate-500">
+                          {rec.marked_by === 'System (Auto-Absent)' ? 'Auto-Absent (Day End)' : rec.marked_by || 'System'}
                         </div>
                       )}
                     </td>

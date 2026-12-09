@@ -111,8 +111,15 @@ export function computeCashLedgerSummary({
     const dt = bill.date || '';
     if (!matchesDate(dt)) return;
     const mode = String(bill.charges_payment_mode || '').trim().toUpperCase();
-    const chargesAmt = Number(bill.total_customer_charges || 0);
-    if (mode === 'CASH' && chargesAmt > 0) {
+    const cSplits = Array.isArray(bill.charges_splits) ? bill.charges_splits : [];
+    const chargesAmt = cSplits.length > 0
+      ? cSplits
+          .filter((s) => s && String(s.mode || '').trim().toUpperCase() === 'CASH')
+          .reduce((acc, s) => acc + Number(s.amount || 0), 0)
+      : mode === 'CASH'
+        ? Number(bill.total_customer_charges || 0)
+        : 0;
+    if (chargesAmt > 0) {
       billCashInflow += chargesAmt;
       cashRows.push({
         id: `bill-charges-${bill.id}`,
@@ -123,7 +130,7 @@ export function computeCashLedgerSummary({
         customerName: bill.customer_name || '—',
         customerPhone: bill.customer_phone || '',
         last4: bill.cc_last_4 || '',
-        detail: 'Charges Collected (Cash)',
+        detail: cSplits.length > 1 ? 'Charges Collected (Cash Split)' : 'Charges Collected (Cash)',
         flow: 'INFLOW',
         principalAmount: Number(bill.total_bill_amount || 0),
         amount: chargesAmt,

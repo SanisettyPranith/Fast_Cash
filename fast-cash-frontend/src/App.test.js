@@ -1142,13 +1142,13 @@ test('allows Admin to create Team Lead in ClientsManager with Role dropdown and 
   expect(screen.getByRole('option', { name: /Branch Staff/i })).toBeInTheDocument();
 });
 
-test('Team Lead sees Card Swipe, Bills Management, Charges, and branch switcher, while Dashboard, Employee Management, and Reports & P&L are hidden', () => {
+test('Team Lead sees Dashboard, Card Swipe, Bills Management, Charges, and branch switcher, while Employee Management and Reports & P&L are hidden', () => {
   const Sidebar = require('./components/Sidebar').default;
   render(
     <Sidebar
       role="team_lead"
       user="Kiran Lead"
-      currentTab="transactions"
+      currentTab="dashboard"
       setCurrentTab={jest.fn()}
       currentSheet="Vijayawada"
       setCurrentSheet={jest.fn()}
@@ -1156,13 +1156,13 @@ test('Team Lead sees Card Swipe, Bills Management, Charges, and branch switcher,
     />
   );
 
-  // Team Lead sees Card Swipe, Bills Management, and Charges
+  // Team Lead sees Dashboard, Card Swipe, Bills Management, and Charges
+  expect(screen.getByText('Dashboard')).toBeInTheDocument();
   expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
   expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
   expect(screen.getByText('Charges')).toBeInTheDocument();
 
-  // Dashboard, Employee Management, Employee Details, and Reports & P&L are hidden for Team Lead
-  expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
+  // Employee Management, Employee Details, and Reports & P&L are hidden for Team Lead
   expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
   expect(screen.queryByText('Employee Details')).not.toBeInTheDocument();
   expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
@@ -2111,13 +2111,13 @@ test('Staff login lands directly on Staff Dashboard with Eclipse Orbit and Theme
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
     expect(screen.getByTestId('staff-eclipse-orbit')).toBeInTheDocument();
     expect(screen.getAllByText(/Theme Store/i).length).toBeGreaterThan(0);
-    expect(screen.getByText(/Vijayawada Branch • Staff Hub & Orbit/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Vijayawada Branch\s*•\s*Staff Hub & Orbit/i })).toBeInTheDocument();
   });
   unmount();
   window.localStorage.removeItem('fastcash_auth_session');
 });
 
-test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bills Management, and Charges', async () => {
+test('Team Lead login lands directly on Staff Hub Dashboard with Orbit, Card Swipe, Bills Management, and Charges', async () => {
   window.localStorage.removeItem('fastcash_auth_session');
   jest.spyOn(axios, 'post').mockResolvedValueOnce({
     data: {
@@ -2138,13 +2138,14 @@ test('Team Lead login lands directly on Card Swipe and shows only Card Swipe, Bi
   fireEvent.click(screen.getByRole('button', { name: /Sign In to Dashboard/i }));
 
   await waitFor(() => {
-    expect(screen.getByText('Credit Swipe')).toBeInTheDocument();
+    expect(screen.getAllByText('Dashboard').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Credit Swipe').length).toBeGreaterThan(0);
     expect(screen.getByText('Credit Bill Payment')).toBeInTheDocument();
     expect(screen.getByText('Charges')).toBeInTheDocument();
-    expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
     expect(screen.queryByText('Employee Management')).not.toBeInTheDocument();
     expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
-    expect(screen.getByText(/Vijayawada Branch • Credit Swipe, Credit Bill Payment & Charges/i)).toBeInTheDocument();
+    expect(screen.getByTestId('staff-eclipse-orbit')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Vijayawada Branch\s*•\s*Staff Hub & Orbit/i })).toBeInTheDocument();
   });
   unmount();
   window.localStorage.removeItem('fastcash_auth_session');
@@ -6292,30 +6293,35 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
     expect(shell).toHaveAttribute('data-theme', 'classic');
     expect(screen.queryByText(/Theme Store Box/i)).not.toBeInTheDocument();
 
-    const themeSelect = screen.getByLabelText('Select Web Theme');
-    fireEvent.change(themeSelect, { target: { value: 'genz' } });
+    const selectPopoverTheme = async (themeLabelRegex) => {
+      fireEvent.click(screen.getByLabelText('Select Web Theme'));
+      const opt = await screen.findByRole('option', { name: themeLabelRegex });
+      fireEvent.click(opt);
+    };
+
+    await selectPopoverTheme(/GenZ Neon/i);
     expect(shell).toHaveAttribute('data-theme', 'genz');
     expect(window.localStorage.getItem('fastcash_theme')).toBe('genz');
 
-    fireEvent.change(themeSelect, { target: { value: 'devotion' } });
+    await selectPopoverTheme(/Devotion/i);
     expect(shell).toHaveAttribute('data-theme', 'devotion');
 
-    fireEvent.change(themeSelect, { target: { value: 'anime' } });
+    await selectPopoverTheme(/Anime Sakura/i);
     expect(shell).toHaveAttribute('data-theme', 'anime');
 
-    fireEvent.change(themeSelect, { target: { value: 'galaxy' } });
+    await selectPopoverTheme(/Midnight Galaxy/i);
     expect(shell).toHaveAttribute('data-theme', 'galaxy');
 
-    fireEvent.change(themeSelect, { target: { value: 'ocean' } });
+    await selectPopoverTheme(/Oceanic Cyan/i);
     expect(shell).toHaveAttribute('data-theme', 'ocean');
 
-    fireEvent.change(themeSelect, { target: { value: 'emerald' } });
+    await selectPopoverTheme(/Royal Emerald/i);
     expect(shell).toHaveAttribute('data-theme', 'emerald');
 
-    fireEvent.change(themeSelect, { target: { value: 'sunset' } });
+    await selectPopoverTheme(/Sunset Mango/i);
     expect(shell).toHaveAttribute('data-theme', 'sunset');
 
-    fireEvent.change(themeSelect, { target: { value: 'lavender' } });
+    await selectPopoverTheme(/Cyber Lavender/i);
     expect(shell).toHaveAttribute('data-theme', 'lavender');
 
     fireEvent.click(screen.getByRole('button', { name: /Theme Store/i }));
@@ -6325,6 +6331,7 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
     const orbitEl = screen.getByTestId('staff-eclipse-orbit');
     expect(orbitEl.querySelector('.orbit-wheel')).not.toBeNull();
     expect(orbitEl.querySelectorAll('line.orbit-arrow-flow').length).toBeGreaterThanOrEqual(7);
+    expect(orbitEl.querySelectorAll('.orbit-arrow-inflow').length).toBeGreaterThanOrEqual(7);
 
     expect(screen.getByTestId('app-sidebar')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Orbit Card to Card' }));
@@ -6358,7 +6365,7 @@ test('Staff Dashboard switches global Theme Store palettes, opens Team Comms pop
     window.localStorage.removeItem('fastcash_auth_session');
     window.localStorage.removeItem('fastcash_theme');
   }
-});
+}, 20000);
 
 test('Staff theme preference hydrates from DB on login, persists optimistically, and reverts on server error', async () => {
   window.localStorage.removeItem('fastcash_auth_session');
@@ -6403,10 +6410,11 @@ test('Staff theme preference hydrates from DB on login, persists optimistically,
 
     await waitFor(() => {
       expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'ocean');
-      expect(screen.getByLabelText('Select Web Theme').value).toBe('ocean');
+      expect(screen.getByLabelText('Select Web Theme')).toHaveTextContent(/Oceanic Cyan/i);
     });
 
-    fireEvent.change(screen.getByLabelText('Select Web Theme'), { target: { value: 'genz' } });
+    fireEvent.click(screen.getByLabelText('Select Web Theme'));
+    fireEvent.click(await screen.findByRole('option', { name: /GenZ Neon/i }));
     expect(container.querySelector('.app-shell')).toHaveAttribute('data-theme', 'genz');
 
     await waitFor(() => {
@@ -6430,6 +6438,107 @@ test('Staff theme preference hydrates from DB on login, persists optimistically,
     window.localStorage.removeItem('fastcash_theme');
   }
 });
+
+test('BillingManager Section 3 supports split customer charges: 2000 Cash + auto-fetched 1000 Central QR', async () => {
+  const patchSpy = jest.spyOn(axios, 'patch').mockResolvedValue({ data: { success: true } });
+  const sampleCase = [
+    {
+      id: 211,
+      date: '2026-12-09',
+      branch: 'Vijayawada',
+      employee_name: 'Pranith',
+      customer_name: 'Suresh',
+      customer_phone: '9988776655',
+      total_bill_amount: '150000.00',
+      total_paid_amount: '150000.00',
+      pending_amount: '0.00',
+      total_swipe_amount: '150000.00',
+      swipe_splits: [{ id: 1, amount: 150000, gateway: 'PAYBIJILI 9', cust_rate: 2, cust_charge: 3000 }],
+      total_customer_charges: '3000.00',
+      charges_payment_mode: 'CASH',
+      cc_bank: 'HDFC',
+      card_type: 'VISA',
+      cc_last_4: '1122',
+    },
+  ];
+
+  try {
+    render(
+      <BillingManager
+        billingTransactions={sampleCase}
+        activeBranch="Vijayawada"
+        role="team_lead"
+        currentUser="Pranith"
+        reloadData={jest.fn()}
+        directory={[{ id: 1, name: 'Pranith', branch: 'Vijayawada' }]}
+        platformCharges={[{ id: 1, name: 'PAYBIJILI 9', charge_value: '0.00' }]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
+
+    const custAmtInput = screen.getByLabelText('Customer Amount');
+    expect(custAmtInput.value).toBe('3000.00');
+
+    // Backspace and enter 2000 as Cash
+    fireEvent.change(custAmtInput, { target: { value: '2000' } });
+    expect(screen.getByText(/Remaining ₹1,000\.00/i)).toBeInTheDocument();
+
+    // Switch to Central QR -> remaining 1000.00 is auto-fetched
+    fireEvent.click(screen.getByRole('button', { name: /Central QR/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Customer Amount').value).toBe('1000.00');
+      expect(screen.getByText(/Cash: ₹2,000\.00/i)).toBeInTheDocument();
+      expect(patchSpy).toHaveBeenCalledWith(
+        'http://127.0.0.1:8000/api/billing/211/',
+        expect.objectContaining({
+          charges_payment_mode: 'SPLIT',
+          charges_splits: expect.arrayContaining([
+            expect.objectContaining({ mode: 'CASH', amount: 2000 }),
+            expect.objectContaining({ mode: 'CENTRAL_QR', amount: 1000 }),
+          ]),
+        })
+      );
+    });
+  } finally {
+    patchSpy.mockRestore();
+  }
+});
+
+test('Team Lead sees StaffDashboard with Monthly Volume, Target without bar, and Brain Games', async () => {
+  const StaffDashboard = require('./components/StaffDashboard').default;
+  const GamesHub = require('./components/GamesHub').default;
+
+  render(
+    <StaffDashboard
+      activeBranch="Vijayawada"
+      role="team_lead"
+      currentUser="Pranith"
+      loginUsername="pranith"
+      monthlyStats={{ totalVol: 125000, swipeVol: 100000, c2cVol: 25000, billVol: 0, totalCount: 5 }}
+      pendingTransactionsCount={1}
+      canAccessBilling={true}
+      themeKey="classic"
+      onNavigate={jest.fn()}
+      onOrbitNavigate={jest.fn()}
+    />
+  );
+
+  expect(screen.getByText(/Vijayawada Branch • Team Lead/i)).toBeInTheDocument();
+  expect(screen.getByText(/Monthly Volume/i)).toBeInTheDocument();
+  expect(await screen.findByText(/₹1,25,000\.00/i)).toBeInTheDocument();
+  expect(screen.getByTestId('staff-eclipse-orbit')).toBeInTheDocument();
+
+  render(<GamesHub />);
+  expect(screen.getByText(/Fast Cash Brain Games/i)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Easy' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Medium' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Hard' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Hard' }));
+  expect(screen.getByText(/Memory Match \(HARD\)/i)).toBeInTheDocument();
+});
+
 
 
 

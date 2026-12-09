@@ -19,7 +19,6 @@ export default function Sidebar({
   onClose,
 }) {
   const isAdmin = role === 'admin';
-  const isStaff = role === 'staff';
   const isAdminOrLead = role === 'admin' || role === 'team_lead';
   const showBillingTab = isAdminOrLead || Boolean(canAccessBilling);
   const [receivedMoneyOpen, setReceivedMoneyOpen] = useState(true);
@@ -37,9 +36,7 @@ export default function Sidebar({
   ];
 
   const menuItems = [
-    ...((isAdmin || isStaff) ? [
-      { id: 'dashboard', label: 'Dashboard', icon: '📊' },
-    ] : []),
+    { id: 'dashboard', label: 'Dashboard', icon: '📊' },
     { id: 'transactions', label: 'Credit Swipe', icon: '💳' },
     { id: 'pending', label: 'Pending Transactions', icon: '⏳' },
     ...(showBillingTab ? [
@@ -55,6 +52,7 @@ export default function Sidebar({
       { id: 'expenses', label: 'Expenses', icon: '💸' },
     ] : []),
     { id: 'communications', label: 'Team Comms', icon: '💬' },
+    { id: 'games', label: 'Brain Games', icon: '🎮' },
     ...(isAdmin ? [
       { id: 'clients', label: 'Employee Management', icon: '👥' },
       { id: 'employee-details', label: 'Employee Details', icon: '🪪' },
@@ -85,15 +83,20 @@ export default function Sidebar({
       {!isCollapsed && (
         <aside
           data-testid="app-sidebar"
-          className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] md:static md:w-64 bg-slate-900 text-slate-300 flex flex-col justify-between border-r border-slate-800 transform transition-transform duration-200 ease-out overflow-y-auto ${
+          className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] md:static md:w-64 flex flex-col justify-between border-r transform transition-transform duration-200 ease-out overflow-y-auto custom-scrollbar ${
             isOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full md:translate-x-0'
           }`}
+          style={{
+            backgroundColor: 'var(--sidebar-bg)',
+            color: 'var(--sidebar-text)',
+            borderColor: 'var(--sidebar-border)',
+          }}
         >
           <div>
-            <div className="p-5 sm:p-6 border-b border-slate-800 flex items-center justify-between">
+            <div className="p-5 sm:p-6 border-b flex items-center justify-between" style={{ borderColor: 'var(--sidebar-border)' }}>
               <div>
-                <h1 className="text-xl font-bold text-white tracking-wider">FAST CASH</h1>
-                <p className="text-xs text-slate-400 mt-1">Live Ledger & P&amp;L Suite</p>
+                <h1 className="text-xl font-bold tracking-wider" style={{ color: 'var(--sidebar-text)' }}>FAST CASH</h1>
+                <p className="text-xs mt-1" style={{ color: 'var(--sidebar-muted)' }}>Live Ledger &amp; P&amp;L Suite</p>
               </div>
               <div className="flex items-center gap-1">
                 {onToggleCollapse && (
@@ -102,7 +105,8 @@ export default function Sidebar({
                     onClick={onToggleCollapse}
                     aria-label="Hide sidebar"
                     title="Hide Sidebar"
-                    className="hidden md:inline-flex text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                    className="hidden md:inline-flex p-1.5 rounded-lg transition cursor-pointer hover:opacity-80"
+                    style={{ color: 'var(--sidebar-muted)', backgroundColor: 'var(--primary-soft)' }}
                   >
                     &laquo;
                   </button>
@@ -112,7 +116,8 @@ export default function Sidebar({
                     type="button"
                     onClick={onClose}
                     aria-label="Close navigation menu"
-                    className="md:hidden text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition"
+                    className="md:hidden p-1.5 rounded-lg transition"
+                    style={{ color: 'var(--sidebar-muted)' }}
                   >
                     ✕
                   </button>
@@ -121,13 +126,19 @@ export default function Sidebar({
             </div>
 
           {/* Branch / Sheet Selector */}
-          <div className="p-4 mx-3 my-4 bg-slate-800/50 rounded-xl border border-slate-700/50">
+          <div
+            className="p-4 mx-3 my-4 rounded-xl border"
+            style={{ backgroundColor: 'var(--sidebar-surface)', borderColor: 'var(--sidebar-border)' }}
+          >
             <div className="flex items-center justify-between mb-2">
-              <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              <label className="block text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--sidebar-muted)' }}>
                 {isAdminOrLead ? 'Active Branch' : 'Assigned Branch'}
               </label>
               {!isAdminOrLead && (
-                <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-700 text-slate-300 px-1.5 py-0.5 rounded">
+                <span
+                  className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border"
+                  style={{ backgroundColor: 'var(--primary-soft)', color: 'var(--sidebar-text)', borderColor: 'var(--sidebar-border)' }}
+                >
                   Locked
                 </span>
               )}
@@ -139,14 +150,22 @@ export default function Sidebar({
                   setCurrentSheet(e.target.value);
                   if (onClose) onClose();
                 }}
-                className="w-full bg-slate-900 text-white text-sm rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium cursor-pointer"
+                className="w-full text-sm rounded-lg px-3 py-2 border focus:outline-none focus:ring-2 font-medium cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  color: 'var(--text)',
+                  borderColor: 'var(--sidebar-border)',
+                }}
               >
                 <option value="Vijayawada">Vijayawada (VJA)</option>
                 <option value="Bhavanipuram">Bhavanipuram (BVP)</option>
               </select>
             ) : (
-              <div className="flex items-center space-x-2 bg-slate-900 text-slate-200 text-sm rounded-lg px-3 py-2 border border-slate-700/80 font-medium">
-                <span className="text-indigo-400">📍</span>
+              <div
+                className="flex items-center space-x-2 text-sm rounded-lg px-3 py-2 border font-medium"
+                style={{ backgroundColor: 'var(--surface)', color: 'var(--text)', borderColor: 'var(--sidebar-border)' }}
+              >
+                <span>📍</span>
                 <span className="font-semibold">{currentSheet}</span>
               </div>
             )}
@@ -163,20 +182,21 @@ export default function Sidebar({
                       type="button"
                       aria-expanded={receivedMoneyOpen}
                       onClick={() => setReceivedMoneyOpen((prev) => !prev)}
-                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition duration-150 cursor-pointer ${
+                      className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition duration-150 cursor-pointer"
+                      style={
                         groupActive && !receivedMoneyOpen
-                          ? 'bg-indigo-600/80 text-white'
+                          ? { backgroundColor: 'var(--primary)', color: 'var(--primary-contrast)' }
                           : groupActive
-                            ? 'bg-slate-800/90 text-white'
-                            : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
-                      }`}
+                            ? { backgroundColor: 'var(--primary-soft)', color: 'var(--sidebar-text)' }
+                            : { color: 'var(--sidebar-muted)' }
+                      }
                     >
                       <span className="flex items-center space-x-3">
                         <span className="text-base">💰</span>
                         <span>Received Money</span>
                       </span>
                       <svg
-                        className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
+                        className={`w-4 h-4 transition-transform duration-150 ${
                           receivedMoneyOpen ? 'rotate-180' : ''
                         }`}
                         fill="none"
@@ -188,17 +208,18 @@ export default function Sidebar({
                     </button>
 
                     {receivedMoneyOpen && (
-                      <div className="mt-1 ml-5 pl-3 border-l border-slate-700/80 space-y-1">
+                      <div className="mt-1 ml-5 pl-3 border-l space-y-1" style={{ borderColor: 'var(--sidebar-border)' }}>
                         {receivedMoneyItems.map((sub) => (
                           <button
                             key={sub.id}
                             type="button"
                             onClick={() => handleNavClick(sub.id)}
-                            className={`w-full flex items-center space-x-2.5 px-3 py-2 rounded-xl text-sm font-semibold transition duration-150 cursor-pointer ${
+                            className="w-full flex items-center space-x-2.5 px-3 py-2 rounded-xl text-sm font-semibold transition duration-150 cursor-pointer"
+                            style={
                               currentTab === sub.id
-                                ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30'
-                                : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
-                            }`}
+                                ? { backgroundColor: 'var(--primary)', color: 'var(--primary-contrast)', boxShadow: '0 4px 12px var(--glow)' }
+                                : { color: 'var(--sidebar-muted)' }
+                            }
                           >
                             <span className="text-base">{sub.icon}</span>
                             <span>{sub.label}</span>
@@ -210,15 +231,17 @@ export default function Sidebar({
                 );
               }
 
+              const active = currentTab === item.id;
               return (
                 <button
                   key={item.id}
                   onClick={() => handleNavClick(item.id)}
-                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition duration-150 ${
-                    currentTab === item.id 
-                      ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30' 
-                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
-                  }`}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition duration-150 cursor-pointer"
+                  style={
+                    active
+                      ? { backgroundColor: 'var(--primary)', color: 'var(--primary-contrast)', boxShadow: '0 4px 14px var(--glow)' }
+                      : { color: 'var(--sidebar-muted)' }
+                  }
                 >
                   <span className="flex items-center space-x-3">
                     <span className="text-base">{item.icon}</span>
@@ -227,7 +250,8 @@ export default function Sidebar({
                   {item.id === 'billing' && pendingApprovalsCount > 0 && isAdminOrLead && (
                     <span
                       title={`${pendingApprovalsCount} pending approval request(s)`}
-                      className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950 animate-pulse"
+                      className="px-2 py-0.5 text-[10px] font-extrabold rounded-full animate-pulse"
+                      style={{ backgroundColor: 'var(--warning)', color: '#111827' }}
                     >
                       {pendingApprovalsCount}
                     </span>
@@ -235,7 +259,8 @@ export default function Sidebar({
                   {item.id === 'pending' && pendingTransactionsCount > 0 && (
                     <span
                       title={`${pendingTransactionsCount} pending transaction(s)`}
-                      className="px-2 py-0.5 text-[10px] font-extrabold rounded-full bg-amber-400 text-slate-950"
+                      className="px-2 py-0.5 text-[10px] font-extrabold rounded-full"
+                      style={{ backgroundColor: 'var(--warning)', color: '#111827' }}
                     >
                       {pendingTransactionsCount}
                     </span>
@@ -247,23 +272,28 @@ export default function Sidebar({
         </div>
 
         {/* Footer / Logout */}
-        <div className="p-4 border-t border-slate-800">
+        <div className="p-4 border-t" style={{ borderColor: 'var(--sidebar-border)' }}>
           <div className="flex items-center justify-between mb-3 px-1">
             <div className="truncate pr-2">
-              <span className="text-xs text-slate-400">Operator: </span>
-              <strong className="text-slate-200 text-xs truncate capitalize">{user || role}</strong>
-              <span className="block text-[10px] uppercase font-bold text-indigo-400">
+              <span className="text-xs" style={{ color: 'var(--sidebar-muted)' }}>Operator: </span>
+              <strong className="text-xs truncate capitalize" style={{ color: 'var(--sidebar-text)' }}>{user || role}</strong>
+              <span className="block text-[10px] uppercase font-bold" style={{ color: 'var(--accent)' }}>
                 {role === 'team_lead' ? 'Team Lead' : role}
               </span>
             </div>
-            <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" title="System Online" />
+            <span className="h-2 w-2 rounded-full shrink-0 animate-pulse" style={{ backgroundColor: 'var(--success)' }} title="System Online" />
           </div>
           <button 
             onClick={() => {
               if (onClose) onClose();
               onLogout();
             }}
-            className="w-full bg-red-500/10 text-red-400 hover:bg-red-600 hover:text-white transition py-2 rounded-xl text-xs font-bold border border-red-500/20"
+            className="w-full transition py-2 rounded-xl text-xs font-bold border cursor-pointer hover:opacity-90"
+            style={{
+              backgroundColor: 'var(--danger-soft)',
+              color: 'var(--danger)',
+              borderColor: 'var(--border)',
+            }}
           >
             Sign Out
           </button>

@@ -3260,6 +3260,99 @@ class TenPointChecklistBackendTests(TestCase):
         emp.refresh_from_db()
         self.assertEqual(emp.preferred_theme, 'galaxy')
 
+    def test_completed_day_auto_absent_and_auto_out_log(self):
+        import io
+        from django.core.management import call_command
+        from django.utils import timezone
+        from zoneinfo import ZoneInfo
+        ist = ZoneInfo('Asia/Kolkata')
+        today_ist = timezone.now().astimezone(ist).date()
+        yesterday = today_ist - datetime.timedelta(days=1)
+
+        emp_checked_in = Directory.objects.create(
+            name='Raju',
+            username='raju_att',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='15000.00',
+            is_active=True,
+        )
+        emp_missing = Directory.objects.create(
+            name='Sita',
+            username='sita_att',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary='15000.00',
+            is_active=True,
+        )
+        rec = AttendanceRecord.objects.create(
+            employee=emp_checked_in,
+            date=yesterday,
+            branch='Vijayawada',
+            status='PRESENT',
+        )
+        self.assertIsNone(rec.check_out_time)
+
+        out_buf = io.StringIO()
+        call_command('close_day_attendance', branch='Vijayawada', date=yesterday.isoformat(), stdout=out_buf)
+        self.assertIn('1 absent marked', out_buf.getvalue())
+        self.assertIn('1 auto out-logged', out_buf.getvalue())
+
+        rec.refresh_from_db()
+        self.assertIsNotNone(rec.check_out_time)
+        self.assertIn('Auto Out-Log', rec.check_out_location_note)
+
+        absent_rec = AttendanceRecord.objects.filter(employee=emp_missing, date=yesterday).first()
+        self.assertIsNotNone(absent_rec)
+        self.assertEqual(absent_rec.status, 'ABSENT')
+        self.assertEqual(absent_rec.marked_by, 'System (Auto-Absent)')
+
+    def test_billing_split_customer_charges_cash_qr_and_debts(self):
+        from .models import CustomerDebtCharge
+        today_str = datetime.date.today().isoformat()
+        create_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'date': today_str,
+            'employee_name': 'Pranith',
+            'customer_name': 'Split Customer',
+            'customer_phone': '9988776655',
+            'total_bill_amount': '100000.00',
+            'total_customer_charges': '3000.00',
+            'charges_payment_mode': 'SPLIT',
+            'charges_qr_account': 'HDFC QR 1234',
+            'charges_splits': [
+                {'mode': 'CASH', 'amount': 2000},
+                {'mode': 'CENTRAL_QR', 'amount': 1000, 'qr_account': 'HDFC QR 1234'},
+            ],
+        }, format='json', **self.admin_headers)
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        bill_id = create_res.data['id']
+        self.assertEqual(len(create_res.data['charges_splits']), 2)
+
+        cash_res = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=CASH', **self.admin_headers)
+        self.assertEqual(cash_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(cash_res.data['bill_cash_inflow']), 2000.0)
+
+        qr_res = self.client.get('/api/gateway-wallets/?branch=Vijayawada&wallet_scope=QR', **self.admin_headers)
+        self.assertEqual(qr_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(qr_res.data['bill_qr_inflow']), 1000.0)
+
+        # Now update split to include DEBTS for 500
+        patch_res = self.client.patch(f'/api/billing/{bill_id}/', {
+            'total_customer_charges': '3000.00',
+            'charges_payment_mode': 'SPLIT',
+            'charges_splits': [
+                {'mode': 'CASH', 'amount': 1500},
+                {'mode': 'CENTRAL_QR', 'amount': 1000, 'qr_account': 'HDFC QR 1234'},
+                {'mode': 'DEBTS', 'amount': 500},
+            ],
+        }, format='json', **self.admin_headers)
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        debt_obj = CustomerDebtCharge.objects.filter(billing_transaction_id=bill_id).first()
+        self.assertIsNotNone(debt_obj)
+        self.assertEqual(float(debt_obj.amount), 500.0)
+
+
 
 
 

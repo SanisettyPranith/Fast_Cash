@@ -7,7 +7,7 @@ import {
   acknowledgeInactivityAlert,
   formatTimestampIST,
 } from '../api';
-import { THEME_OPTIONS, getThemeMeta } from '../themes';
+import ThemePicker from './ThemePicker';
 
 const formatIdleDuration = (mins) => {
   const m = Math.max(0, Number(mins || 0));
@@ -27,15 +27,25 @@ export default function Header({
   themeSyncState = null,
   onChangeTheme,
 }) {
-  const currentDate = new Date().toLocaleDateString('en-US', {
-    weekday: 'long', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+  const [nowDate, setNowDate] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowDate(new Date());
+    }, 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const currentDate = nowDate.toLocaleDateString('en-GB', {
+    weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
   });
+  const currentTime = nowDate.toLocaleTimeString('en-US', {
+    hour: 'numeric', minute: '2-digit', hour12: true
+  });
+
   const titleSuffix =
-    role === 'staff'
+    role === 'staff' || role === 'team_lead'
       ? 'Staff Hub & Orbit'
-      : role === 'team_lead'
-        ? 'Credit Swipe, Credit Bill Payment & Charges'
-        : 'Dashboard & P&L';
+      : 'Dashboard & P&L';
 
   const [showAdminPwdModal, setShowAdminPwdModal] = useState(false);
   const [newPwd, setNewPwd] = useState('');
@@ -149,8 +159,17 @@ export default function Header({
 
   return (
     <>
-    <header className="bg-white border-b border-slate-200 min-h-16 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-sm shrink-0">
-      <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
+    <header
+      className="sticky top-0 z-30 border-b min-h-16 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0"
+      style={{
+        backgroundColor: 'var(--header-bg)',
+        backdropFilter: 'blur(14px)',
+        WebkitBackdropFilter: 'blur(14px)',
+        borderColor: 'var(--border)',
+        color: 'var(--text)',
+      }}
+    >
+      <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
         <button
           type="button"
           onClick={() => {
@@ -164,7 +183,12 @@ export default function Header({
           title={sidebarCollapsed ? 'Show Sidebar Pages' : 'Toggle Sidebar'}
           className={`${
             sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
-          } items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 active:bg-slate-200 shrink-0 cursor-pointer`}
+          } items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border shrink-0 cursor-pointer transition`}
+          style={{
+            backgroundColor: 'var(--surface-2)',
+            borderColor: 'var(--border)',
+            color: 'var(--text)',
+          }}
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16" />
@@ -173,53 +197,46 @@ export default function Header({
             <span className="hidden md:inline text-xs font-bold">Pages</span>
           )}
         </button>
-        <h2 className="text-sm sm:text-lg font-bold text-slate-800 truncate">
-          {activeBranch} Branch &bull; {titleSuffix}
-        </h2>
-        <span className="text-[11px] sm:text-xs bg-emerald-50 text-emerald-600 font-semibold px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full border border-emerald-200 shrink-0">
-          Live Sync &bull; {activeBranch}
+
+        {/* Small FC logo mark + Branch / Title */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className="w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs tracking-tight shrink-0 shadow-xs border"
+            style={{
+              backgroundColor: 'var(--primary)',
+              color: 'var(--primary-contrast)',
+              borderColor: 'var(--border)',
+            }}
+            aria-hidden="true"
+          >
+            FC
+          </span>
+          <h2 className="text-sm sm:text-base font-bold truncate" style={{ color: 'var(--text)' }}>
+            <span>{activeBranch} Branch</span>{' '}
+            <span style={{ color: 'var(--text-muted)' }}>&bull; {titleSuffix}</span>
+          </h2>
+        </div>
+
+        <span
+          className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1 rounded-full border shrink-0"
+          style={{
+            backgroundColor: 'var(--success-soft)',
+            color: 'var(--success)',
+            borderColor: 'var(--border)',
+          }}
+        >
+          <span className="w-2 h-2 rounded-full animate-pulse shrink-0" style={{ backgroundColor: 'var(--success)' }} />
+          <span className="hidden sm:inline">Live Sync &bull; {activeBranch}</span>
+          <span className="sm:hidden">Live</span>
         </span>
       </div>
-      <div className="flex items-center gap-3 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {onChangeTheme && (
-          <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl border border-slate-300 bg-slate-50 shadow-xs">
-            <span
-              className="w-4 h-4 rounded-md border border-black/15 shrink-0"
-              style={{ background: getThemeMeta(themeKey).previewBg }}
-              title={`Active theme: ${getThemeMeta(themeKey).name}`}
-            />
-            <span className="hidden sm:inline text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-              Theme
-            </span>
-            <select
-              aria-label="Select Web Theme"
-              value={themeKey}
-              onChange={(e) => onChangeTheme(e.target.value)}
-              className="bg-transparent text-xs font-extrabold text-slate-800 cursor-pointer focus:outline-none pr-1"
-              title="Switch Web App Theme"
-            >
-              {THEME_OPTIONS.map((t) => (
-                <option key={t.key} value={t.key}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-            {themeSyncState?.saving && (
-              <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-full">
-                Saving...
-              </span>
-            )}
-            {themeSyncState?.saved && !themeSyncState?.saving && (
-              <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full">
-                Saved
-              </span>
-            )}
-            {themeSyncState?.error && (
-              <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded-full" title={themeSyncState.error}>
-                {themeSyncState.error}
-              </span>
-            )}
-          </div>
+          <ThemePicker
+            themeKey={themeKey}
+            onChangeTheme={onChangeTheme}
+            themeSyncState={themeSyncState}
+          />
         )}
         {role === 'admin' && (
           <button
@@ -228,16 +245,20 @@ export default function Header({
               setShowInactivityModal(true);
               loadInactivity();
             }}
-            className={`relative text-xs font-bold border px-2.5 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
-              activeAlertCount > 0
-                ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-300'
-                : 'text-slate-700 bg-slate-50 hover:bg-slate-100 border-slate-200'
-            }`}
+            className="relative text-xs font-bold border px-2.5 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5"
+            style={{
+              backgroundColor: activeAlertCount > 0 ? 'var(--danger-soft)' : 'var(--surface-2)',
+              color: activeAlertCount > 0 ? 'var(--danger)' : 'var(--text)',
+              borderColor: 'var(--border)',
+            }}
             title="Employee Inactivity Notifications (3-4 Hr Monitor)"
           >
             <span>Idle Alerts</span>
             {activeAlertCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 text-[11px] font-extrabold text-white bg-rose-600 rounded-full">
+              <span
+                className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 text-[11px] font-extrabold text-white rounded-full"
+                style={{ backgroundColor: 'var(--danger)' }}
+              >
                 {activeAlertCount}
               </span>
             )}
@@ -247,14 +268,28 @@ export default function Header({
           <button
             type="button"
             onClick={openChangePassword}
-            className="text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+            className="text-xs font-bold border px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+            style={{
+              backgroundColor: 'var(--primary-soft)',
+              color: 'var(--text)',
+              borderColor: 'var(--border)',
+            }}
             title="Change Admin Password & Recovery Code"
           >
             🔑 Change Password
           </button>
         )}
-        <div className="hidden md:block text-sm font-medium text-slate-500">
-          {currentDate}
+        <div
+          className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border tabular-nums"
+          style={{
+            backgroundColor: 'var(--surface-2)',
+            borderColor: 'var(--border)',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <span>{currentDate}</span>
+          <span>&bull;</span>
+          <span style={{ color: 'var(--text)' }}>{currentTime}</span>
         </div>
       </div>
     </header>

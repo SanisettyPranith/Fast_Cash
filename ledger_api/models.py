@@ -113,6 +113,7 @@ class BillingTransaction(models.Model):
     total_customer_charges = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, blank=True, null=True)
     charges_payment_mode = models.CharField(max_length=30, blank=True, default='')
     charges_qr_account = models.CharField(max_length=255, blank=True, default='')
+    charges_splits = models.JSONField(default=list, blank=True)
     include_pending_swipe = models.BooleanField(default=False)
 
     # Customer Payout from Website Wallet (Section 4)

@@ -29,16 +29,23 @@ const formatINR = (val) =>
 const buildFallbackSummaryFromBilling = (billingTransactions = []) => {
   const grouped = {};
   (billingTransactions || []).forEach((b) => {
-    if (String(b.charges_payment_mode || '').trim().toUpperCase() !== 'DEBTS') return;
+    const cSplits = Array.isArray(b.charges_splits) ? b.charges_splits : [];
     const swipes = Array.isArray(b.swipe_splits) ? b.swipe_splits : [];
     const swipeSum = swipes.reduce(
       (acc, s) => acc + ((Number(s.amount || 0) * Number(s.cust_rate || 0)) / 100),
       0
     );
-    const amt =
-      Number(b.total_customer_charges || 0) > 0
-        ? Number(b.total_customer_charges)
-        : swipeSum;
+    let amt = 0;
+    if (cSplits.length > 0) {
+      amt = cSplits
+        .filter((s) => s && String(s.mode || '').trim().toUpperCase() === 'DEBTS')
+        .reduce((acc, s) => acc + Number(s.amount || 0), 0);
+    } else if (String(b.charges_payment_mode || '').trim().toUpperCase() === 'DEBTS') {
+      amt =
+        Number(b.total_customer_charges || 0) > 0
+          ? Number(b.total_customer_charges)
+          : swipeSum;
+    }
     if (amt <= 0) return;
 
     const phoneDigits = String(b.customer_phone || '').replace(/\D/g, '').slice(-10);

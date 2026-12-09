@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement, formatTimestampIST } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
@@ -1084,6 +1084,7 @@ export default function BillingManager({
                           Number(item.total_customer_charges || 0) > 0
                             ? Number(item.total_customer_charges)
                             : calcFromSwipes;
+                        const cSplits = Array.isArray(item.charges_splits) ? item.charges_splits : [];
                         const mode = String(item.charges_payment_mode || '').toUpperCase();
                         const swipeGatewayList = Array.from(
                           new Set(swipeSplits.map((sw) => String(sw.gateway || '').trim()).filter(Boolean))
@@ -1093,7 +1094,28 @@ export default function BillingManager({
                             <div className="font-extrabold text-indigo-900">
                               ₹{chrgAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </div>
-                            {mode === 'DEBTS' ? (
+                            {cSplits.length > 1 ? (
+                              <div className="mt-0.5 flex flex-wrap justify-end gap-1">
+                                {cSplits.map((csp, idx) => {
+                                  const m = String(csp.mode || '').toUpperCase();
+                                  const cls =
+                                    m === 'CASH'
+                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                      : m === 'CENTRAL_QR'
+                                        ? 'bg-blue-100 text-blue-800 border-blue-300'
+                                        : 'bg-rose-100 text-rose-800 border-rose-300';
+                                  const lbl = m === 'CASH' ? '💵' : m === 'CENTRAL_QR' ? '📱 QR' : '📝 Debt';
+                                  return (
+                                    <span
+                                      key={`${m}-${idx}`}
+                                      className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-extrabold border ${cls}`}
+                                    >
+                                      {lbl}: ₹{Number(csp.amount || 0).toLocaleString('en-IN')}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            ) : mode === 'DEBTS' ? (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
                                 📝 DEBTS
                               </span>
@@ -2523,9 +2545,43 @@ function EditBillingModal({
     if (hasWithCharges || String(item.charges_payment_mode || '').toUpperCase() === 'WEB_GATEWAY') {
       return 'WEB_GATEWAY';
     }
+    const existingSplits = Array.isArray(item.charges_splits) ? item.charges_splits : [];
+    if (existingSplits.length > 0) {
+      return String(existingSplits[existingSplits.length - 1]?.mode || 'CASH').toUpperCase();
+    }
     return item.charges_payment_mode || 'CASH';
   });
-  const [chargesQrAccount, setChargesQrAccount] = useState(item.charges_qr_account || '');
+  const [chargesSplits, setChargesSplits] = useState(() => {
+    const existingSplits = Array.isArray(item.charges_splits) ? item.charges_splits : [];
+    if (existingSplits.length <= 1) return [];
+    // Keep all prior splits except the last active one (which sits in the Customer Amount input)
+    return existingSplits.slice(0, -1).map((s) => ({
+      mode: String(s.mode || 'CASH').toUpperCase(),
+      amount: Number(s.amount || 0),
+      ...(s.qr_account ? { qr_account: s.qr_account } : {}),
+    }));
+  });
+  const [customerChargeAmountInput, setCustomerChargeAmountInput] = useState(() => {
+    const existingSplits = Array.isArray(item.charges_splits) ? item.charges_splits : [];
+    if (existingSplits.length > 0) {
+      const lastAmt = Number(existingSplits[existingSplits.length - 1]?.amount || 0);
+      return lastAmt > 0 ? lastAmt.toFixed(2) : '';
+    }
+    const existing = Number(item.total_customer_charges || 0);
+    if (existing > 0) return existing.toFixed(2);
+    if (initialSwipeChargeSum > 0) return initialSwipeChargeSum.toFixed(2);
+    return '';
+  });
+  const [chargeInputCustomized, setChargeInputCustomized] = useState(() => {
+    const existingSplits = Array.isArray(item.charges_splits) ? item.charges_splits : [];
+    return existingSplits.length > 1;
+  });
+  const [chargesQrAccount, setChargesQrAccount] = useState(() => {
+    if (item.charges_qr_account) return item.charges_qr_account;
+    const existingSplits = Array.isArray(item.charges_splits) ? item.charges_splits : [];
+    const qrSplit = existingSplits.find((s) => String(s.mode || '').toUpperCase() === 'CENTRAL_QR' && s.qr_account);
+    return qrSplit?.qr_account || '';
+  });
   const [savedQrAccounts, setSavedQrAccounts] = useState([]);
 
   useEffect(() => {
@@ -2660,14 +2716,107 @@ function EditBillingModal({
   useEffect(() => {
     if (swipeMode !== 'WITH_CHARGES') return;
     setChargesPaymentMode('WEB_GATEWAY');
-    setTotalCustomerCharges(effectiveWithChargesTotal > 0 ? effectiveWithChargesTotal.toFixed(2) : '0.00');
+    setChargesSplits([]);
+    setChargeInputCustomized(false);
+    const valStr = effectiveWithChargesTotal > 0 ? effectiveWithChargesTotal.toFixed(2) : '0.00';
+    setTotalCustomerCharges(valStr);
+    setCustomerChargeAmountInput(valStr);
   }, [swipeMode, effectiveWithChargesTotal]);
+
+  const effectiveTotalChargesToCollect = useMemo(() => {
+    if (totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))) {
+      return Math.max(0, Number(parseFloat(totalCustomerCharges).toFixed(2)));
+    }
+    return swipeMode === 'WITH_CHARGES' ? effectiveWithChargesTotal : recommendedTotalCharges;
+  }, [totalCustomerCharges, swipeMode, effectiveWithChargesTotal, recommendedTotalCharges]);
+
+  // Sync Customer Amount input automatically when total charges change and user hasn't customized split
+  useEffect(() => {
+    if (swipeMode === 'WITH_CHARGES') return;
+    if (!chargeInputCustomized && chargesSplits.length === 0) {
+      setCustomerChargeAmountInput(
+        effectiveTotalChargesToCollect > 0 ? effectiveTotalChargesToCollect.toFixed(2) : ''
+      );
+    }
+  }, [effectiveTotalChargesToCollect, chargeInputCustomized, chargesSplits.length, swipeMode]);
+
+  const committedSplitsTotal = useMemo(
+    () => chargesSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0),
+    [chargesSplits]
+  );
+
+  const remainingForActiveChargeMode = useMemo(
+    () => Math.max(0, Number((effectiveTotalChargesToCollect - committedSplitsTotal).toFixed(2))),
+    [effectiveTotalChargesToCollect, committedSplitsTotal]
+  );
+
+  const buildEffectiveChargePayload = useCallback(
+    (modeOverride = chargesPaymentMode, splitsOverride = chargesSplits, inputOverride = customerChargeAmountInput, qrAccOverride = chargesQrAccount, totalOverride = null) => {
+      const totalAmt = totalOverride !== null ? totalOverride : effectiveTotalChargesToCollect;
+      if (swipeMode === 'WITH_CHARGES' || modeOverride === 'WEB_GATEWAY') {
+        return {
+          total_customer_charges: totalAmt,
+          charges_payment_mode: 'WEB_GATEWAY',
+          charges_qr_account: '',
+          charges_splits: [],
+        };
+      }
+      const cleanBase = (splitsOverride || [])
+        .filter((s) => s && Number(s.amount) > 0.005)
+        .map((s) => ({
+          mode: String(s.mode || 'CASH').toUpperCase(),
+          amount: Number(Number(s.amount).toFixed(2)),
+          ...(String(s.mode || '').toUpperCase() === 'CENTRAL_QR' && (s.qr_account || qrAccOverride)
+            ? { qr_account: String(s.qr_account || qrAccOverride || '').trim() }
+            : {}),
+        }));
+      const enteredAmt = parseFloat(inputOverride);
+      const activeAmt = !isNaN(enteredAmt) && enteredAmt > 0.005 ? Number(enteredAmt.toFixed(2)) : 0;
+
+      const mergedMap = new Map();
+      cleanBase.forEach((s) => {
+        const prev = mergedMap.get(s.mode);
+        mergedMap.set(s.mode, {
+          mode: s.mode,
+          amount: Number(((prev?.amount || 0) + s.amount).toFixed(2)),
+          ...(s.qr_account ? { qr_account: s.qr_account } : {}),
+        });
+      });
+
+      if (activeAmt > 0) {
+        const prev = mergedMap.get(modeOverride);
+        mergedMap.set(modeOverride, {
+          mode: modeOverride,
+          amount: Number(((prev?.amount || 0) + activeAmt).toFixed(2)),
+          ...(modeOverride === 'CENTRAL_QR' && qrAccOverride.trim() ? { qr_account: qrAccOverride.trim() } : prev?.qr_account ? { qr_account: prev.qr_account } : {}),
+        });
+      }
+
+      const finalSplits = Array.from(mergedMap.values()).filter((s) => s.amount > 0.005);
+      const finalMode =
+        finalSplits.length > 1
+          ? 'SPLIT'
+          : finalSplits.length === 1
+            ? finalSplits[0].mode
+            : modeOverride;
+      const qrSplit = finalSplits.find((s) => s.mode === 'CENTRAL_QR');
+      return {
+        total_customer_charges: totalAmt,
+        charges_payment_mode: finalMode,
+        charges_qr_account: qrSplit ? (qrSplit.qr_account || qrAccOverride.trim()) : (finalMode === 'CENTRAL_QR' ? qrAccOverride.trim() : ''),
+        charges_splits: finalSplits,
+      };
+    },
+    [chargesPaymentMode, chargesSplits, customerChargeAmountInput, chargesQrAccount, effectiveTotalChargesToCollect, swipeMode]
+  );
 
   const handleSwipeModeChange = (nextMode) => {
     setError('');
     setSwipeMode(nextMode);
     if (nextMode === 'WITH_CHARGES') {
       setChargesPaymentMode('WEB_GATEWAY');
+      setChargesSplits([]);
+      setChargeInputCustomized(false);
       if (remainingBaseForWithCharges > 0.001) {
         setNewSwipeAmount(maxSwipeWithCharges.toFixed(2));
       } else {
@@ -2680,6 +2829,9 @@ function EditBillingModal({
       setNewSwipeAmount('');
       const nextTotal = Number((autoCustomerCharges + (includePendingSwipe ? remainingSwipe : 0)).toFixed(2));
       setTotalCustomerCharges(nextTotal > 0 ? nextTotal.toFixed(2) : '');
+      setChargesSplits([]);
+      setChargeInputCustomized(false);
+      setCustomerChargeAmountInput(nextTotal > 0 ? nextTotal.toFixed(2) : '');
     }
   };
 
@@ -2689,12 +2841,21 @@ function EditBillingModal({
     const nextPending = checked ? Number(remainingSwipe.toFixed(2)) : 0;
     const nextTotal = Number((autoCustomerCharges + nextPending).toFixed(2));
     setTotalCustomerCharges(nextTotal > 0 ? nextTotal.toFixed(2) : '');
+    setChargesSplits([]);
+    setChargeInputCustomized(false);
+    setCustomerChargeAmountInput(nextTotal > 0 ? nextTotal.toFixed(2) : '');
     if (!item?.id) return;
+    const chargePayload = buildEffectiveChargePayload(
+      chargesPaymentMode,
+      [],
+      nextTotal > 0 ? nextTotal.toFixed(2) : '',
+      chargesQrAccount,
+      nextTotal
+    );
     try {
       setSaveStatus('Autosaving charges...');
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
-        total_customer_charges: nextTotal,
-        charges_payment_mode: chargesPaymentMode,
+        ...chargePayload,
         include_pending_swipe: checked,
       });
       setSaveStatus('✓ Autosaved');
@@ -2706,19 +2867,13 @@ function EditBillingModal({
     }
   };
 
-  const handleChargesPaymentModeChange = async (newMode) => {
-    setChargesPaymentMode(newMode);
-    setError('');
-    const amtToSave =
-      totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))
-        ? parseFloat(totalCustomerCharges)
-        : recommendedTotalCharges;
+  const persistChargeState = async (modeArg, splitsArg, inputArg, qrAccArg) => {
+    if (!item?.id) return;
+    const chargePayload = buildEffectiveChargePayload(modeArg, splitsArg, inputArg, qrAccArg);
     try {
       setSaveStatus('Autosaving charges status...');
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
-        total_customer_charges: amtToSave,
-        charges_payment_mode: newMode,
-        charges_qr_account: newMode === 'CENTRAL_QR' ? chargesQrAccount.trim() : '',
+        ...chargePayload,
         include_pending_swipe: Boolean(swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01),
       });
       setSaveStatus('✓ Autosaved');
@@ -2728,6 +2883,77 @@ function EditBillingModal({
       console.error('Charges status autosave error:', err);
       setSaveStatus('Save failed');
     }
+  };
+
+  const handleRemoveChargeSplit = async (modeToRemove) => {
+    const nextSplits = chargesSplits.filter((s) => s.mode !== modeToRemove);
+    setChargesSplits(nextSplits);
+    const nextCommittedSum = nextSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+    const nextRem = Math.max(0, Number((effectiveTotalChargesToCollect - nextCommittedSum).toFixed(2)));
+    const nextInput = nextRem > 0 ? nextRem.toFixed(2) : '';
+    setCustomerChargeAmountInput(nextInput);
+    if (nextSplits.length === 0) setChargeInputCustomized(false);
+    await persistChargeState(chargesPaymentMode, nextSplits, nextInput, chargesQrAccount);
+  };
+
+  const handleChargesPaymentModeChange = async (newMode) => {
+    setError('');
+    const totalToCollect = effectiveTotalChargesToCollect;
+    const enteredAmt = parseFloat(customerChargeAmountInput);
+    const hasPartialEntered =
+      newMode !== chargesPaymentMode &&
+      !isNaN(enteredAmt) &&
+      enteredAmt > 0.005 &&
+      enteredAmt < remainingForActiveChargeMode - 0.005;
+
+    let nextSplits = [...chargesSplits];
+    let nextInput = customerChargeAmountInput;
+
+    if (hasPartialEntered) {
+      const existingIdx = nextSplits.findIndex((s) => s.mode === chargesPaymentMode);
+      const addedVal = Number(enteredAmt.toFixed(2));
+      const newEntry = {
+        mode: chargesPaymentMode,
+        amount: existingIdx >= 0 ? Number((nextSplits[existingIdx].amount + addedVal).toFixed(2)) : addedVal,
+        ...(chargesPaymentMode === 'CENTRAL_QR' && chargesQrAccount.trim() ? { qr_account: chargesQrAccount.trim() } : {}),
+      };
+      if (existingIdx >= 0) {
+        nextSplits[existingIdx] = newEntry;
+      } else {
+        nextSplits.push(newEntry);
+      }
+      // If user already had a split for newMode, pull it back into the active input so they can edit it cleanly
+      const targetExistingIdx = nextSplits.findIndex((s) => s.mode === newMode);
+      let carriedVal = 0;
+      if (targetExistingIdx >= 0) {
+        carriedVal = Number(nextSplits[targetExistingIdx].amount || 0);
+        nextSplits.splice(targetExistingIdx, 1);
+      }
+      const nextCommittedSum = nextSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+      const remAfterCommit = Math.max(0, Number((totalToCollect - nextCommittedSum).toFixed(2)));
+      nextInput = remAfterCommit > 0 ? remAfterCommit.toFixed(2) : (carriedVal > 0 ? carriedVal.toFixed(2) : '0.00');
+      setChargesSplits(nextSplits);
+      setChargeInputCustomized(true);
+    } else if (newMode !== chargesPaymentMode) {
+      // Switching mode when full remaining amount is in the box (or editing existing split)
+      const targetIdx = nextSplits.findIndex((s) => s.mode === newMode);
+      if (targetIdx >= 0) {
+        // Bring existing split amount + any remaining into the active box
+        const existingAmt = Number(nextSplits[targetIdx].amount || 0);
+        nextSplits.splice(targetIdx, 1);
+        setChargesSplits(nextSplits);
+        const nextCommittedSum = nextSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
+        const rem = Math.max(0, Number((totalToCollect - nextCommittedSum).toFixed(2)));
+        nextInput = rem > 0 ? rem.toFixed(2) : existingAmt.toFixed(2);
+      } else {
+        const rem = Math.max(0, Number((totalToCollect - committedSplitsTotal).toFixed(2)));
+        nextInput = rem > 0 ? rem.toFixed(2) : '';
+      }
+    }
+
+    setChargesPaymentMode(newMode);
+    setCustomerChargeAmountInput(nextInput);
+    await persistChargeState(newMode, nextSplits, nextInput, chargesQrAccount);
   };
 
   // Copy helper
@@ -2994,11 +3220,7 @@ function EditBillingModal({
     setError('');
 
     try {
-      const finalChargesAmt =
-        totalCustomerCharges !== '' && !isNaN(parseFloat(totalCustomerCharges))
-          ? parseFloat(totalCustomerCharges)
-          : recommendedTotalCharges;
-      const finalChargesMode = swipeMode === 'WITH_CHARGES' ? 'WEB_GATEWAY' : chargesPaymentMode;
+      const chargePayload = buildEffectiveChargePayload();
 
       await axios.patch(`${API_BASE_URL}billing/${item.id}/`, {
         customer_name: customer.trim(),
@@ -3006,9 +3228,7 @@ function EditBillingModal({
         total_bill_amount: billAmt,
         bill_splits: billSplits,
         swipe_splits: swipeSplits,
-        total_customer_charges: finalChargesAmt,
-        charges_payment_mode: finalChargesMode,
-        charges_qr_account: finalChargesMode === 'CENTRAL_QR' ? chargesQrAccount.trim() : '',
+        ...chargePayload,
         include_pending_swipe: Boolean(swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe && remainingSwipe > 0.01),
         cc_bank: bank.trim(),
         card_type: cardType,
@@ -4009,7 +4229,94 @@ function EditBillingModal({
                       📝 Debts
                     </button>
                   </div>
-                  {chargesPaymentMode === 'CENTRAL_QR' && (
+
+                  {/* Customer Amount input for active mode + Split support */}
+                  <div className="mt-2.5 bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="billingCustomerAmountInput" className="block text-[11px] font-bold uppercase text-slate-700">
+                        Customer Amount ({chargesPaymentMode === 'CASH' ? 'Cash' : chargesPaymentMode === 'CENTRAL_QR' ? 'Central QR' : 'Debts'}) (₹)
+                      </label>
+                      {remainingForActiveChargeMode > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fullVal = remainingForActiveChargeMode.toFixed(2);
+                            setCustomerChargeAmountInput(fullVal);
+                            persistChargeState(chargesPaymentMode, chargesSplits, fullVal, chargesQrAccount);
+                          }}
+                          className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
+                        >
+                          Fill Remaining (₹{remainingForActiveChargeMode.toFixed(2)})
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="billingCustomerAmountInput"
+                      aria-label="Customer Amount"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={customerChargeAmountInput}
+                      onChange={(e) => {
+                        setChargeInputCustomized(true);
+                        setCustomerChargeAmountInput(e.target.value);
+                      }}
+                      onBlur={() => {
+                        if (item?.id) {
+                          persistChargeState(chargesPaymentMode, chargesSplits, customerChargeAmountInput, chargesQrAccount);
+                        }
+                      }}
+                      onWheel={(e) => e.currentTarget.blur()}
+                      placeholder={remainingForActiveChargeMode.toFixed(2)}
+                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-sm font-mono font-extrabold text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                    />
+                    {(() => {
+                      const enteredNow = parseFloat(customerChargeAmountInput) || 0;
+                      const remAfterEntered = Math.max(
+                        0,
+                        Number((effectiveTotalChargesToCollect - committedSplitsTotal - enteredNow).toFixed(2))
+                      );
+                      return (
+                        <div className="space-y-1.5">
+                          {remAfterEntered > 0.01 && (
+                            <p className="text-[11px] font-semibold text-amber-700">
+                              Remaining ₹{remAfterEntered.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — click Central QR, Cash, or Debts above to auto-fetch it.
+                            </p>
+                          )}
+                          {chargesSplits.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {chargesSplits.map((sp) => (
+                                <span
+                                  key={sp.mode}
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${
+                                    sp.mode === 'CASH'
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : sp.mode === 'CENTRAL_QR'
+                                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                        : 'bg-rose-50 text-rose-800 border-rose-200'
+                                  }`}
+                                >
+                                  <span>
+                                    {sp.mode === 'CASH' ? '💵 Cash' : sp.mode === 'CENTRAL_QR' ? '📱 Central QR' : '📝 Debts'}: ₹{Number(sp.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${sp.mode} charge split`}
+                                    onClick={() => handleRemoveChargeSplit(sp.mode)}
+                                    className="hover:opacity-70 font-black cursor-pointer"
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {(chargesPaymentMode === 'CENTRAL_QR' || chargesSplits.some((s) => s.mode === 'CENTRAL_QR')) && (
                     <div className="mt-2 bg-blue-50 border border-blue-200 rounded-xl p-2.5 space-y-1">
                       <label htmlFor="billing-qr-account-input" className="block text-[11px] font-bold uppercase text-blue-900">
                         QR Account Details (Transferred To) *
@@ -4022,7 +4329,7 @@ function EditBillingModal({
                         onChange={(e) => setChargesQrAccount(e.target.value)}
                         onBlur={() => {
                           if (item?.id) {
-                            handleChargesPaymentModeChange('CENTRAL_QR');
+                            persistChargeState(chargesPaymentMode, chargesSplits, customerChargeAmountInput, chargesQrAccount);
                           }
                         }}
                         placeholder="e.g. HDFC Business QR - A/c 1234 / PhonePe QR"
@@ -4038,7 +4345,7 @@ function EditBillingModal({
                       </datalist>
                     </div>
                   )}
-                  {chargesPaymentMode === 'DEBTS' && (
+                  {(chargesPaymentMode === 'DEBTS' || chargesSplits.some((s) => s.mode === 'DEBTS')) && (
                     <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg mt-2">
                       📒 Saved to Debts page automatically for {customer || 'Customer'} ({phone || 'No Phone'})!
                     </p>

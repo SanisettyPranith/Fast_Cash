@@ -100,6 +100,7 @@ export const getAttendanceRecords = (params) => API.get('attendance/', { params 
 export const selfCheckInAttendance = (data) => API.post('attendance/check-in/', data);
 export const selfCheckOutAttendance = (data) => API.post('attendance/check-out/', data);
 export const adminMarkAttendance = (data) => API.post('attendance/admin-mark/', data);
+export const finalizeDayAttendance = (data) => API.post('attendance/finalize-day/', data);
 export const getAttendanceSummary = (params) => API.get('attendance/summary/', { params });
 
 export const getExpenses = (params) => API.get('expenses/', { params });

@@ -118,8 +118,16 @@ export function computeQrLedgerSummary({
   (billingTransactions || []).forEach((bill) => {
     const dt = bill.date || '';
     if (!matchesDate(dt)) return;
-    const chargesAmt = Number(bill.total_customer_charges || 0);
-    if (isCentralQrLabel(bill.charges_payment_mode) && chargesAmt > 0) {
+    const cSplits = Array.isArray(bill.charges_splits) ? bill.charges_splits : [];
+    const qrChargeSplit = cSplits.find((s) => s && isCentralQrLabel(s.mode));
+    const chargesAmt = cSplits.length > 0
+      ? cSplits
+          .filter((s) => s && isCentralQrLabel(s.mode))
+          .reduce((acc, s) => acc + Number(s.amount || 0), 0)
+      : isCentralQrLabel(bill.charges_payment_mode)
+        ? Number(bill.total_customer_charges || 0)
+        : 0;
+    if (chargesAmt > 0) {
       billQrInflow += chargesAmt;
       qrRows.push({
         id: `qr-bill-charges-${bill.id}`,
@@ -130,8 +138,8 @@ export function computeQrLedgerSummary({
         customerName: bill.customer_name || '—',
         customerPhone: bill.customer_phone || '',
         last4: bill.cc_last_4 || '',
-        qrAccount: bill.charges_qr_account || '',
-        detail: 'Charges Collected (Central QR)',
+        qrAccount: (qrChargeSplit && qrChargeSplit.qr_account) || bill.charges_qr_account || '',
+        detail: cSplits.length > 1 ? 'Charges Collected (Central QR Split)' : 'Charges Collected (Central QR)',
         flow: 'INFLOW',
         principalAmount: Number(bill.total_bill_amount || 0),
         amount: chargesAmt,

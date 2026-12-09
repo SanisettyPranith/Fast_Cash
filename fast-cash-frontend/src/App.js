@@ -22,6 +22,7 @@ import WalletToAccountManager from './components/WalletToAccountManager';
 import CommunicationsManager from './components/CommunicationsManager';
 import AuditLogViewer from './components/AuditLogViewer';
 import TargetsPerformanceManager from './components/TargetsPerformanceManager';
+import GamesHub from './components/GamesHub';
 import { 
   getTransactions, 
   getDirectory, 
@@ -48,9 +49,9 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges'].includes(tab);
+    return ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges', 'games'].includes(tab);
   }
-  const staffTabs = ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts'];
+  const staffTabs = ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts', 'games'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -92,7 +93,7 @@ export default function App() {
     const t = savedSession?.currentTab;
     const billingAllowed = r !== 'staff' || Boolean(savedSession?.canAccessBilling ?? savedSession?.userProfile?.can_access_billing);
     if (isTabAllowedForRole(r, t, billingAllowed)) return t;
-    return r === 'admin' || r === 'staff' ? 'dashboard' : 'transactions';
+    return 'dashboard';
   });
 
   // Restore API auth headers immediately when reloading an authenticated session
@@ -129,6 +130,12 @@ export default function App() {
     }
   });
   const [themeSyncState, setThemeSyncState] = useState({ saving: false, error: '', saved: false });
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', themeKey || 'classic');
+    }
+  }, [themeKey]);
 
   const handleBankAdded = useCallback((newBank) => {
     const cleanName = String(typeof newBank === 'string' ? newBank : newBank?.name || '').trim().toUpperCase();
@@ -445,6 +452,48 @@ export default function App() {
     });
   }, [pendingDrafts, currentSheet, userRole, matchesLoggedInUser]);
 
+  const myMonthlyStats = useMemo(() => {
+    const now = new Date();
+    const monthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const targetBranch = currentSheet.toLowerCase();
+    const matchesBranch = (rawB) => {
+      const b = String(rawB || '').toLowerCase();
+      return b ? (b.includes(targetBranch) || targetBranch.includes(b)) : targetBranch === 'vijayawada';
+    };
+
+    const mSwipes = (transactions || []).filter((tx) => {
+      if (!matchesBranch(tx.branch)) return false;
+      if (!String(tx.date || '').startsWith(monthPrefix)) return false;
+      return matchesLoggedInUser(tx.client_name);
+    });
+    const mC2C = (cardToCardPayments || []).filter((c) => {
+      if (!matchesBranch(c.branch)) return false;
+      if (!String(c.date || '').startsWith(monthPrefix)) return false;
+      return matchesLoggedInUser(c.staff_name);
+    });
+    const mBills = (billingTransactions || []).filter((b) => {
+      if (!matchesBranch(b.branch)) return false;
+      if (!String(b.date || '').startsWith(monthPrefix)) return false;
+      return matchesLoggedInUser(b.employee_name);
+    });
+
+    const swipeVol = mSwipes.reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
+    const c2cVol = mC2C.reduce((acc, c) => acc + (Number(c.principal_amount) || 0), 0);
+    const billVol = mBills.reduce((acc, b) => {
+      const v = Number(b.total_swipe_amount || 0) > 0 ? Number(b.total_swipe_amount) : Number(b.total_bill_amount || 0);
+      return acc + v;
+    }, 0);
+
+    return {
+      month: monthPrefix,
+      swipeVol,
+      c2cVol,
+      billVol,
+      totalVol: swipeVol + c2cVol + billVol,
+      totalCount: mSwipes.length + mC2C.length + mBills.length,
+    };
+  }, [transactions, cardToCardPayments, billingTransactions, currentSheet, matchesLoggedInUser]);
+
   const pendingTransactionsCount = useMemo(
     () =>
       computePendingTransactionsSummary({
@@ -518,7 +567,7 @@ export default function App() {
     const assignedBranch = branch || 'Vijayawada';
     const assignedName = name || 'Administrator';
     const loginUser = username || assignedName;
-    const defaultTab = assignedRole === 'admin' || assignedRole === 'staff' ? 'dashboard' : 'transactions';
+    const defaultTab = 'dashboard';
     const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
     const billingAllowed = assignedRole !== 'staff' || Boolean(profile?.can_access_billing);
 
@@ -699,14 +748,16 @@ export default function App() {
               activeBranch={currentSheet} 
             />
           )}
-          {currentTab === 'dashboard' && userRole === 'staff' && (
+          {currentTab === 'dashboard' && (userRole === 'staff' || userRole === 'team_lead') && (
             <StaffDashboard
               activeBranch={currentSheet}
               role={userRole}
               currentUser={currentUser}
               loginUsername={loginUsername}
               transactions={branchTransactions}
+              billingTransactions={branchBillingTransactions}
               cardToCardPayments={branchCardToCard}
+              monthlyStats={myMonthlyStats}
               pendingTransactionsCount={pendingTransactionsCount}
               canAccessBilling={canAccessBilling}
               themeKey={themeKey}
@@ -714,8 +765,10 @@ export default function App() {
               onChangeTheme={handleChangeTheme}
               onNavigate={handleSetCurrentTab}
               onOrbitNavigate={handleOrbitNavigate}
+              onReload={loadData}
             />
           )}
+          {currentTab === 'games' && <GamesHub />}
           {currentTab === 'transactions' && (
             <TransactionsTable 
               transactions={branchTransactions} 

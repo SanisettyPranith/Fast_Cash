@@ -488,16 +488,28 @@ export default function GatewayWalletProfitGrid({
   return (
     <div
       data-testid="gateway-wallet-balance-grid"
-      className="bg-slate-50/90 border border-slate-200 rounded-xl p-3 space-y-2"
+      className="border rounded-xl p-3 space-y-2 theme-surface"
+      style={{
+        backgroundColor: 'var(--surface-2)',
+        borderColor: 'var(--border)',
+        color: 'var(--text)',
+      }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center space-x-2">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+          <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--text)' }}>
             {walletScope === 'BILLING'
               ? '👛 Credit Bill Payment Wallet Balances'
               : '👛 Website Gateway Wallet Balances (Swipe + Card to Card)'}
           </span>
-          <span className="text-[10px] font-semibold bg-white text-slate-500 border border-slate-200 px-2 py-0.5 rounded-full">
+          <span
+            className="text-[10px] font-semibold border px-2 py-0.5 rounded-full"
+            style={{
+              backgroundColor: 'var(--surface)',
+              color: 'var(--text-muted)',
+              borderColor: 'var(--border)',
+            }}
+          >
             {selectedDate ? selectedDate : selectedYear === 'ALL' ? 'All Dates' : selectedYear}
           </span>
         </div>
@@ -505,11 +517,22 @@ export default function GatewayWalletProfitGrid({
           <button
             type="button"
             onClick={() => openTopUpFor(wallets[0]?.gateway || 'BANKPAY')}
-            className="text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg shadow-2xs transition cursor-pointer"
+            className="text-[11px] font-bold px-2.5 py-1 rounded-lg shadow-2xs transition cursor-pointer"
+            style={{
+              backgroundColor: 'var(--primary)',
+              color: 'var(--primary-contrast)',
+            }}
           >
             + Add Wallet Money
           </button>
-          <span className="text-xs font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+          <span
+            className="text-xs font-extrabold border px-2.5 py-0.5 rounded-lg tabular-nums"
+            style={{
+              backgroundColor: 'var(--success-soft)',
+              color: 'var(--success)',
+              borderColor: 'var(--border)',
+            }}
+          >
             Total Wallet Balance: {formatINR(combinedTotal)}
           </span>
         </div>
@@ -526,39 +549,40 @@ export default function GatewayWalletProfitGrid({
             <div
               key={w.gateway}
               data-testid={`wallet-card-${w.gateway}`}
-              className={`bg-white px-2.5 py-2 rounded-lg border shadow-2xs transition ${
-                isPos
-                  ? 'border-emerald-200/90'
-                  : isNeg
-                    ? 'border-rose-200'
-                    : 'border-slate-200'
-              }`}
+              className="px-2.5 py-2 rounded-lg border shadow-2xs transition theme-card"
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: isPos ? 'var(--success)' : isNeg ? 'var(--danger)' : 'var(--border)',
+                color: 'var(--text)',
+              }}
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] uppercase font-extrabold text-slate-700 truncate">
+                <span className="text-[10px] uppercase font-extrabold truncate" style={{ color: 'var(--text)' }}>
                   {w.walletTitle}
                 </span>
                 <button
                   type="button"
                   onClick={() => openTopUpFor(w.gateway)}
                   title={`Add money to ${w.walletTitle}`}
-                  className="text-[9px] font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 rounded cursor-pointer shrink-0"
+                  className="text-[9px] font-bold px-1.5 py-0.5 rounded cursor-pointer shrink-0 border"
+                  style={{
+                    backgroundColor: 'var(--primary-soft)',
+                    color: 'var(--text)',
+                    borderColor: 'var(--border)',
+                  }}
                 >
                   + Add
                 </button>
               </div>
               <p
-                className={`text-sm font-extrabold mt-0.5 leading-tight ${
-                  isPos
-                    ? 'text-emerald-700'
-                    : isNeg
-                      ? 'text-rose-600'
-                      : 'text-slate-500'
-                }`}
+                className="text-sm font-extrabold mt-0.5 leading-tight tabular-nums"
+                style={{
+                  color: isPos ? 'var(--success)' : isNeg ? 'var(--danger)' : 'var(--text-muted)',
+                }}
               >
                 {formatINR(w.totalBalance)}
               </p>
-              <div className="text-[9px] text-slate-500 font-medium mt-0.5 truncate">
+              <div className="text-[9px] font-medium mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                 {added !== 0 ? `Added: ₹${added.toLocaleString('en-IN')} • ` : ''}
                 Earned: ₹{earned.toLocaleString('en-IN')}
                 {sentOut > 0 ? ` • Sent: -₹${sentOut.toLocaleString('en-IN')}` : ''}
