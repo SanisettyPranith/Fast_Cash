@@ -6532,13 +6532,16 @@ test('Team Lead sees StaffDashboard with Monthly Volume, Target without bar, and
 
   render(<GamesHub />);
   expect(screen.getByText(/Fast Cash Brain Games/i)).toBeInTheDocument();
-  expect(screen.getByText(/Brain Out Clues \(EASY\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Brain Out \(EASY\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/1 \/ 15/i)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Clue/i })).not.toBeInTheDocument();
   // Remove highlighted word "dark" from sentence -> modifies scene and solves puzzle
   fireEvent.click(screen.getByRole('button', { name: 'dark' }));
-  expect(screen.getByText(/Clever! Object Modified & Solved!/i)).toBeInTheDocument();
+  expect(screen.getByText(/Modified & Solved!/i)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: 'Hard' }));
-  expect(screen.getByText(/Brain Out Clues \(HARD\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Brain Out \(HARD\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/1 \/ 15/i)).toBeInTheDocument();
 });
 
 

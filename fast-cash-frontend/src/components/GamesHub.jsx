@@ -550,7 +550,7 @@ function SlidePuzzleGame({ level, onBestUpdate }) {
 }
 
 // ============================================================================
-// 4. Brain Out Clues (Interactive Object & Sentence-Modify Puzzles)
+// 4. Brain Out (15 Easy + 15 Medium + 15 Hard — Sentence + Image Only, No Clues)
 // ============================================================================
 const BRAIN_OUT_LEVELS = {
   easy: [
@@ -558,29 +558,121 @@ const BRAIN_OUT_LEVELS = {
       id: 'e1',
       title: 'Wake the Sleepy Owl',
       sentenceParts: ['It is ', { word: 'dark', key: 'dark' }, ' night, so the owl is sleeping.'],
-      clue: 'Tap the word "dark" in the sentence (or tap the dark cloud) to bring morning light!',
-      type: 'dark-owl',
+      wordKey: 'dark',
+      requiredTaps: 1,
+      scene: { bgBefore: '#1E1B4B', bgAfter: '#E0F2FE', groundBefore: '#312E81', groundAfter: '#BBF7D0', mainEmojiBefore: '🦉💤', mainEmojiAfter: '🦉☀️', propEmojiBefore: '☁️', propEmojiAfter: '🌤️', labelBefore: 'Sleeping...', labelAfter: 'Wide Awake!' },
     },
     {
       id: 'e2',
       title: 'Bloom the Flower',
       sentenceParts: ['The little sprout is ', { word: 'dry', key: 'dry' }, ' under the sun.'],
-      clue: 'Tap the rain cloud (or remove "dry" from the sentence) to water the sprout!',
-      type: 'dry-flower',
+      wordKey: 'dry',
+      requiredTaps: 1,
+      scene: { bgBefore: '#FFFBEB', bgAfter: '#F0FDF4', groundBefore: '#FDE68A', groundAfter: '#BBF7D0', mainEmojiBefore: '🌱', mainEmojiAfter: '🌸', propEmojiBefore: '☁️', propEmojiAfter: '🌧️', labelBefore: 'Thirsty Sprout', labelAfter: 'Bloomed!' },
     },
     {
       id: 'e3',
-      title: 'Open the Heavy Door',
+      title: 'Open the Vault',
       sentenceParts: ['Keep the ', { word: 'locked', key: 'locked' }, ' vault door shut.'],
-      clue: 'Try tapping the word "locked" in the sentence to modify the vault door!',
-      type: 'locked-door',
+      wordKey: 'locked',
+      requiredTaps: 1,
+      scene: { bgBefore: '#F1F5F9', bgAfter: '#ECFDF5', groundBefore: '#CBD5E1', groundAfter: '#A7F3D0', mainEmojiBefore: '🔒', mainEmojiAfter: '🔓💎', propEmojiBefore: '🚪', propEmojiAfter: '✨', labelBefore: 'Vault Shut', labelAfter: 'Vault Open!' },
     },
     {
       id: 'e4',
       title: 'Save the Ice Cream',
       sentenceParts: ['The ', { word: 'hot', key: 'hot' }, ' sun is melting the ice cream!'],
-      clue: 'Tap the sun to push it away, or remove "hot" from the sentence!',
-      type: 'melting-cone',
+      wordKey: 'hot',
+      requiredTaps: 1,
+      scene: { bgBefore: '#FFF7ED', bgAfter: '#ECFEFF', groundBefore: '#FDBA74', groundAfter: '#A5F3FC', mainEmojiBefore: '🍦🥵', mainEmojiAfter: '🍦😊', propEmojiBefore: '☀️', propEmojiAfter: '☂️', labelBefore: 'Melting!', labelAfter: 'Cool & Safe!' },
+    },
+    {
+      id: 'e5',
+      title: 'Calm the Cat',
+      sentenceParts: ['The room is too ', { word: 'noisy', key: 'noisy' }, ' for the cat to relax.'],
+      wordKey: 'noisy',
+      requiredTaps: 1,
+      scene: { bgBefore: '#FFF1F2', bgAfter: '#F5F3FF', groundBefore: '#FECDD3', groundAfter: '#DDD6FE', mainEmojiBefore: '🙀', mainEmojiAfter: '😺🎵', propEmojiBefore: '📢', propEmojiAfter: '🔇', labelBefore: 'Too Loud!', labelAfter: 'Peaceful!' },
+    },
+    {
+      id: 'e6',
+      title: 'Inflate the Balloon',
+      sentenceParts: ['The party balloon is completely ', { word: 'flat', key: 'flat' }, '.'],
+      wordKey: 'flat',
+      requiredTaps: 1,
+      scene: { bgBefore: '#F8FAFC', bgAfter: '#FDF2F8', groundBefore: '#E2E8F0', groundAfter: '#FBCFE8', mainEmojiBefore: '🎈💨', mainEmojiAfter: '🎈✨', propEmojiBefore: '🗜️', propEmojiAfter: '🎉', labelBefore: 'Deflated', labelAfter: 'Floating High!' },
+    },
+    {
+      id: 'e7',
+      title: 'Sweeten the Tea',
+      sentenceParts: ['This cup of tea tastes very ', { word: 'bitter', key: 'bitter' }, '.'],
+      wordKey: 'bitter',
+      requiredTaps: 1,
+      scene: { bgBefore: '#FEF3C7', bgAfter: '#ECFDF5', groundBefore: '#FDE68A', groundAfter: '#A7F3D0', mainEmojiBefore: '🍵😖', mainEmojiAfter: '🍵😋', propEmojiBefore: '🍋', propEmojiAfter: '🍯', labelBefore: 'Sour & Bitter', labelAfter: 'Sweet & Warm!' },
+    },
+    {
+      id: 'e8',
+      title: 'Free the Bird',
+      sentenceParts: ['The little bird sits inside a ', { word: 'closed', key: 'closed' }, ' cage.'],
+      wordKey: 'closed',
+      requiredTaps: 1,
+      scene: { bgBefore: '#EFF6FF', bgAfter: '#E0F2FE', groundBefore: '#BFDBFE', groundAfter: '#BAE6FD', mainEmojiBefore: '🐦🏛️', mainEmojiAfter: '🕊️☁️', propEmojiBefore: '⛓️', propEmojiAfter: '🌤️', labelBefore: 'Trapped', labelAfter: 'Flying Free!' },
+    },
+    {
+      id: 'e9',
+      title: 'Melt the Ice Block',
+      sentenceParts: ['The gold coin is ', { word: 'frozen', key: 'frozen' }, ' inside the ice.'],
+      wordKey: 'frozen',
+      requiredTaps: 1,
+      scene: { bgBefore: '#ECFEFF', bgAfter: '#FEFCE8', groundBefore: '#A5F3FC', groundAfter: '#FEF08A', mainEmojiBefore: '🧊🪙', mainEmojiAfter: '🪙✨', propEmojiBefore: '❄️', propEmojiAfter: '🔥', labelBefore: 'Frozen Solid', labelAfter: 'Coin Freed!' },
+    },
+    {
+      id: 'e10',
+      title: 'Start the Race Car',
+      sentenceParts: ['The race car has an ', { word: 'empty', key: 'empty' }, ' fuel tank.'],
+      wordKey: 'empty',
+      requiredTaps: 1,
+      scene: { bgBefore: '#F1F5F9', bgAfter: '#EFF6FF', groundBefore: '#CBD5E1', groundAfter: '#93C5FD', mainEmojiBefore: '🏎️🛑', mainEmojiAfter: '🏎️💨', propEmojiBefore: '🪫', propEmojiAfter: '⛽', labelBefore: 'Out of Fuel', labelAfter: 'Full Speed!' },
+    },
+    {
+      id: 'e11',
+      title: 'Light the Campfire',
+      sentenceParts: ['The forest camp is ', { word: 'freezing', key: 'freezing' }, ' at night.'],
+      wordKey: 'freezing',
+      requiredTaps: 1,
+      scene: { bgBefore: '#1E293B', bgAfter: '#FFF7ED', groundBefore: '#334155', groundAfter: '#FED7AA', mainEmojiBefore: '🪵🥶', mainEmojiAfter: '🔥⛺', propEmojiBefore: '❄️', propEmojiAfter: '✨', labelBefore: 'Chilly Camp', labelAfter: 'Warm & Cozy!' },
+    },
+    {
+      id: 'e12',
+      title: 'Calm the Ocean',
+      sentenceParts: ['The ocean waves are too ', { word: 'stormy', key: 'stormy' }, ' to sail.'],
+      wordKey: 'stormy',
+      requiredTaps: 1,
+      scene: { bgBefore: '#334155', bgAfter: '#E0F2FE', groundBefore: '#0F172A', groundAfter: '#38BDF8', mainEmojiBefore: '⛵🌊', mainEmojiAfter: '⛵☀️', propEmojiBefore: '⛈️', propEmojiAfter: '🌈', labelBefore: 'Rough Storm', labelAfter: 'Smooth Sailing!' },
+    },
+    {
+      id: 'e13',
+      title: 'Ripen the Apple',
+      sentenceParts: ['The apple on the tree is still ', { word: 'unripe', key: 'unripe' }, '.'],
+      wordKey: 'unripe',
+      requiredTaps: 1,
+      scene: { bgBefore: '#F0FDF4', bgAfter: '#FFF1F2', groundBefore: '#BBF7D0', groundAfter: '#FECDD3', mainEmojiBefore: '🍏🌳', mainEmojiAfter: '🍎🌳', propEmojiBefore: '☁️', propEmojiAfter: '☀️', labelBefore: 'Sour Green', labelAfter: 'Sweet Red!' },
+    },
+    {
+      id: 'e14',
+      title: 'Tidy the Desk',
+      sentenceParts: ['The office desk is covered in ', { word: 'messy', key: 'messy' }, ' papers.'],
+      wordKey: 'messy',
+      requiredTaps: 1,
+      scene: { bgBefore: '#FEF2F2', bgAfter: '#F0FDF4', groundBefore: '#FECACA', groundAfter: '#BBF7D0', mainEmojiBefore: '🗂️📄💥', mainEmojiAfter: '💻☕✨', propEmojiBefore: '🌀', propEmojiAfter: '⭐', labelBefore: 'Cluttered', labelAfter: 'Spotless!' },
+    },
+    {
+      id: 'e15',
+      title: 'Raise the Flag',
+      sentenceParts: ['The victory flag is hanging ', { word: 'down', key: 'down' }, ' on the pole.'],
+      wordKey: 'down',
+      requiredTaps: 1,
+      scene: { bgBefore: '#F8FAFC', bgAfter: '#FEFCE8', groundBefore: '#CBD5E1', groundAfter: '#FDE047', mainEmojiBefore: '🏳️⬇️', mainEmojiAfter: '🚩🏆', propEmojiBefore: '⚓', propEmojiAfter: '🎊', labelBefore: 'Lowered', labelAfter: 'Flying High!' },
     },
   ],
   medium: [
@@ -588,29 +680,121 @@ const BRAIN_OUT_LEVELS = {
       id: 'm1',
       title: 'Free the Golden Key',
       sentenceParts: ['A ', { word: 'solid', key: 'solid' }, ' boulder is hiding the key.'],
-      clue: 'Tap the boulder 3 times to crack & clear it, or remove "solid" from the sentence!',
-      type: 'crack-boulder',
+      wordKey: 'solid',
+      requiredTaps: 3,
+      scene: { bgBefore: '#FEFCE8', bgAfter: '#ECFDF5', groundBefore: '#E5E7EB', groundAfter: '#A7F3D0', mainEmojiBefore: '🪨', mainEmojiAfter: '🗝️✨', propEmojiBefore: '🔨', propEmojiAfter: '💎', labelBefore: 'Crack Rock', labelAfter: 'Key Freed!' },
     },
     {
       id: 'm2',
       title: 'Cross the River',
       sentenceParts: ['The wooden bridge is ', { word: 'broken', key: 'broken' }, ' in the middle.'],
-      clue: 'Remove "broken" from the sentence or tap the spare plank to fix the bridge!',
-      type: 'broken-bridge',
+      wordKey: 'broken',
+      requiredTaps: 2,
+      scene: { bgBefore: '#F0F9FF', bgAfter: '#ECFDF5', groundBefore: '#38BDF8', groundAfter: '#34D399', mainEmojiBefore: '🚗⚠️', mainEmojiAfter: '🚗🌉', propEmojiBefore: '🪵', propEmojiAfter: '✅', labelBefore: 'Gap in Bridge', labelAfter: 'Crossed Safely!' },
     },
     {
       id: 'm3',
       title: 'Clean the Window',
       sentenceParts: ['The window looks ', { word: 'muddy', key: 'muddy' }, ' after the storm.'],
-      clue: 'Tap each mud spot on the glass to wipe it off (or remove "muddy")!',
-      type: 'muddy-window',
+      wordKey: 'muddy',
+      requiredTaps: 3,
+      scene: { bgBefore: '#FEF9C3', bgAfter: '#E0F2FE', groundBefore: '#D97706', groundAfter: '#BAE6FD', mainEmojiBefore: '🪟🟤', mainEmojiAfter: '🪟🌈', propEmojiBefore: '🧽', propEmojiAfter: '🌻', labelBefore: 'Wipe Mud', labelAfter: 'Crystal Clear!' },
     },
     {
       id: 'm4',
       title: 'Balance the Scale',
       sentenceParts: ['The right side has an ', { word: 'extra', key: 'extra' }, ' stone weighing it down.'],
-      clue: 'Tap the extra weight on the right pan (or remove "extra") to balance!',
-      type: 'balance-scale',
+      wordKey: 'extra',
+      requiredTaps: 2,
+      scene: { bgBefore: '#F8FAFC', bgAfter: '#F0FDF4', groundBefore: '#CBD5E1', groundAfter: '#BBF7D0', mainEmojiBefore: '⚖️🪨', mainEmojiAfter: '⚖️✨', propEmojiBefore: '🏋️', propEmojiAfter: '🎯', labelBefore: 'Tilted Right', labelAfter: 'Balanced!' },
+    },
+    {
+      id: 'm5',
+      title: 'Lower the Wall',
+      sentenceParts: ['A ', { word: 'tall', key: 'tall' }, ' wall blocks the sunny view.'],
+      wordKey: 'tall',
+      requiredTaps: 2,
+      scene: { bgBefore: '#F1F5F9', bgAfter: '#FFFBEB', groundBefore: '#94A3B8', groundAfter: '#FDE68A', mainEmojiBefore: '🧱🧱', mainEmojiAfter: '🏞️☀️', propEmojiBefore: '⛏️', propEmojiAfter: '🦅', labelBefore: 'Blocked View', labelAfter: 'Clear Horizon!' },
+    },
+    {
+      id: 'm6',
+      title: 'Fix the Traffic Signal',
+      sentenceParts: ['The traffic light is stuck on ', { word: 'red', key: 'red' }, '.'],
+      wordKey: 'red',
+      requiredTaps: 2,
+      scene: { bgBefore: '#FFF1F2', bgAfter: '#ECFDF5', groundBefore: '#FECDD3', groundAfter: '#A7F3D0', mainEmojiBefore: '🚦🔴', mainEmojiAfter: '🚦🟢', propEmojiBefore: '🛵', propEmojiAfter: '💨', labelBefore: 'Traffic Jam', labelAfter: 'Go Green!' },
+    },
+    {
+      id: 'm7',
+      title: 'Dry the Laundry',
+      sentenceParts: ['The clean shirt is still soaking ', { word: 'wet', key: 'wet' }, '.'],
+      wordKey: 'wet',
+      requiredTaps: 2,
+      scene: { bgBefore: '#EFF6FF', bgAfter: '#FEFCE8', groundBefore: '#BFDBFE', groundAfter: '#FEF08A', mainEmojiBefore: '👕💧', mainEmojiAfter: '👕✨', propEmojiBefore: '🌬️', propEmojiAfter: '☀️', labelBefore: 'Dripping Wet', labelAfter: 'Crisp & Dry!' },
+    },
+    {
+      id: 'm8',
+      title: 'Clear the Launch Path',
+      sentenceParts: ['Three ', { word: 'floating', key: 'floating' }, ' bubbles block the rocket.'],
+      wordKey: 'floating',
+      requiredTaps: 3,
+      scene: { bgBefore: '#F5F3FF', bgAfter: '#E0F2FE', groundBefore: '#DDD6FE', groundAfter: '#BAE6FD', mainEmojiBefore: '🚀🫧', mainEmojiAfter: '🚀🌕', propEmojiBefore: '🫧', propEmojiAfter: '⭐', labelBefore: 'Pop Bubbles', labelAfter: 'Blast Off!' },
+    },
+    {
+      id: 'm9',
+      title: 'Open the Stage',
+      sentenceParts: ['Heavy ', { word: 'velvet', key: 'velvet' }, ' curtains cover the stage.'],
+      wordKey: 'velvet',
+      requiredTaps: 2,
+      scene: { bgBefore: '#FFF1F2', bgAfter: '#FEFCE8', groundBefore: '#FDA4AF', groundAfter: '#FDE047', mainEmojiBefore: '🎭🟥', mainEmojiAfter: '🎭🌟', propEmojiBefore: '🕯️', propEmojiAfter: '🎉', labelBefore: 'Curtains Shut', labelAfter: 'Showtime!' },
+    },
+    {
+      id: 'm10',
+      title: 'Free the Kite',
+      sentenceParts: ['The paper kite is ', { word: 'stuck', key: 'stuck' }, ' in the branches.'],
+      wordKey: 'stuck',
+      requiredTaps: 3,
+      scene: { bgBefore: '#F0FDF4', bgAfter: '#E0F2FE', groundBefore: '#86EFAC', groundAfter: '#BAE6FD', mainEmojiBefore: '🪁🌳', mainEmojiAfter: '🪁☁️', propEmojiBefore: '🍃', propEmojiAfter: '💨', labelBefore: 'Tangled', labelAfter: 'Soaring High!' },
+    },
+    {
+      id: 'm11',
+      title: 'Charge the Phone',
+      sentenceParts: ['The phone screen shows ', { word: 'zero', key: 'zero' }, ' battery.'],
+      wordKey: 'zero',
+      requiredTaps: 2,
+      scene: { bgBefore: '#FEF2F2', bgAfter: '#ECFDF5', groundBefore: '#FECACA', groundAfter: '#A7F3D0', mainEmojiBefore: '📱🪫', mainEmojiAfter: '📱🔋', propEmojiBefore: '🔌', propEmojiAfter: '⚡', labelBefore: 'Low Power', labelAfter: '100% Charged!' },
+    },
+    {
+      id: 'm12',
+      title: 'Quiet the Alarm',
+      sentenceParts: ['The ', { word: 'loud', key: 'loud' }, ' alarm clock keeps ringing!'],
+      wordKey: 'loud',
+      requiredTaps: 2,
+      scene: { bgBefore: '#FFF7ED', bgAfter: '#F5F3FF', groundBefore: '#FED7AA', groundAfter: '#DDD6FE', mainEmojiBefore: '⏰🔔', mainEmojiAfter: '🕰️😌', propEmojiBefore: '🔊', propEmojiAfter: '💤', labelBefore: 'Ringing!', labelAfter: 'Snoozed!' },
+    },
+    {
+      id: 'm13',
+      title: 'Harvest the Carrots',
+      sentenceParts: ['Tall weeds ', { word: 'crowd', key: 'crowd' }, ' the carrot patch.'],
+      wordKey: 'crowd',
+      requiredTaps: 3,
+      scene: { bgBefore: '#ECFDF5', bgAfter: '#FFF7ED', groundBefore: '#6EE7B7', groundAfter: '#FDBA74', mainEmojiBefore: '🌿🌱', mainEmojiAfter: '🥕🥕', propEmojiBefore: '🧤', propEmojiAfter: '🧺', labelBefore: 'Pull Weeds', labelAfter: 'Fresh Harvest!' },
+    },
+    {
+      id: 'm14',
+      title: 'Fix the Leaky Pipe',
+      sentenceParts: ['A ', { word: 'leaky', key: 'leaky' }, ' pipe wastes water on the floor.'],
+      wordKey: 'leaky',
+      requiredTaps: 2,
+      scene: { bgBefore: '#EFF6FF', bgAfter: '#F0FDF4', groundBefore: '#93C5FD', groundAfter: '#BBF7D0', mainEmojiBefore: '🚰💦', mainEmojiAfter: '🔧✨', propEmojiBefore: '💧', propEmojiAfter: '✅', labelBefore: 'Dripping', labelAfter: 'Sealed Tight!' },
+    },
+    {
+      id: 'm15',
+      title: 'Spot the Wishing Star',
+      sentenceParts: ['Three ', { word: 'grey', key: 'grey' }, ' clouds hide the wishing star.'],
+      wordKey: 'grey',
+      requiredTaps: 3,
+      scene: { bgBefore: '#1E293B', bgAfter: '#312E81', groundBefore: '#334155', groundAfter: '#4338CA', mainEmojiBefore: '☁️☁️', mainEmojiAfter: '🌠✨', propEmojiBefore: '🌫️', propEmojiAfter: '🌙', labelBefore: 'Cloudy Sky', labelAfter: 'Starlight!' },
     },
   ],
   hard: [
@@ -618,29 +802,136 @@ const BRAIN_OUT_LEVELS = {
       id: 'h1',
       title: 'Light All 3 Bulbs',
       sentenceParts: ['Bulb #2 is ', { word: 'covered', key: 'covered' }, ' by tape so the circuit stalls.'],
-      clue: 'Peel the tape off Bulb #2 (or remove "covered"), then tap the master switch!',
-      type: 'three-bulbs',
+      wordKey: 'covered',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#F1F5F9', bgAfter: '#FEF9C3', groundBefore: '#CBD5E1', groundAfter: '#FDE047', mainEmojiBefore: '💡🩹', mainEmojiAfter: '💡💡💡', propEmojiBefore: '🔌', propEmojiAfter: '⚡', labelBefore: 'Circuit Open', labelAfter: 'All Lit!' },
     },
     {
       id: 'h2',
-      title: 'Lift the Giant Weight',
+      title: 'Lift the Giant Crate',
       sentenceParts: ['This ', { word: 'heavy', key: 'heavy' }, ' crate is impossible to lift.'],
-      clue: 'Remove the word "heavy" from the sentence so the crate floats like a balloon!',
-      type: 'heavy-crate',
+      wordKey: 'heavy',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#F5F3FF', bgAfter: '#ECFEFF', groundBefore: '#DDD6FE', groundAfter: '#A5F3FC', mainEmojiBefore: '📦🪨', mainEmojiAfter: '📦🎈', propEmojiBefore: '🏗️', propEmojiAfter: '☁️', labelBefore: '500 KG', labelAfter: 'Floating!' },
     },
     {
       id: 'h3',
       title: 'Spot the Real Diamond',
-      sentenceParts: ['The diamond is ', { word: 'hidden', key: 'hidden' }, ' behind the decoy bushes.'],
-      clue: 'Move the decoy bushes aside OR remove "hidden" to reveal the real gem!',
-      type: 'hidden-gem',
+      sentenceParts: ['The diamond is ', { word: 'hidden', key: 'hidden' }, ' behind decoy bushes.'],
+      wordKey: 'hidden',
+      requiredTaps: 3,
+      requireBoth: true,
+      scene: { bgBefore: '#ECFDF5', bgAfter: '#EFF6FF', groundBefore: '#6EE7B7', groundAfter: '#BFDBFE', mainEmojiBefore: '🌳🌳', mainEmojiAfter: '💎✨', propEmojiBefore: '🔍', propEmojiAfter: '👑', labelBefore: 'Hidden', labelAfter: 'Found Gem!' },
     },
     {
       id: 'h4',
       title: 'Cool Down the Engine',
       sentenceParts: ['The machine is ', { word: 'overheating', key: 'overheating' }, ' at full speed!'],
-      clue: 'Tap the cooling fan 2 times AND remove "overheating" from the sentence!',
-      type: 'cool-engine',
+      wordKey: 'overheating',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#FFF1F2', bgAfter: '#ECFEFF', groundBefore: '#FDA4AF', groundAfter: '#A5F3FC', mainEmojiBefore: '⚙️🔥', mainEmojiAfter: '⚙️❄️', propEmojiBefore: '🌀', propEmojiAfter: '✅', labelBefore: '99°C Hot', labelAfter: '24°C Cool!' },
+    },
+    {
+      id: 'h5',
+      title: 'Crack the Safe Dial',
+      sentenceParts: ['The safe stays ', { word: 'sealed', key: 'sealed' }, ' until the dial spins.'],
+      wordKey: 'sealed',
+      requiredTaps: 3,
+      requireBoth: true,
+      scene: { bgBefore: '#F1F5F9', bgAfter: '#FEFCE8', groundBefore: '#94A3B8', groundAfter: '#FDE047', mainEmojiBefore: '🎛️🔒', mainEmojiAfter: '💰🏆', propEmojiBefore: '🔢', propEmojiAfter: '✨', labelBefore: 'Safe Locked', labelAfter: 'Unlocked!' },
+    },
+    {
+      id: 'h6',
+      title: 'Stop the Dam Flood',
+      sentenceParts: ['The ', { word: 'cracked', key: 'cracked' }, ' dam lets water pour in.'],
+      wordKey: 'cracked',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#EFF6FF', bgAfter: '#ECFDF5', groundBefore: '#60A5FA', groundAfter: '#34D399', mainEmojiBefore: '🌊💥', mainEmojiAfter: '🛡️🏞️', propEmojiBefore: '🧱', propEmojiAfter: '✅', labelBefore: 'Flooding!', labelAfter: 'Town Safe!' },
+    },
+    {
+      id: 'h7',
+      title: 'Break the Sleep Spell',
+      sentenceParts: ['A ', { word: 'drowsy', key: 'drowsy' }, ' potion keeps the knight asleep.'],
+      wordKey: 'drowsy',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#F3E8FF', bgAfter: '#FEF3C7', groundBefore: '#D8B4FE', groundAfter: '#FDE68A', mainEmojiBefore: '🧪😴', mainEmojiAfter: '🛡️⚔️', propEmojiBefore: '✨', propEmojiAfter: '☀️', labelBefore: 'Under Spell', labelAfter: 'Awakened!' },
+    },
+    {
+      id: 'h8',
+      title: 'Launch the Shuttle',
+      sentenceParts: ['The countdown is ', { word: 'paused', key: 'paused' }, ' on the launchpad.'],
+      wordKey: 'paused',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#0F172A', bgAfter: '#1E1B4B', groundBefore: '#334155', groundAfter: '#4F46E5', mainEmojiBefore: '🛸⏸️', mainEmojiAfter: '🚀🔥', propEmojiBefore: '🎛️', propEmojiAfter: '🌟', labelBefore: 'Paused', labelAfter: 'Liftoff!' },
+    },
+    {
+      id: 'h9',
+      title: 'Reverse the Gravity',
+      sentenceParts: ['Strong ', { word: 'downward', key: 'downward' }, ' gravity pins the astronaut.'],
+      wordKey: 'downward',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#1E293B', bgAfter: '#312E81', groundBefore: '#475569', groundAfter: '#6366F1', mainEmojiBefore: '🧑‍🚀⬇️', mainEmojiAfter: '🧑‍🚀🌌', propEmojiBefore: '🧲', propEmojiAfter: '✨', labelBefore: 'Pinned Down', labelAfter: 'Zero-G!' },
+    },
+    {
+      id: 'h10',
+      title: 'Reveal the Real Gold',
+      sentenceParts: ['Two ', { word: 'fake', key: 'fake' }, ' coins copy the real treasure.'],
+      wordKey: 'fake',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#FFFBEB', bgAfter: '#FEF9C3', groundBefore: '#FDE68A', groundAfter: '#FACC15', mainEmojiBefore: '🪙❓', mainEmojiAfter: '👑🪙', propEmojiBefore: '🧪', propEmojiAfter: '✨', labelBefore: 'Find Real', labelAfter: 'Pure Gold!' },
+    },
+    {
+      id: 'h11',
+      title: 'Clear the Glacier Path',
+      sentenceParts: ['An ', { word: 'icy', key: 'icy' }, ' barrier blocks the rescue boat.'],
+      wordKey: 'icy',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#ECFEFF', bgAfter: '#E0F2FE', groundBefore: '#67E8F9', groundAfter: '#38BDF8', mainEmojiBefore: '🚢🧊', mainEmojiAfter: '🚢🌊', propEmojiBefore: '🔥', propEmojiAfter: '🌈', labelBefore: 'Ice Blocked', labelAfter: 'Path Clear!' },
+    },
+    {
+      id: 'h12',
+      title: 'Boot the Helper Bot',
+      sentenceParts: ['A ', { word: 'cut', key: 'cut' }, ' wire stops the robot from booting.'],
+      wordKey: 'cut',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#F1F5F9', bgAfter: '#ECFDF5', groundBefore: '#CBD5E1', groundAfter: '#6EE7B7', mainEmojiBefore: '🤖✂️', mainEmojiAfter: '🤖⚡', propEmojiBefore: '🔌', propEmojiAfter: '💚', labelBefore: 'Offline', labelAfter: 'Online!' },
+    },
+    {
+      id: 'h13',
+      title: 'Reveal the Secret Map',
+      sentenceParts: ['Invisible ', { word: 'blank', key: 'blank' }, ' ink hides the treasure X.'],
+      wordKey: 'blank',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#FEF3C7', bgAfter: '#FFFBEB', groundBefore: '#FDE68A', groundAfter: '#F59E0B', mainEmojiBefore: '📜❓', mainEmojiAfter: '🗺️❌', propEmojiBefore: '🏮', propEmojiAfter: '💎', labelBefore: 'Empty Page', labelAfter: 'Map Revealed!' },
+    },
+    {
+      id: 'h14',
+      title: 'Calm the Dragon',
+      sentenceParts: ['The ', { word: 'angry', key: 'angry' }, ' dragon guards the golden crown.'],
+      wordKey: 'angry',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#FFF1F2', bgAfter: '#F0FDF4', groundBefore: '#FECDD3', groundAfter: '#BBF7D0', mainEmojiBefore: '🐉🔥', mainEmojiAfter: '🐲🎵', propEmojiBefore: '🎶', propEmojiAfter: '👑', labelBefore: 'Fierce!', labelAfter: 'Friendly!' },
+    },
+    {
+      id: 'h15',
+      title: 'Complete the Trophy',
+      sentenceParts: ['A ', { word: 'missing', key: 'missing' }, ' piece keeps the trophy unfinished.'],
+      wordKey: 'missing',
+      requiredTaps: 2,
+      requireBoth: true,
+      scene: { bgBefore: '#F8FAFC', bgAfter: '#FEFCE8', groundBefore: '#E2E8F0', groundAfter: '#FDE047', mainEmojiBefore: '🥈🧩', mainEmojiAfter: '🏆🌟', propEmojiBefore: '⭐', propEmojiAfter: '🎉', labelBefore: 'Incomplete', labelAfter: 'Champion!' },
     },
   ],
 };
@@ -649,25 +940,16 @@ function BrainOutGame({ level, onBestUpdate }) {
   const puzzles = BRAIN_OUT_LEVELS[level] || BRAIN_OUT_LEVELS.easy;
   const [puzzleIdx, setPuzzleIdx] = useState(0);
   const [solvedIds, setSolvedIds] = useState({});
-  const [showClue, setShowClue] = useState(false);
-
-  // Interactive object states per puzzle
   const [removedWords, setRemovedWords] = useState({});
   const [tapCount, setTapCount] = useState(0);
-  const [mudSpots, setMudSpots] = useState([true, true, true]);
-  const [bushesMoved, setBushesMoved] = useState([false, false, false]);
-  const [switchOn, setSwitchOn] = useState(false);
 
   const puzzle = puzzles[puzzleIdx] || puzzles[0];
   const isSolved = Boolean(solvedIds[puzzle.id]);
+  const wordRemoved = Boolean(removedWords[puzzle.wordKey]);
 
   const resetScene = useCallback(() => {
     setRemovedWords({});
     setTapCount(0);
-    setMudSpots([true, true, true]);
-    setBushesMoved([false, false, false]);
-    setSwitchOn(false);
-    setShowClue(false);
   }, []);
 
   useEffect(() => {
@@ -684,7 +966,7 @@ function BrainOutGame({ level, onBestUpdate }) {
       if (prev[puzzle.id]) return prev;
       const next = { ...prev, [puzzle.id]: true };
       const count = puzzles.filter((p) => next[p.id]).length;
-      onBestUpdate('brainout', level, count * 25, false);
+      onBestUpdate('brainout', level, count * 20, false);
       return next;
     });
   }, [puzzle.id, puzzles, level, onBestUpdate]);
@@ -693,397 +975,34 @@ function BrainOutGame({ level, onBestUpdate }) {
     if (isSolved) return;
     const nextRemoved = { ...removedWords, [wordKey]: !removedWords[wordKey] };
     setRemovedWords(nextRemoved);
-
-    // Check if removing the sentence word directly modifies & solves the puzzle
     if (nextRemoved[wordKey]) {
-      if (
-        ['dark-owl', 'dry-flower', 'locked-door', 'melting-cone', 'crack-boulder', 'broken-bridge', 'muddy-window', 'balance-scale', 'heavy-crate', 'hidden-gem'].includes(puzzle.type)
-      ) {
-        markSolved();
-      } else if (puzzle.type === 'three-bulbs' && switchOn) {
-        markSolved();
-      } else if (puzzle.type === 'cool-engine' && tapCount >= 2) {
+      if (!puzzle.requireBoth || tapCount >= puzzle.requiredTaps) {
         markSolved();
       }
     }
   };
 
-  const wordRemoved = (k) => Boolean(removedWords[k]);
-
-  const renderInteractiveScene = () => {
-    switch (puzzle.type) {
-      case 'dark-owl': {
-        const bright = isSolved || wordRemoved('dark');
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill={bright ? '#E0F2FE' : '#1E1B4B'} className="transition-colors duration-500" />
-            {!bright ? (
-              <g onClick={markSolved} className="cursor-pointer">
-                <circle cx="70" cy="48" r="20" fill="#FEF08A" />
-                <circle cx="78" cy="44" r="17" fill="#1E1B4B" />
-                <ellipse cx="115" cy="58" rx="34" ry="16" fill="#64748B" />
-                <text x="115" y="62" textAnchor="middle" fontSize="10" fill="#F8FAFC" fontWeight="bold">Tap Cloud</text>
-              </g>
-            ) : (
-              <g>
-                <circle cx="72" cy="48" r="24" fill="#FBBF24" />
-                <circle cx="72" cy="48" r="32" fill="#FDE68A" opacity="0.35" />
-              </g>
-            )}
-            {/* Branch & Owl */}
-            <rect x="0" y="160" width="360" height="40" fill={bright ? '#BBF7D0' : '#312E81'} />
-            <path d="M120 142 L265 142" stroke="#92400E" strokeWidth="8" strokeLinecap="round" />
-            <g transform="translate(175, 86)">
-              <ellipse cx="25" cy="34" rx="24" ry="28" fill="#A16207" />
-              <ellipse cx="25" cy="40" rx="15" ry="18" fill="#FEF3C7" />
-              <circle cx="16" cy="22" r="7" fill="#FFFFFF" />
-              <circle cx="34" cy="22" r="7" fill="#FFFFFF" />
-              {bright ? (
-                <>
-                  <circle cx="16" cy="22" r="3.5" fill="#1E293B" />
-                  <circle cx="34" cy="22" r="3.5" fill="#1E293B" />
-                  <text x="58" y="10" fontSize="14" fontWeight="bold" fill="#0369A1">Hoo! ☀️</text>
-                </>
-              ) : (
-                <>
-                  <path d="M11 22 Q16 26 21 22" stroke="#1E293B" strokeWidth="2" fill="none" />
-                  <path d="M29 22 Q34 26 39 22" stroke="#1E293B" strokeWidth="2" fill="none" />
-                  <text x="54" y="14" fontSize="12" fontWeight="bold" fill="#CBD5E1">Zzz...</text>
-                </>
-              )}
-              <polygon points="22,27 28,27 25,33" fill="#F59E0B" />
-            </g>
-          </svg>
-        );
-      }
-
-      case 'dry-flower': {
-        const bloomed = isSolved || wordRemoved('dry');
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#F0FDF4" />
-            <rect x="0" y="158" width="360" height="42" fill="#D9F99D" />
-            <g onClick={markSolved} className="cursor-pointer">
-              <ellipse cx="180" cy="42" rx="44" ry="18" fill={bloomed ? '#60A5FA' : '#CBD5E1'} />
-              <circle cx="156" cy="36" r="16" fill={bloomed ? '#60A5FA' : '#CBD5E1'} />
-              <circle cx="202" cy="38" r="15" fill={bloomed ? '#60A5FA' : '#CBD5E1'} />
-              <text x="180" y="46" textAnchor="middle" fontSize="10" fontWeight="bold" fill="#0F172A">
-                {bloomed ? '💧 Raining!' : 'Tap Cloud'}
-              </text>
-              {bloomed && (
-                <g fill="#3B82F6">
-                  <circle cx="162" cy="74" r="3" />
-                  <circle cx="180" cy="84" r="3" />
-                  <circle cx="198" cy="72" r="3" />
-                </g>
-              )}
-            </g>
-            {/* Flower */}
-            <path
-              d={bloomed ? 'M180 162 L180 105' : 'M180 162 Q178 135 196 128'}
-              stroke="#16A34A"
-              strokeWidth="5"
-              fill="none"
-              strokeLinecap="round"
-            />
-            {bloomed ? (
-              <g transform="translate(180, 100)">
-                {[0, 60, 120, 180, 240, 300].map((ang) => (
-                  <ellipse key={ang} cx="0" cy="-14" rx="8" ry="12" fill="#F472B6" transform={`rotate(${ang})`} />
-                ))}
-                <circle cx="0" cy="0" r="9" fill="#FACC15" />
-              </g>
-            ) : (
-              <circle cx="198" cy="128" r="8" fill="#86EFAC" />
-            )}
-          </svg>
-        );
-      }
-
-      case 'locked-door': {
-        const opened = isSolved || wordRemoved('locked');
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#EFF6FF" />
-            <rect x="115" y="28" width="130" height="150" rx="14" fill={opened ? '#FEF3C7' : '#CBD5E1'} stroke="#475569" strokeWidth="4" />
-            {!opened ? (
-              <g>
-                <rect x="164" y="92" width="32" height="26" rx="5" fill="#F59E0B" stroke="#78350F" strokeWidth="2" />
-                <path d="M170 92 V82 A10 10 0 0 1 190 82 V92" fill="none" stroke="#78350F" strokeWidth="3.5" />
-                <text x="180" y="148" textAnchor="middle" fontSize="11" fontWeight="bold" fill="#334155">LOCKED</text>
-              </g>
-            ) : (
-              <g>
-                <rect x="118" y="31" width="36" height="144" rx="6" fill="#94A3B8" />
-                <text x="196" y="102" textAnchor="middle" fontSize="28">💎</text>
-                <text x="196" y="132" textAnchor="middle" fontSize="12" fontWeight="bold" fill="#047857">OPEN!</text>
-              </g>
-            )}
-          </svg>
-        );
-      }
-
-      case 'melting-cone': {
-        const cool = isSolved || wordRemoved('hot');
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill={cool ? '#ECFEFF' : '#FFF7ED'} />
-            <g onClick={markSolved} className="cursor-pointer" transform={cool ? 'translate(-120, -40)' : 'translate(0,0)'}>
-              <circle cx="82" cy="52" r="24" fill="#F97316" />
-              <text x="82" y="56" textAnchor="middle" fontSize="10" fontWeight="bold" fill="#FFF">
-                {cool ? '' : 'Tap Sun'}
-              </text>
-            </g>
-            {cool && (
-              <path d="M135 88 Q180 42 225 88 Z" fill="#38BDF8" stroke="#0284C7" strokeWidth="2.5" />
-            )}
-            <g transform="translate(158, 95)">
-              <polygon points="8,36 36,36 22,82" fill="#F59E0B" stroke="#B45309" strokeWidth="2" />
-              <circle cx="22" cy="24" r="18" fill="#F472B6" />
-              {!cool && <ellipse cx="22" cy="40" rx="18" ry="4" fill="#F472B6" opacity="0.6" />}
-              <text x="22" y="28" textAnchor="middle" fontSize="12">{cool ? '😊' : '🥵'}</text>
-            </g>
-          </svg>
-        );
-      }
-
-      case 'crack-boulder': {
-        const broken = isSolved || wordRemoved('solid') || tapCount >= 3;
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#FEFCE8" />
-            <rect x="0" y="156" width="360" height="44" fill="#E5E7EB" />
-            <text x="180" y="138" textAnchor="middle" fontSize="34">🗝️</text>
-            {!broken && (
-              <g
-                onClick={() => {
-                  const next = tapCount + 1;
-                  setTapCount(next);
-                  if (next >= 3) markSolved();
-                }}
-                className="cursor-pointer"
-              >
-                <ellipse cx="180" cy="122" rx="54" ry="40" fill="#64748B" stroke="#334155" strokeWidth="3" />
-                {tapCount >= 1 && <path d="M168 92 L182 118 L172 138" stroke="#F8FAFC" strokeWidth="3" fill="none" />}
-                {tapCount >= 2 && <path d="M202 100 L184 122 L205 142" stroke="#F8FAFC" strokeWidth="3" fill="none" />}
-                <text x="180" y="126" textAnchor="middle" fontSize="11" fontWeight="bold" fill="#FFFFFF">
-                  Tap Rock ({tapCount}/3)
-                </text>
-              </g>
-            )}
-          </svg>
-        );
-      }
-
-      case 'broken-bridge': {
-        const fixed = isSolved || wordRemoved('broken');
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#F0F9FF" />
-            <rect x="0" y="148" width="360" height="52" fill="#38BDF8" />
-            <rect x="0" y="120" width="115" height="32" fill="#86EFAC" />
-            <rect x="245" y="120" width="115" height="32" fill="#86EFAC" />
-            <rect x="115" y="120" width="38" height="12" fill="#B45309" />
-            <rect x="207" y="120" width="38" height="12" fill="#B45309" />
-            {fixed ? (
-              <rect x="152" y="120" width="56" height="12" fill="#D97706" />
-            ) : (
-              <g onClick={markSolved} className="cursor-pointer">
-                <rect x="150" y="42" width="62" height="16" rx="4" fill="#D97706" stroke="#78350F" strokeWidth="2" />
-                <text x="181" y="53" textAnchor="middle" fontSize="9" fontWeight="bold" fill="#FFF">Tap Plank</text>
-              </g>
-            )}
-            <text x={fixed ? 285 : 65} y="114" textAnchor="middle" fontSize="28">🚗</text>
-          </svg>
-        );
-      }
-
-      case 'muddy-window': {
-        const clean = isSolved || wordRemoved('muddy') || mudSpots.every((m) => !m);
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#FEF9C3" />
-            <rect x="75" y="25" width="210" height="150" rx="12" fill="#E0F2FE" stroke="#0284C7" strokeWidth="4" />
-            <line x1="180" y1="25" x2="180" y2="175" stroke="#0284C7" strokeWidth="3" />
-            <line x1="75" y1="100" x2="285" y2="100" stroke="#0284C7" strokeWidth="3" />
-            <text x="230" y="75" textAnchor="middle" fontSize="26">🌈</text>
-            <text x="130" y="145" textAnchor="middle" fontSize="24">🌻</text>
-            {!clean &&
-              [
-                { cx: 128, cy: 64 },
-                { cx: 225, cy: 132 },
-                { cx: 175, cy: 102 },
-              ].map((spot, i) =>
-                mudSpots[i] ? (
-                  <g
-                    key={`mud-${i}`}
-                    className="cursor-pointer"
-                    onClick={() => {
-                      const next = mudSpots.map((v, idx) => (idx === i ? false : v));
-                      setMudSpots(next);
-                      if (next.every((v) => !v)) markSolved();
-                    }}
-                  >
-                    <ellipse cx={spot.cx} cy={spot.cy} rx="26" ry="18" fill="#78350F" opacity="0.9" />
-                    <text x={spot.cx} y={spot.cy + 4} textAnchor="middle" fontSize="9" fontWeight="bold" fill="#FEF3C7">
-                      Wipe
-                    </text>
-                  </g>
-                ) : null
-              )}
-          </svg>
-        );
-      }
-
-      case 'balance-scale': {
-        const balanced = isSolved || wordRemoved('extra');
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#F8FAFC" />
-            <polygon points="160,175 200,175 180,120" fill="#475569" />
-            <g transform={balanced ? 'rotate(0 180 120)' : 'rotate(12 180 120)'}>
-              <line x1="75" y1="120" x2="285" y2="120" stroke="#1E293B" strokeWidth="6" strokeLinecap="round" />
-              <rect x="55" y="92" width="44" height="26" rx="6" fill="#3B82F6" />
-              <text x="77" y="109" textAnchor="middle" fontSize="11" fontWeight="bold" fill="#FFF">10 kg</text>
-              <rect x="260" y="92" width="44" height="26" rx="6" fill="#3B82F6" />
-              <text x="282" y="109" textAnchor="middle" fontSize="11" fontWeight="bold" fill="#FFF">10 kg</text>
-              {!balanced && (
-                <g onClick={markSolved} className="cursor-pointer">
-                  <rect x="264" y="64" width="36" height="24" rx="5" fill="#EF4444" />
-                  <text x="282" y="80" textAnchor="middle" fontSize="10" fontWeight="bold" fill="#FFF">+5 kg</text>
-                </g>
-              )}
-            </g>
-          </svg>
-        );
-      }
-
-      case 'three-bulbs': {
-        const tapeOff = wordRemoved('covered') || tapCount >= 1;
-        const lit = isSolved || (tapeOff && switchOn);
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill={lit ? '#FEF9C3' : '#F1F5F9'} />
-            {[95, 180, 265].map((bx, idx) => (
-              <g key={`bulb-${idx}`}>
-                <circle
-                  cx={bx}
-                  cy="76"
-                  r="24"
-                  fill={lit ? '#FACC15' : '#CBD5E1'}
-                  stroke="#475569"
-                  strokeWidth="2.5"
-                />
-                <rect x={bx - 10} y="98" width="20" height="12" rx="3" fill="#64748B" />
-                {idx === 1 && !tapeOff && (
-                  <g onClick={() => setTapCount(1)} className="cursor-pointer">
-                    <rect x={bx - 28} y="66" width="56" height="18" rx="4" fill="#F97316" transform={`rotate(-12 ${bx} 76)`} />
-                    <text x={bx} y="79" textAnchor="middle" fontSize="9" fontWeight="bold" fill="#FFF">Peel Tape</text>
-                  </g>
-                )}
-              </g>
-            ))}
-            <g
-              onClick={() => {
-                const nextSw = !switchOn;
-                setSwitchOn(nextSw);
-                if (nextSw && tapeOff) markSolved();
-              }}
-              className="cursor-pointer"
-            >
-              <rect x="135" y="140" width="90" height="32" rx="10" fill={switchOn ? '#10B981' : '#334155'} />
-              <text x="180" y="160" textAnchor="middle" fontSize="11" fontWeight="bold" fill="#FFFFFF">
-                {switchOn ? '⚡ POWER ON' : 'TAP SWITCH'}
-              </text>
-            </g>
-          </svg>
-        );
-      }
-
-      case 'heavy-crate': {
-        const floating = isSolved || wordRemoved('heavy');
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#F5F3FF" />
-            <rect x="0" y="156" width="360" height="44" fill="#DDD6FE" />
-            <g transform={floating ? 'translate(0, -68)' : 'translate(0, 0)'} className="transition-transform duration-500">
-              <rect x="135" y="96" width="90" height="60" rx="10" fill="#A78BFA" stroke="#5B21B6" strokeWidth="3" />
-              <text x="180" y="130" textAnchor="middle" fontSize="13" fontWeight="bold" fill="#FFFFFF">
-                {floating ? '🎈 LIGHT!' : '500 KG'}
-              </text>
-            </g>
-          </svg>
-        );
-      }
-
-      case 'hidden-gem': {
-        const found = isSolved || wordRemoved('hidden') || bushesMoved.every(Boolean);
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill="#ECFDF5" />
-            <text x="180" y="128" textAnchor="middle" fontSize="42">💎</text>
-            {!found &&
-              [105, 180, 255].map((bx, i) =>
-                !bushesMoved[i] ? (
-                  <g
-                    key={`bush-${i}`}
-                    className="cursor-pointer"
-                    onClick={() => {
-                      const next = bushesMoved.map((v, idx) => (idx === i ? true : v));
-                      setBushesMoved(next);
-                      if (next.every(Boolean)) markSolved();
-                    }}
-                  >
-                    <circle cx={bx} cy="116" r="28" fill="#16A34A" />
-                    <circle cx={bx - 16} cy="124" r="20" fill="#15803D" />
-                    <circle cx={bx + 16} cy="124" r="20" fill="#22C55E" />
-                    <text x={bx} y="122" textAnchor="middle" fontSize="9" fontWeight="bold" fill="#FFF">Move</text>
-                  </g>
-                ) : null
-              )}
-          </svg>
-        );
-      }
-
-      case 'cool-engine':
-      default: {
-        const cooled = isSolved || (wordRemoved('overheating') && tapCount >= 2);
-        return (
-          <svg viewBox="0 0 360 200" className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden" style={{ borderColor: 'var(--border)' }}>
-            <rect width="360" height="200" fill={cooled ? '#ECFEFF' : '#FFF1F2'} />
-            <rect x="80" y="65" width="120" height="80" rx="14" fill={cooled ? '#0EA5E9' : '#E11D48'} />
-            <text x="140" y="110" textAnchor="middle" fontSize="13" fontWeight="bold" fill="#FFFFFF">
-              {cooled ? '❄️ 24°C COOL' : '🔥 99°C HOT'}
-            </text>
-            <g
-              className="cursor-pointer"
-              onClick={() => {
-                const next = tapCount + 1;
-                setTapCount(next);
-                if (next >= 2 && wordRemoved('overheating')) markSolved();
-              }}
-            >
-              <circle cx="268" cy="105" r="34" fill="#FFFFFF" stroke="#0284C7" strokeWidth="3" />
-              <text x="268" y="103" textAnchor="middle" fontSize="22">🌀</text>
-              <text x="268" y="124" textAnchor="middle" fontSize="9" fontWeight="bold" fill="#0369A1">
-                Fan ({tapCount}/2)
-              </text>
-            </g>
-          </svg>
-        );
+  const handleTapSceneObject = () => {
+    if (isSolved) return;
+    const nextTaps = tapCount + 1;
+    setTapCount(nextTaps);
+    if (nextTaps >= puzzle.requiredTaps) {
+      if (!puzzle.requireBoth || wordRemoved) {
+        markSolved();
       }
     }
   };
 
+  const sc = puzzle.scene;
+  const modified = isSolved || (!puzzle.requireBoth && (wordRemoved || tapCount >= puzzle.requiredTaps));
   const solvedCount = puzzles.filter((p) => solvedIds[p.id]).length;
 
   return (
     <div className="max-w-xl mx-auto space-y-4">
-      {/* Top Progress Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
         <div className="flex items-center gap-2">
           <span className="px-3 py-1 rounded-full border" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
-            Puzzle <strong className="tabular-nums">{puzzleIdx + 1} / {puzzles.length}</strong>: {puzzle.title}
+            Puzzle <strong className="tabular-nums">{puzzleIdx + 1} / {puzzles.length}</strong> &bull; {puzzle.title}
           </span>
           <span
             className="px-3 py-1 rounded-full border tabular-nums"
@@ -1092,44 +1011,30 @@ function BrainOutGame({ level, onBestUpdate }) {
             Solved: {solvedCount}/{puzzles.length}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowClue((v) => !v)}
-            className="px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
-            style={{ backgroundColor: 'var(--warning-soft)', color: 'var(--warning)', borderColor: 'var(--border)' }}
-          >
-            💡 {showClue ? 'Hide Clue' : 'Clue'}
-          </button>
-          <button
-            type="button"
-            onClick={resetScene}
-            className="px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
-            style={{ backgroundColor: 'var(--surface-2)', color: 'var(--text)', borderColor: 'var(--border)' }}
-          >
-            ↻ Reset
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={resetScene}
+          className="px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer"
+          style={{ backgroundColor: 'var(--surface-2)', color: 'var(--text)', borderColor: 'var(--border)' }}
+        >
+          ↻ Reset
+        </button>
       </div>
 
-      {/* Modifiable Sentence Prompt (Tap to remove key word & modify scene!) */}
+      {/* Single Sentence Prompt Only (No Clues) */}
       <div
-        className="rounded-2xl border p-4 text-center space-y-1.5"
+        className="rounded-2xl border p-4 text-center"
         style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
       >
-        <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-          Brain Out Clue — Tap a highlighted word to remove it, or modify objects below
-        </div>
         <p className="text-sm sm:text-base font-extrabold leading-relaxed" style={{ color: 'var(--text)' }}>
           {puzzle.sentenceParts.map((part, i) => {
             if (typeof part === 'string') return <span key={`txt-${i}`}>{part}</span>;
-            const removed = wordRemoved(part.key);
+            const removed = Boolean(removedWords[part.key]);
             return (
               <button
                 key={`w-${part.key}`}
                 type="button"
                 onClick={() => handleToggleWord(part.key)}
-                title={removed ? 'Removed!' : `Tap to remove "${part.word}"`}
                 className={`inline-block mx-1 px-2 py-0.5 rounded-lg border text-sm font-black transition cursor-pointer ${
                   removed ? 'line-through opacity-45 scale-95' : 'hover:-translate-y-0.5'
                 }`}
@@ -1144,17 +1049,96 @@ function BrainOutGame({ level, onBestUpdate }) {
             );
           })}
         </p>
-        {showClue && (
-          <p className="text-xs font-semibold pt-1" style={{ color: 'var(--warning)' }}>
-            💡 {puzzle.clue}
-          </p>
-        )}
       </div>
 
-      {/* Light Interactive SVG Canvas */}
-      <div className="py-1">{renderInteractiveScene()}</div>
+      {/* Light Interactive SVG Scene */}
+      <div className="py-1">
+        <svg
+          viewBox="0 0 360 200"
+          className="w-full max-w-md mx-auto rounded-2xl border overflow-hidden select-none"
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <rect
+            width="360"
+            height="200"
+            fill={modified ? sc.bgAfter : sc.bgBefore}
+            className="transition-colors duration-500"
+          />
+          <rect
+            x="0"
+            y="148"
+            width="360"
+            height="52"
+            fill={modified ? sc.groundAfter : sc.groundBefore}
+            className="transition-colors duration-500"
+          />
 
-      {/* Solved Banner & Next Puzzle */}
+          {/* Decorative subtle clouds/stars */}
+          <circle cx="52" cy="40" r="14" fill="#FFFFFF" opacity="0.45" />
+          <circle cx="308" cy="46" r="18" fill="#FFFFFF" opacity="0.35" />
+
+          {/* Main Scene Object */}
+          <g
+            onClick={handleTapSceneObject}
+            className="cursor-pointer"
+            transform={modified ? 'translate(180, 96) scale(1.08)' : 'translate(180, 102) scale(1)'}
+          >
+            <circle
+              cx="0"
+              cy="0"
+              r="46"
+              fill={modified ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.55)'}
+              stroke={modified ? '#10B981' : '#94A3B8'}
+              strokeWidth="2.5"
+            />
+            <text x="0" y="10" textAnchor="middle" fontSize="34">
+              {modified ? sc.mainEmojiAfter : sc.mainEmojiBefore}
+            </text>
+          </g>
+
+          {/* Interactive Tool / Prop */}
+          <g
+            onClick={handleTapSceneObject}
+            className="cursor-pointer"
+            transform="translate(292, 92)"
+          >
+            <rect
+              x="-32"
+              y="-26"
+              width="64"
+              height="52"
+              rx="14"
+              fill="#FFFFFF"
+              fillOpacity="0.85"
+              stroke={tapCount >= puzzle.requiredTaps ? '#10B981' : '#64748B'}
+              strokeWidth="2"
+            />
+            <text x="0" y="4" textAnchor="middle" fontSize="24">
+              {modified ? sc.propEmojiAfter : sc.propEmojiBefore}
+            </text>
+            {!modified && puzzle.requiredTaps > 1 && (
+              <text x="0" y="20" textAnchor="middle" fontSize="9" fontWeight="bold" fill="#334155">
+                {tapCount}/{puzzle.requiredTaps}
+              </text>
+            )}
+          </g>
+
+          {/* Scene State Label */}
+          <rect x="115" y="162" width="130" height="24" rx="12" fill="#FFFFFF" fillOpacity="0.9" />
+          <text
+            x="180"
+            y="178"
+            textAnchor="middle"
+            fontSize="11"
+            fontWeight="bold"
+            fill={modified ? '#047857' : '#334155'}
+          >
+            {modified ? sc.labelAfter : sc.labelBefore}
+          </text>
+        </svg>
+      </div>
+
+      {/* Navigation & Quick Jump Dots */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button
           type="button"
@@ -1165,13 +1149,32 @@ function BrainOutGame({ level, onBestUpdate }) {
           ← Previous
         </button>
 
-        {isSolved && (
+        {isSolved ? (
           <span
             className="px-4 py-1.5 rounded-full text-xs font-extrabold border"
             style={{ backgroundColor: 'var(--success-soft)', color: 'var(--success)', borderColor: 'var(--success)' }}
           >
-            🎉 Clever! Object Modified &amp; Solved!
+            🎉 Modified &amp; Solved!
           </span>
+        ) : (
+          <div className="flex flex-wrap items-center justify-center gap-1 max-w-[230px]">
+            {puzzles.map((p, idx) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-label={`Puzzle ${idx + 1}`}
+                onClick={() => setPuzzleIdx(idx)}
+                className="w-2.5 h-2.5 rounded-full transition cursor-pointer"
+                style={{
+                  backgroundColor: solvedIds[p.id]
+                    ? 'var(--success)'
+                    : idx === puzzleIdx
+                      ? 'var(--primary)'
+                      : 'var(--border)',
+                }}
+              />
+            ))}
+          </div>
         )}
 
         <button
@@ -1191,7 +1194,7 @@ function BrainOutGame({ level, onBestUpdate }) {
 // Main Games Hub Page
 // ============================================================================
 const GAMES_LIST = [
-  { id: 'brainout', title: 'Brain Out Clues', icon: '🧠', subtitle: 'Remove words & modify light scenes' },
+  { id: 'brainout', title: 'Brain Out', icon: '🧠', subtitle: '15 puzzles per level — tap & modify' },
   { id: 'memory', title: 'Memory Match', icon: '🃏', subtitle: 'Flip & match bright icon pairs' },
   { id: 'math', title: 'Cash & Math Sprint', icon: '🧮', subtitle: 'Fast mental math & % charges' },
   { id: 'puzzle', title: 'Slide & Solve', icon: '🧩', subtitle: 'Classic 3×3 to 5×5 tile puzzle' },
