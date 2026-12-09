@@ -1021,27 +1021,42 @@ function BrainOutGame({ level, onBestUpdate }) {
         </button>
       </div>
 
-      {/* Single Sentence Prompt Only (No Clues) */}
+      {/* Plain Sentence Prompt (No highlight / border / giveaway on any word) */}
       <div
         className="rounded-2xl border p-4 text-center"
         style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
       >
         <p className="text-sm sm:text-base font-extrabold leading-relaxed" style={{ color: 'var(--text)' }}>
-          {puzzle.sentenceParts.map((part, i) => {
-            if (typeof part === 'string') return <span key={`txt-${i}`}>{part}</span>;
+          {puzzle.sentenceParts.flatMap((part, i) => {
+            if (typeof part === 'string') {
+              return part.split(/(\s+)/).map((tok, j) => {
+                if (!tok) return null;
+                if (/^\s+$/.test(tok)) return <span key={`sp-${i}-${j}`}>{tok}</span>;
+                return (
+                  <button
+                    key={`dec-${i}-${j}`}
+                    type="button"
+                    onClick={() => {}}
+                    className="inline bg-transparent border-0 p-0 font-inherit cursor-pointer focus:outline-none"
+                    style={{ color: 'inherit', font: 'inherit' }}
+                  >
+                    {tok}
+                  </button>
+                );
+              });
+            }
             const removed = Boolean(removedWords[part.key]);
             return (
               <button
                 key={`w-${part.key}`}
                 type="button"
                 onClick={() => handleToggleWord(part.key)}
-                className={`inline-block mx-1 px-2 py-0.5 rounded-lg border text-sm font-black transition cursor-pointer ${
-                  removed ? 'line-through opacity-45 scale-95' : 'hover:-translate-y-0.5'
+                className={`inline bg-transparent border-0 p-0 font-inherit transition cursor-pointer focus:outline-none ${
+                  removed ? 'line-through opacity-40' : ''
                 }`}
                 style={{
-                  backgroundColor: removed ? 'var(--danger-soft)' : 'var(--primary-soft)',
-                  borderColor: removed ? 'var(--danger)' : 'var(--primary)',
-                  color: removed ? 'var(--danger)' : 'var(--primary)',
+                  color: removed ? 'var(--danger)' : 'inherit',
+                  font: 'inherit',
                 }}
               >
                 {part.word}
