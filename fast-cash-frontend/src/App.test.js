@@ -6533,15 +6533,34 @@ test('Team Lead sees StaffDashboard with Monthly Volume, Target without bar, and
   render(<GamesHub />);
   expect(screen.getByText(/Fast Cash Brain Games/i)).toBeInTheDocument();
   expect(screen.getByText(/Brain Out \(EASY\)/i)).toBeInTheDocument();
-  expect(screen.getByText(/1 \/ 15/i)).toBeInTheDocument();
+  expect(screen.getByText(/Puzzle 1 \/ 15/i)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Clue/i })).not.toBeInTheDocument();
-  // Remove highlighted word "dark" from sentence -> modifies scene and solves puzzle
-  fireEvent.click(screen.getByRole('button', { name: 'dark' }));
-  expect(screen.getByText(/Modified & Solved!/i)).toBeInTheDocument();
+
+  // Plain question sentence without giveaway highlighted word buttons
+  expect(screen.getByText(/The forest camp is freezing at night\. How can you make it warm\?/i)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /freezing/i })).not.toBeInTheDocument();
+
+  // Dragging the decoy Ice Cube to wood does NOT solve the puzzle
+  const iceCube = screen.getByRole('button', { name: 'Ice Cube' });
+  fireEvent.mouseDown(iceCube, { clientX: 325, clientY: 162 });
+  fireEvent.mouseMove(iceCube, { clientX: 205, clientY: 162 });
+  fireEvent.mouseUp(iceCube, { clientX: 205, clientY: 162 });
+  expect(screen.queryByText(/Solved!/i)).not.toBeInTheDocument();
+
+  // Dragging Matchbox onto Camp Wood lights the fire and solves the puzzle
+  const matchbox = screen.getByRole('button', { name: 'Matchbox' });
+  fireEvent.mouseDown(matchbox, { clientX: 325, clientY: 92 });
+  fireEvent.mouseMove(matchbox, { clientX: 205, clientY: 162 });
+  fireEvent.mouseUp(matchbox, { clientX: 205, clientY: 162 });
+  expect(screen.getByText(/Fire lit! The camp is warm and cozy\./i)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Medium' }));
+  expect(screen.getByText(/Brain Out \(MEDIUM\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Puzzle 1 \/ 15/i)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: 'Hard' }));
   expect(screen.getByText(/Brain Out \(HARD\)/i)).toBeInTheDocument();
-  expect(screen.getByText(/1 \/ 15/i)).toBeInTheDocument();
+  expect(screen.getByText(/Puzzle 1 \/ 15/i)).toBeInTheDocument();
 });
 
 
