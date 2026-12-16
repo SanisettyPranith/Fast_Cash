@@ -60,8 +60,8 @@ export default function Sidebar({
     ...(isAdminOrLead ? [
       { id: 'charges', label: 'Charges', icon: '⚡' },
     ] : []),
+    { id: 'reports', label: isAdmin ? 'Reports & P&L' : 'Reports', icon: '📈' },
     ...(isAdmin ? [
-      { id: 'reports', label: 'Reports & P&L', icon: '📈' },
       { id: 'audit-logs', label: 'Audit Logs', icon: '📜' },
     ] : []),
   ];

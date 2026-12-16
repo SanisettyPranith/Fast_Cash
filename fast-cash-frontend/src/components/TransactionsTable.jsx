@@ -47,18 +47,98 @@ export default function TransactionsTable({
   const fileInputRef = useRef(null);
   const [uploading, setUploading] = useState(false);
 
-  // Calendar Date & Year Filter State
+  // Calendar Date, Year & Range Preset Filter State
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
   const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState(() => (role === 'admin' ? '' : todayStr));
+  const [dateRangePreset, setDateRangePreset] = useState(() => (role === 'admin' ? 'all' : 'today'));
   const prevRoleRef = useRef(role);
   useEffect(() => {
     if (prevRoleRef.current !== role) {
       prevRoleRef.current = role;
       setSelectedDate(role === 'admin' ? '' : todayStr);
       setSelectedYear('ALL');
+      setDateRangePreset(role === 'admin' ? 'all' : 'today');
     }
   }, [role, todayStr]);
+
+  const toYMD = (d) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const presetBounds = useMemo(() => {
+    const now = new Date();
+    const end = toYMD(now);
+    if (dateRangePreset === 'today') {
+      return { start: todayStr, end: todayStr };
+    }
+    if (dateRangePreset === 'last7') {
+      const s = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+      return { start: toYMD(s), end };
+    }
+    if (dateRangePreset === 'thisMonth') {
+      const s = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { start: toYMD(s), end };
+    }
+    if (dateRangePreset === 'last3Months') {
+      const s = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate());
+      return { start: toYMD(s), end };
+    }
+    return null;
+  }, [dateRangePreset, todayStr]);
+
+  const applyDatePreset = (preset) => {
+    setDateRangePreset(preset);
+    setSelectedYear('ALL');
+    if (preset === 'today') {
+      setSelectedDate(todayStr);
+    } else {
+      setSelectedDate('');
+    }
+  };
+
+  // Previous Customer Transactions Search (by phone number)
+  const [historyPhoneQuery, setHistoryPhoneQuery] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [historyResult, setHistoryResult] = useState(null);
+
+  const handleCustomerHistorySearch = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    const cleanDigits = String(historyPhoneQuery || '').replace(/\D/g, '');
+    if (cleanDigits.length < 4) {
+      setHistoryError('Enter at least 4 digits (or 10-digit mobile number) to search.');
+      setHistoryResult(null);
+      return;
+    }
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const res = await axios.get(`${API_BASE_URL}customer-lookup/`, {
+        params: {
+          phone: cleanDigits,
+          include_history: 1,
+          branch: currentSheet,
+          role,
+        },
+      });
+      setHistoryResult(res?.data || { found: false, cards: [], previous_transactions: [] });
+    } catch (err) {
+      setHistoryError(err?.response?.data?.detail || 'Unable to fetch customer history.');
+      setHistoryResult(null);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const clearCustomerHistorySearch = () => {
+    setHistoryPhoneQuery('');
+    setHistoryError('');
+    setHistoryResult(null);
+  };
   const [entryDate, setEntryDate] = useState(todayStr);
   const [unlockBackdate, setUnlockBackdate] = useState(false);
   const [backdateRequestSent, setBackdateRequestSent] = useState(false);
@@ -104,15 +184,28 @@ export default function TransactionsTable({
     return Array.from(years).sort().reverse();
   }, [transactions]);
 
-  // Filtered transactions based on role (Staff & Team Lead: calendar date + own entries; Admin: calendar date or selected year)
+  // Filtered transactions based on role (Staff & Team Lead: date/preset + own entries; Admin: date/preset or selected year)
   const filteredTransactions = useMemo(() => {
     const activeUserClean = String(currentUser || '').trim().toLowerCase();
     const activeUserCompact = activeUserClean.replace(/\s+/g, '');
     const loginUserClean = String(loginUsername || '').trim().toLowerCase();
     const loginUserCompact = loginUserClean.replace(/\s+/g, '');
+    const matchesDateFilter = (rawDate) => {
+      const dKey = String(rawDate || '').slice(0, 10);
+      if (selectedDate) return dKey === selectedDate;
+      if (presetBounds) {
+        if (!dKey) return false;
+        return dKey >= presetBounds.start && dKey <= presetBounds.end;
+      }
+      if (!dKey) return selectedYear === 'ALL';
+      const y = dKey.split('-')[0];
+      if (selectedYear !== 'ALL' && y !== selectedYear) return false;
+      return true;
+    };
+
     if (role === 'staff' || role === 'team_lead') {
       return (transactions || []).filter((tx) => {
-        if (selectedDate && tx.date !== selectedDate) return false;
+        if (!matchesDateFilter(tx.date)) return false;
         if (activeUserClean || loginUserClean) {
           const txOwner = String(tx.client_name || '').trim().toLowerCase();
           const txOwnerCompact = txOwner.replace(/\s+/g, '');
@@ -123,17 +216,8 @@ export default function TransactionsTable({
         return true;
       });
     }
-    return (transactions || []).filter((tx) => {
-      // Calendar date filter takes precedence if selected
-      if (selectedDate) {
-        return tx.date === selectedDate;
-      }
-      if (!tx.date) return selectedYear === 'ALL';
-      const y = String(tx.date).split('-')[0];
-      if (selectedYear !== 'ALL' && y !== selectedYear) return false;
-      return true;
-    });
-  }, [transactions, selectedDate, selectedYear, role, currentUser, loginUsername]);
+    return (transactions || []).filter((tx) => matchesDateFilter(tx.date));
+  }, [transactions, selectedDate, selectedYear, presetBounds, role, currentUser, loginUsername]);
 
   // Stats for the currently selected month / view
   const monthStats = useMemo(() => {
@@ -154,9 +238,13 @@ export default function TransactionsTable({
           return false;
         }
       }
-      if (selectedDate) return String(item.date || '').slice(0, 10) === selectedDate;
-      if (selectedYear !== 'ALL' && item.date) {
-        return String(item.date).split('-')[0] === selectedYear;
+      const dKey = String(item.date || '').slice(0, 10);
+      if (selectedDate) return dKey === selectedDate;
+      if (presetBounds) {
+        return Boolean(dKey && dKey >= presetBounds.start && dKey <= presetBounds.end);
+      }
+      if (selectedYear !== 'ALL' && dKey) {
+        return dKey.split('-')[0] === selectedYear;
       }
       return true;
     });
@@ -175,7 +263,7 @@ export default function TransactionsTable({
       volume,
       staffRows: Object.values(byStaff).sort((a, b) => b.volume - a.volume),
     };
-  }, [cardToCardPayments, role, currentUser, loginUsername, selectedDate, selectedYear]);
+  }, [cardToCardPayments, role, currentUser, loginUsername, selectedDate, selectedYear, presetBounds]);
 
   // Form state fields
   const [clientName, setClientName] = useState(() => (currentUser || '').trim() || branchStaffOptions[0] || '');
@@ -2225,7 +2313,16 @@ export default function TransactionsTable({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    const filterLabel = selectedDate || (selectedYear === 'ALL' ? 'All_Dates' : selectedYear);
+    const presetTagMap = {
+      today: todayStr,
+      last7: 'Last_7_Days',
+      thisMonth: 'This_Month',
+      last3Months: 'Last_3_Months',
+      all: 'All_Dates',
+    };
+    const filterLabel =
+      selectedDate ||
+      (selectedYear !== 'ALL' ? selectedYear : presetTagMap[dateRangePreset] || 'All_Dates');
     link.setAttribute(
       'download',
       `FastCash_${currentSheet}_${filterLabel}_${new Date().toISOString().split('T')[0]}.csv`
@@ -2385,11 +2482,11 @@ export default function TransactionsTable({
         onWalletsLoaded={setWalletBalances}
       />
 
-      {/* Month & Year Filter Bar (Admin Only) vs Today-Only Banner (Staff & Team Lead) */}
+      {/* Month & Year Filter Bar (Admin Only) vs Quick Date Presets (Staff & Team Lead) */}
       {role === 'admin' ? (
         <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               {/* Year Dropdown */}
               <div className="flex items-center space-x-1.5">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
@@ -2401,6 +2498,7 @@ export default function TransactionsTable({
                   onChange={(e) => {
                     setSelectedYear(e.target.value);
                     setSelectedDate('');
+                    setDateRangePreset('all');
                   }}
                   className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
                 >
@@ -2421,12 +2519,18 @@ export default function TransactionsTable({
                   type="date"
                   aria-label="Filter by Date"
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedDate(e.target.value);
+                    setDateRangePreset(e.target.value ? 'custom' : 'all');
+                  }}
                   className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
                 />
                 {selectedDate && (
                   <button
-                    onClick={() => setSelectedDate('')}
+                    onClick={() => {
+                      setSelectedDate('');
+                      setDateRangePreset('all');
+                    }}
                     className="ml-1 text-[11px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold transition flex items-center space-x-0.5"
                     title="Clear calendar date filter"
                   >
@@ -2436,11 +2540,42 @@ export default function TransactionsTable({
                 )}
               </div>
 
-              {(selectedYear !== 'ALL' || selectedDate) && (
+              {/* Default Date Range Preset Buttons */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: 'today', label: 'Today' },
+                  { key: 'last7', label: 'Last 7 Days' },
+                  { key: 'thisMonth', label: 'This Month' },
+                  { key: 'last3Months', label: 'Last 3 Months' },
+                  { key: 'all', label: 'All Dates' },
+                ].map((btn) => {
+                  const active =
+                    btn.key === 'all'
+                      ? dateRangePreset === 'all' && !selectedDate && selectedYear === 'ALL'
+                      : dateRangePreset === btn.key && (btn.key === 'today' || !selectedDate);
+                  return (
+                    <button
+                      key={btn.key}
+                      type="button"
+                      onClick={() => applyDatePreset(btn.key)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-indigo-50 hover:text-indigo-700'
+                      }`}
+                    >
+                      {btn.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(selectedYear !== 'ALL' || selectedDate || dateRangePreset !== 'all') && (
                 <button
                   onClick={() => {
                     setSelectedDate('');
                     setSelectedYear('ALL');
+                    setDateRangePreset('all');
                   }}
                   className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center space-x-1 underline"
                 >
@@ -2456,7 +2591,21 @@ export default function TransactionsTable({
                 className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-50 border border-slate-300 px-3 py-1.5 rounded-lg transition shadow-sm"
               >
                 <span>📥</span>
-                <span>Download {selectedDate ? selectedDate : (selectedYear === 'ALL' ? 'All' : selectedYear)} CSV</span>
+                <span>
+                  Download{' '}
+                  {selectedDate
+                    ? selectedDate
+                    : selectedYear !== 'ALL'
+                      ? selectedYear
+                      : dateRangePreset === 'last7'
+                        ? 'Last 7 Days'
+                        : dateRangePreset === 'thisMonth'
+                          ? 'This Month'
+                          : dateRangePreset === 'last3Months'
+                            ? 'Last 3 Months'
+                            : 'All'}{' '}
+                  CSV
+                </span>
               </button>
             )}
           </div>
@@ -2472,7 +2621,10 @@ export default function TransactionsTable({
                   <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md flex items-center space-x-1.5">
                     <span>{selectedDate}</span>
                     <button
-                      onClick={() => setSelectedDate('')}
+                      onClick={() => {
+                        setSelectedDate('');
+                        setDateRangePreset('all');
+                      }}
                       className="text-indigo-900 hover:text-red-600 font-bold ml-1 text-sm leading-none"
                       title="Remove calendar date filter"
                     >
@@ -2483,7 +2635,17 @@ export default function TransactionsTable({
               ) : (
                 <>
                   <span className="font-semibold text-slate-800">
-                    📅 {selectedYear !== 'ALL' ? `${selectedYear} Year` : 'All Dates'} Ledger:
+                    📅{' '}
+                    {dateRangePreset === 'last7'
+                      ? 'Last 7 Days'
+                      : dateRangePreset === 'thisMonth'
+                        ? 'This Month'
+                        : dateRangePreset === 'last3Months'
+                          ? 'Last 3 Months'
+                          : selectedYear !== 'ALL'
+                            ? `${selectedYear} Year`
+                            : 'All Dates'}{' '}
+                    Ledger:
                   </span>
                 </>
               )}
@@ -2496,38 +2658,102 @@ export default function TransactionsTable({
           </div>
         </div>
       ) : (
-        /* Staff & Team Lead Calendar Date Filter Bar */
-        <div className="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center space-x-1.5 bg-white border border-indigo-200 rounded-lg px-2.5 py-1 shadow-sm">
-              <span className="text-xs font-bold uppercase tracking-wider text-indigo-900 flex items-center space-x-1">
-                <span>📅</span>
-                <span>Calendar Date:</span>
-              </span>
-              <input
-                type="date"
-                aria-label="Filter by Date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value || todayStr)}
-                className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
-              />
-              {selectedDate !== todayStr && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedDate(todayStr)}
-                  className="ml-1 text-[11px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
-                  title="Jump to today's entries"
+        /* Staff & Team Lead Calendar Date & Quick Preset Filter Bar */
+        <div className="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-4 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center space-x-1.5 bg-white border border-indigo-200 rounded-lg px-2.5 py-1 shadow-sm">
+                <span className="text-xs font-bold uppercase tracking-wider text-indigo-900 flex items-center space-x-1">
+                  <span>📅</span>
+                  <span>Calendar Date:</span>
+                </span>
+                <input
+                  type="date"
+                  aria-label="Filter by Date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    const val = e.target.value || todayStr;
+                    setSelectedDate(val);
+                    setDateRangePreset(val === todayStr ? 'today' : 'custom');
+                  }}
+                  className="text-xs font-semibold text-slate-800 focus:outline-none bg-transparent cursor-pointer"
+                />
+                {selectedDate !== todayStr && (
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('today')}
+                    className="ml-1 text-[11px] bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold transition cursor-pointer"
+                    title="Jump to today's entries"
+                  >
+                    Today
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: 'today', label: 'Today' },
+                  { key: 'last7', label: 'Last 7 Days' },
+                  { key: 'thisMonth', label: 'This Month' },
+                  { key: 'last3Months', label: 'Last 3 Months' },
+                  { key: 'all', label: 'All' },
+                ].map((btn) => {
+                  const active =
+                    btn.key === 'today'
+                      ? selectedDate === todayStr
+                      : dateRangePreset === btn.key && !selectedDate;
+                  return (
+                    <button
+                      key={btn.key}
+                      type="button"
+                      onClick={() => applyDatePreset(btn.key)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                        active
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                          : 'bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100/70'
+                      }`}
+                    >
+                      {btn.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {c2cStats.staffRows.slice(0, 4).map((sr) => (
+                <span
+                  key={sr.staff}
+                  className="text-[11px] font-bold text-slate-700 bg-white border border-purple-200 px-2 py-0.5 rounded-md"
                 >
-                  Today
+                  {sr.staff} C2C: {sr.count} (₹{sr.volume.toLocaleString('en-IN')})
+                </span>
+              ))}
+              {(role === 'team_lead' || role === 'staff') && filteredTransactions.length > 0 && (
+                <button
+                  onClick={handleDownloadCSV}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-100/80 border border-indigo-200/70 px-2.5 py-1 rounded-lg transition"
+                >
+                  <span>📥</span>
+                  <span>Download CSV</span>
                 </button>
               )}
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t border-indigo-100/80">
             <span className="font-bold text-indigo-900">
               {selectedDate === todayStr
                 ? `Today's Ledger Entries (${selectedDate})`
                 : selectedDate
                   ? `Ledger Entries (${selectedDate})`
-                  : 'All Dates Ledger Entries'}
+                  : dateRangePreset === 'last7'
+                    ? 'Last 7 Days Ledger Entries'
+                    : dateRangePreset === 'thisMonth'
+                      ? 'This Month Ledger Entries'
+                      : dateRangePreset === 'last3Months'
+                        ? 'Last 3 Months Ledger Entries'
+                        : 'All Dates Ledger Entries'}
             </span>
             <span className="font-bold text-indigo-700 bg-white border border-indigo-200 px-2.5 py-0.5 rounded-md shadow-sm">
               {monthStats.count} {monthStats.count === 1 ? 'Record' : 'Records'}
@@ -2542,28 +2768,187 @@ export default function TransactionsTable({
               </span>
             )}
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {c2cStats.staffRows.slice(0, 4).map((sr) => (
-              <span
-                key={sr.staff}
-                className="text-[11px] font-bold text-slate-700 bg-white border border-purple-200 px-2 py-0.5 rounded-md"
-              >
-                {sr.staff} C2C: {sr.count} (₹{sr.volume.toLocaleString('en-IN')})
-              </span>
-            ))}
-            {(role === 'team_lead' || role === 'staff') && filteredTransactions.length > 0 && (
-              <button
-                onClick={handleDownloadCSV}
-                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 bg-white hover:bg-indigo-100/80 border border-indigo-200/70 px-2.5 py-1 rounded-lg transition"
-              >
-                <span>📥</span>
-                <span>Download CSV</span>
-              </button>
-            )}
-          </div>
         </div>
       )}
+
+      {/* Search Previous Customer Transactions by Phone Number */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-2xs">
+        <form onSubmit={handleCustomerHistorySearch} className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 whitespace-nowrap">
+              🔍 Customer History:
+            </span>
+            <input
+              type="text"
+              aria-label="Search Customer Transactions by Phone"
+              value={historyPhoneQuery}
+              onChange={(e) => setHistoryPhoneQuery(e.target.value.replace(/[^\d+\s-]/g, '').slice(0, 15))}
+              placeholder="Search previous customer transactions by phone number..."
+              className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={historyLoading}
+            className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition cursor-pointer disabled:opacity-50"
+          >
+            {historyLoading ? 'Searching...' : 'Search Number'}
+          </button>
+          {(historyResult || historyPhoneQuery || historyError) && (
+            <button
+              type="button"
+              onClick={clearCustomerHistorySearch}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </form>
+
+        {historyError && (
+          <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+            {historyError}
+          </div>
+        )}
+
+        {historyResult && (
+          <div className="border-t border-slate-200 pt-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-extrabold text-slate-900">
+                  {historyResult.customer_name || 'Customer'}
+                </span>
+                {historyResult.customer_phone && (
+                  <span className="font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                    {historyResult.customer_phone}
+                  </span>
+                )}
+                <span className="text-slate-600">
+                  • Swipes: <strong>{historyResult.previous_swipes_count || 0}</strong>
+                  {' '}• Bills: <strong>{historyResult.previous_bills_count || 0}</strong>
+                  {' '}• C2C: <strong>{historyResult.previous_c2c_count || 0}</strong>
+                </span>
+              </div>
+            </div>
+
+            {Array.isArray(historyResult.cards) && historyResult.cards.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold uppercase text-slate-500 mr-1">
+                  Cards on File:
+                </span>
+                {historyResult.cards.map((card, cIdx) => (
+                  <span
+                    key={`${card.last_4}-${card.bank}-${cIdx}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-800 border border-slate-300"
+                  >
+                    <span>💳 {card.bank || 'BANK'}</span>
+                    {card.network && <span className="text-slate-500">/ {card.network}</span>}
+                    {card.variant && <span className="text-indigo-700">({card.variant})</span>}
+                    <span className="font-mono text-slate-900">****{card.last_4}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {Array.isArray(historyResult.previous_transactions) && historyResult.previous_transactions.length > 0 ? (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs text-slate-700">
+                  <thead className="bg-slate-800 text-white uppercase text-[11px]">
+                    <tr>
+                      <th className="p-2.5">Date</th>
+                      <th className="p-2.5">Type</th>
+                      <th className="p-2.5">Staff / Branch</th>
+                      <th className="p-2.5">Card Details</th>
+                      <th className="p-2.5">Gateway</th>
+                      <th className="p-2.5">Amount</th>
+                      <th className="p-2.5">Customer Amt</th>
+                      <th className="p-2.5">Cust Chrg (%)</th>
+                      <th className="p-2.5">Method / Status</th>
+                      {isAdmin && <th className="p-2.5">Profit (₹)</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {historyResult.previous_transactions.map((item, idx) => {
+                      const cd = item.card_details || {};
+                      return (
+                        <tr key={`${item.record_type}-${item.id || idx}`} className="hover:bg-slate-50">
+                          <td className="p-2.5 font-mono whitespace-nowrap">{item.date || '—'}</td>
+                          <td className="p-2.5 font-bold whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px]">
+                              {item.record_label || item.record_type}
+                            </span>
+                          </td>
+                          <td className="p-2.5">
+                            <div className="font-semibold text-slate-800">{item.staff_name || '—'}</div>
+                            <div className="text-[10px] text-slate-500">{item.branch || '—'}</div>
+                          </td>
+                          <td className="p-2.5">
+                            <div className="font-semibold text-slate-800">
+                              {cd.bank || '—'}
+                              {cd.network ? ` / ${cd.network}` : ''}
+                              {cd.last_4 ? ` • ****${cd.last_4}` : ''}
+                            </div>
+                            {cd.variant && (
+                              <div className="text-[10px] text-indigo-700 font-medium">{cd.variant}</div>
+                            )}
+                            {cd.target_last_4 && (
+                              <div className="text-[10px] text-purple-700 font-medium">
+                                → {cd.target_bank || 'Target'} ****{cd.target_last_4}
+                              </div>
+                            )}
+                            {Array.isArray(item.swipe_splits) && item.swipe_splits.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {item.swipe_splits.map((sw, sIdx) => (
+                                  <span
+                                    key={sw.id || sIdx}
+                                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-50 text-purple-800 border border-purple-200"
+                                  >
+                                    {sw.bank_issuer || sw.gateway}{sw.card_last4 ? ` ****${sw.card_last4}` : ''}: ₹{Number(sw.amount || 0).toLocaleString('en-IN')}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-2.5">
+                            <span className="font-semibold">{item.gateway || '—'}</span>
+                            {item.sub_gateway ? <span className="text-slate-500"> ({item.sub_gateway})</span> : ''}
+                          </td>
+                          <td className="p-2.5 font-mono font-bold text-slate-900">
+                            ₹{Number(item.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-2.5 font-mono font-semibold text-blue-700">
+                            {item.customer_amount && !isNaN(Number(item.customer_amount))
+                              ? `₹${Number(item.customer_amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                              : item.customer_amount || '—'}
+                          </td>
+                          <td className="p-2.5">
+                            {item.customer_charge_rate !== '' && item.customer_charge_rate !== undefined
+                              ? `${item.customer_charge_rate}%`
+                              : '—'}
+                          </td>
+                          <td className="p-2.5">
+                            <div className="text-[11px] font-semibold text-slate-700">{item.payment_method || '—'}</div>
+                            <div className="text-[10px] text-slate-500">{item.settlement_status || item.bill_status || '—'}</div>
+                          </td>
+                          {isAdmin && (
+                            <td className="p-2.5 font-mono font-bold text-emerald-700">
+                              ₹{Number(item.profit_made || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-500 py-2">
+                No previous transactions found for this customer number.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {(role === 'team_lead' || role === 'admin') && pendingSwipeBackdates.length > 0 && (
         <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-3">

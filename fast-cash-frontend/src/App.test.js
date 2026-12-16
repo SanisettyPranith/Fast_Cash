@@ -6563,6 +6563,177 @@ test('Team Lead sees StaffDashboard with Monthly Volume, Target without bar, and
   expect(screen.getByText(/Puzzle 1 \/ 15/i)).toBeInTheDocument();
 });
 
+test('TransactionsTable searches previous customer transactions by phone showing card details without profit for Staff and Team Lead', async () => {
+  const getSpy = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      found: true,
+      customer_name: 'Ravi Kumar',
+      customer_phone: '9848012345',
+      previous_swipes_count: 1,
+      previous_bills_count: 1,
+      previous_c2c_count: 0,
+      cards: [
+        { last_4: '8899', bank: 'HDFC', network: 'VISA', variant: 'Regalia' },
+        { last_4: '4455', bank: 'ICICI', network: 'MASTERCARD', variant: 'Sapphiro' },
+      ],
+      previous_transactions: [
+        {
+          record_type: 'CREDIT_SWIPE',
+          record_label: 'Credit Swipe',
+          id: 91,
+          date: '2026-12-10',
+          branch: 'Vijayawada',
+          staff_name: 'Nithin',
+          customer_name: 'Ravi Kumar',
+          customer_phone: '9848012345',
+          amount: '25000.00',
+          customer_amount: '24375.00',
+          customer_charge_rate: '2.50',
+          gateway: 'BANKPAY',
+          sub_gateway: 'PG 33',
+          payment_method: 'IMPS',
+          card_details: { bank: 'HDFC', network: 'VISA', variant: 'Regalia', last_4: '8899' },
+          swipe_splits: [],
+          settlement_status: 'SETTLED',
+        },
+      ],
+    },
+  });
+
+  try {
+    for (const role of ['staff', 'team_lead']) {
+      const { unmount } = render(
+        <TransactionsTable
+          transactions={[]}
+          currentSheet="Vijayawada"
+          role={role}
+          currentUser="Nithin"
+          reloadData={jest.fn()}
+        />
+      );
+
+      const searchInput = screen.getByLabelText(/Search Customer Transactions by Phone/i);
+      fireEvent.change(searchInput, { target: { value: '9848012345' } });
+      fireEvent.click(screen.getByRole('button', { name: /Search Number/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Ravi Kumar')).toBeInTheDocument();
+        expect(screen.getByText(/HDFC \/ VISA • \*\*\*\*8899/i)).toBeInTheDocument();
+        expect(screen.getByText(/ICICI/i)).toBeInTheDocument();
+        expect(screen.getByText(/\*\*\*\*4455/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Profit \(₹\)/i)).not.toBeInTheDocument();
+      });
+      unmount();
+    }
+  } finally {
+    getSpy.mockRestore();
+  }
+});
+
+test('Sidebar and Reports allow Staff and Team Lead to view Net Amount Reports across Last 7 Days, Last 3 Months, and All Time without profit', () => {
+  const Sidebar = require('./components/Sidebar').default;
+  const now = new Date();
+  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayDate = fmt(now);
+  const d3DaysAgo = fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3));
+  const d45DaysAgo = fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 45));
+  const d150DaysAgo = fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 150));
+
+  const { unmount: unmountSidebar } = render(
+    <Sidebar
+      role="staff"
+      user="Nithin"
+      currentTab="dashboard"
+      setCurrentTab={jest.fn()}
+      currentSheet="Vijayawada"
+      setCurrentSheet={jest.fn()}
+      onLogout={jest.fn()}
+    />
+  );
+  expect(screen.getByRole('button', { name: /Reports/i })).toBeInTheDocument();
+  expect(screen.queryByText('Reports & P&L')).not.toBeInTheDocument();
+  unmountSidebar();
+
+  const swipes = [
+    { id: 1, date: todayDate, client_name: 'Nithin', amount: '10000.00', source_id: '9800.00', profit_made: '999.00' },
+    { id: 2, date: d3DaysAgo, client_name: 'Nithin', amount: '20000.00', source_id: '19600.00', profit_made: '888.00' },
+    { id: 3, date: d45DaysAgo, client_name: 'Nithin', amount: '30000.00', source_id: '29400.00', profit_made: '777.00' },
+    { id: 4, date: d150DaysAgo, client_name: 'Nithin', amount: '40000.00', source_id: '39200.00', profit_made: '666.00' },
+  ];
+
+  render(
+    <Reports
+      transactions={swipes}
+      billingTransactions={[]}
+      cardToCardPayments={[]}
+      expenses={[{ id: 1, expense_date: todayDate, amount: '500.00' }]}
+      activeBranch="Vijayawada"
+      role="team_lead"
+    />
+  );
+
+  // All Time default shows ₹1,00,000.00 total volume & ₹98,000.00 net customer amount, with NO profit/P&L
+  expect(screen.getByText(/Activity & Net Amount Reports/i)).toBeInTheDocument();
+  expect(screen.queryByText(/Total Profit Realized/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Net P&L/i)).not.toBeInTheDocument();
+  expect(screen.getAllByText('₹1,00,000.00').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('₹98,000.00').length).toBeGreaterThan(0);
+
+  // Last 7 Days includes today + 3 days ago = 30,000
+  fireEvent.click(screen.getByRole('button', { name: 'Last 7 Days' }));
+  expect(screen.getAllByText('₹30,000.00').length).toBeGreaterThan(0);
+
+  // Last 3 Months includes today + 3 days ago + 45 days ago = 60,000
+  fireEvent.click(screen.getByRole('button', { name: 'Last 3 Months' }));
+  expect(screen.getAllByText('₹60,000.00').length).toBeGreaterThan(0);
+
+  // All Time restores 1,00,000
+  fireEvent.click(screen.getByRole('button', { name: 'All Time' }));
+  expect(screen.getAllByText('₹1,00,000.00').length).toBeGreaterThan(0);
+});
+
+test('TransactionsTable displays default quick date range buttons (Today, Last 7 Days, This Month, Last 3 Months, All Dates) and filters records', () => {
+  const now = new Date();
+  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayStr = new Date().toISOString().split('T')[0];
+  const d4DaysAgo = fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 4));
+  const d40DaysAgo = fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 40));
+  const d140DaysAgo = fmt(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 140));
+
+  const txList = [
+    { id: 1, date: todayStr, client_name: 'Nithin', customer_name: 'Today Cust', amount: '10000.00', profit_made: '100.00', branch: 'Vijayawada' },
+    { id: 2, date: d4DaysAgo, client_name: 'Nithin', customer_name: 'Week Cust', amount: '15000.00', profit_made: '150.00', branch: 'Vijayawada' },
+    { id: 3, date: d40DaysAgo, client_name: 'Nithin', customer_name: 'Quarter Cust', amount: '20000.00', profit_made: '200.00', branch: 'Vijayawada' },
+    { id: 4, date: d140DaysAgo, client_name: 'Nithin', customer_name: 'Older Cust', amount: '25000.00', profit_made: '250.00', branch: 'Vijayawada' },
+  ];
+
+  render(
+    <TransactionsTable
+      transactions={txList}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  // Admin sees All Dates initially (all 4 rows)
+  expect(screen.getByText('Today Cust')).toBeInTheDocument();
+  expect(screen.getByText('Older Cust')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Last 7 Days' }));
+  expect(screen.getByText('Today Cust')).toBeInTheDocument();
+  expect(screen.getByText('Week Cust')).toBeInTheDocument();
+  expect(screen.queryByText('Quarter Cust')).not.toBeInTheDocument();
+  expect(screen.queryByText('Older Cust')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Last 3 Months' }));
+  expect(screen.getByText('Quarter Cust')).toBeInTheDocument();
+  expect(screen.queryByText('Older Cust')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'All Dates' }));
+  expect(screen.getByText('Older Cust')).toBeInTheDocument();
+});
+
 
 
 

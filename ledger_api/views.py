@@ -2131,6 +2131,7 @@ def customer_lookup_view(request):
             'found': False,
             'previous_bills_count': 0,
             'previous_swipes_count': 0,
+            'previous_c2c_count': 0,
             'customer_name': '',
             'customer_phone': '',
             'cc_bank': '',
@@ -2138,6 +2139,7 @@ def customer_lookup_view(request):
             'cc_variant': '',
             'cc_last_4': '',
             'cards': [],
+            'previous_transactions': [],
         })
 
     # Search BillingTransaction:
@@ -2293,10 +2295,170 @@ def customer_lookup_view(request):
             for rc in reg_customer.cards.all():
                 _add_card(rc.last_4_digits, rc.bank_name, rc.card_network, rc.card_variant)
 
+    # Also lookup Card-to-Card transactions for this customer
+    if phone_digits:
+        phone_key = phone_digits[-10:] if len(phone_digits) >= 10 else phone_digits
+        c2c_qs = CardToCardPayment.objects.filter(customer_phone__icontains=phone_key).order_by('-date', '-id')
+    elif len(last_4_digits) >= 4:
+        l4_val = last_4_digits[-4:]
+        c2c_qs = CardToCardPayment.objects.filter(
+            models.Q(source_card_last4__iexact=l4_val) | models.Q(target_card_last4__iexact=l4_val)
+        ).order_by('-date', '-id')
+    else:
+        c2c_qs = CardToCardPayment.objects.none()
+
+    previous_c2c_count = c2c_qs.count()
+    if phone_digits:
+        for c2c in c2c_qs:
+            _add_card(c2c.source_card_last4, c2c.source_card_bank, c2c.source_card_network, '')
+            _add_card(c2c.target_card_last4, c2c.target_card_bank, c2c.target_card_network, '')
+            if not customer_name and c2c.customer_name:
+                customer_name = c2c.customer_name
+            if not customer_phone and c2c.customer_phone:
+                customer_phone = c2c.customer_phone
+
+    found = bool(found or previous_c2c_count > 0)
+
+    req_role, _, _ = get_requester_info(request)
+    is_admin_viewer = req_role == 'admin'
+
+    def _sanitize_splits(splits):
+        if not isinstance(splits, list):
+            return []
+        cleaned = []
+        for sp in splits:
+            if not isinstance(sp, dict):
+                continue
+            sp_copy = dict(sp)
+            if not is_admin_viewer:
+                sp_copy.pop('pg_charges', None)
+                sp_copy.pop('profit', None)
+                sp_copy.pop('our_charges', None)
+            cleaned.append(sp_copy)
+        return cleaned
+
+    previous_transactions = []
+
+    for sw in swipes_qs[:100]:
+        import re as _re
+        sw_phone = ''
+        m_ph = _re.search(r'\b\d{10}\b', f"{sw.title} {sw.payout_dest} {sw.source_id}")
+        if m_ph:
+            sw_phone = m_ph.group(0)
+        entry = {
+            'record_type': 'CREDIT_SWIPE',
+            'record_label': 'Credit Swipe',
+            'id': sw.id,
+            'date': sw.date.isoformat() if sw.date else '',
+            'created_at': sw.created_at.isoformat() if sw.created_at else '',
+            'branch': sw.branch or '',
+            'staff_name': sw.client_name or '',
+            'customer_name': sw.customer_name or '',
+            'customer_phone': sw_phone or customer_phone,
+            'amount': str(sw.amount or '0.00'),
+            'customer_amount': str(sw.source_id or ''),
+            'customer_charge_rate': str(sw.rate) if sw.rate is not None else '',
+            'gateway': sw.payment_mode or '',
+            'sub_gateway': sw.sub_gateway or '',
+            'payment_method': sw.payout_dest or '',
+            'card_details': {
+                'bank': sw.bank_issuer or '',
+                'network': sw.network or '',
+                'variant': sw.card_variant or '',
+                'last_4': sw.last_4_digits or '',
+                'card_region': sw.card_region or 'DOMESTIC',
+            },
+            'swipe_splits': _sanitize_splits(sw.swipe_splits),
+            'payout_splits': _sanitize_splits(sw.payout_splits),
+            'is_verified': bool(sw.is_verified),
+            'settlement_status': sw.settlement_status or 'SETTLED',
+        }
+        if is_admin_viewer:
+            entry['profit_made'] = str(sw.profit_made or '0.00')
+            entry['platform_charge'] = str(sw.platform_charge or '0.00')
+            entry['our_charge_rate'] = str(sw.original_charges) if sw.original_charges is not None else ''
+        previous_transactions.append(entry)
+
+    for b in bills_qs[:100]:
+        entry = {
+            'record_type': 'BILL_PAYMENT',
+            'record_label': 'Bill Payment',
+            'id': b.id,
+            'date': b.date.isoformat() if b.date else '',
+            'created_at': b.created_at.isoformat() if b.created_at else '',
+            'branch': b.branch or '',
+            'staff_name': b.employee_name or '',
+            'customer_name': b.customer_name or '',
+            'customer_phone': b.customer_phone or customer_phone,
+            'bill_category': b.bill_category or 'CREDIT_CARD',
+            'biller_name': b.biller_name or '',
+            'amount': str(b.total_bill_amount or '0.00'),
+            'paid_amount': str(b.total_paid_amount or '0.00'),
+            'pending_amount': str(b.pending_amount or '0.00'),
+            'total_swipe_amount': str(b.total_swipe_amount or '0.00'),
+            'customer_amount': str(b.total_customer_paid or b.customer_payout_amount or b.total_paid_amount or '0.00'),
+            'customer_charge_rate': str(b.customer_rate) if b.customer_rate is not None else '',
+            'gateway': b.mode_of_pay or '',
+            'sub_gateway': '',
+            'payment_method': b.charges_payment_mode or '',
+            'card_details': {
+                'bank': b.cc_bank or '',
+                'network': b.card_type or '',
+                'variant': b.cc_variant or '',
+                'last_4': b.cc_last_4 or '',
+            },
+            'swipe_splits': _sanitize_splits(b.swipe_splits),
+            'bill_splits': _sanitize_splits(b.bill_splits),
+            'bill_status': b.bill_status or '',
+            'settlement_status': b.settlement_status or 'SUCCESS',
+        }
+        if is_admin_viewer:
+            entry['profit_made'] = str(b.total_profit or '0.00')
+            entry['platform_charge'] = str(b.total_pg_charges or '0.00')
+        previous_transactions.append(entry)
+
+    for c2c in c2c_qs[:100]:
+        entry = {
+            'record_type': 'CARD_TO_CARD',
+            'record_label': 'Card to Card',
+            'id': c2c.id,
+            'date': c2c.date.isoformat() if c2c.date else '',
+            'created_at': c2c.created_at.isoformat() if c2c.created_at else '',
+            'branch': c2c.branch or '',
+            'staff_name': c2c.staff_name or '',
+            'customer_name': c2c.customer_name or '',
+            'customer_phone': c2c.customer_phone or customer_phone,
+            'amount': str(c2c.principal_amount or '0.00'),
+            'customer_amount': str(c2c.customer_payout_amount or '0.00'),
+            'customer_charge_rate': str(c2c.customer_charge_rate) if c2c.customer_charge_rate is not None else '',
+            'gateway': c2c.gateway or '',
+            'sub_gateway': c2c.sub_gateway or '',
+            'payment_method': c2c.payment_method or '',
+            'card_details': {
+                'bank': c2c.source_card_bank or '',
+                'network': c2c.source_card_network or '',
+                'variant': '',
+                'last_4': c2c.source_card_last4 or '',
+                'target_bank': c2c.target_card_bank or '',
+                'target_network': c2c.target_card_network or '',
+                'target_last_4': c2c.target_card_last4 or '',
+            },
+            'payout_splits': _sanitize_splits(c2c.payout_splits),
+            'settlement_status': c2c.settlement_status or 'SETTLED',
+        }
+        if is_admin_viewer:
+            entry['profit_made'] = str(c2c.profit_made or '0.00')
+            entry['platform_charge'] = str(c2c.platform_charge or '0.00')
+            entry['our_charge_rate'] = str(c2c.our_charge_rate) if c2c.our_charge_rate is not None else ''
+        previous_transactions.append(entry)
+
+    previous_transactions.sort(key=lambda item: (item.get('date') or '', item.get('id') or 0), reverse=True)
+
     return Response({
         'found': found,
         'previous_bills_count': previous_bills_count,
         'previous_swipes_count': previous_swipes_count,
+        'previous_c2c_count': previous_c2c_count,
         'customer_name': customer_name,
         'customer_phone': customer_phone,
         'cc_bank': cc_bank,
@@ -2304,6 +2466,7 @@ def customer_lookup_view(request):
         'cc_variant': cc_variant,
         'cc_last_4': cc_last_4,
         'cards': existing_cards,
+        'previous_transactions': previous_transactions,
         'approval_request': BillingApprovalRequestSerializer(latest_approval).data if latest_approval else None,
     })
 

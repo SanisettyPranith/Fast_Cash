@@ -3352,6 +3352,105 @@ class TenPointChecklistBackendTests(TestCase):
         self.assertIsNotNone(debt_obj)
         self.assertEqual(float(debt_obj.amount), 500.0)
 
+    def test_customer_lookup_returns_history_with_cards_and_masks_profit_for_staff_and_team_lead(self):
+        from .models import Transaction, BillingTransaction, CardToCardPayment
+        today_str = datetime.date.today().isoformat()
+        Transaction.objects.create(
+            branch='Vijayawada',
+            date=today_str,
+            client_name='Nithin',
+            customer_name='Ravi Kumar',
+            title='Vijayawada - Nithin - Ravi Kumar (9848012345)',
+            amount='25000.00',
+            source_id='24375.00',
+            payment_mode='BANKPAY',
+            sub_gateway='PG 33',
+            rate='2.50',
+            original_charges='1.80',
+            platform_charge='450.00',
+            profit_made='175.00',
+            bank_issuer='HDFC',
+            network='VISA',
+            card_variant='Regalia',
+            last_4_digits='8899',
+            payout_dest='IMPS',
+            swipe_splits=[{
+                'gateway': 'BANKPAY',
+                'amount': 25000,
+                'bank_issuer': 'HDFC',
+                'card_last4': '8899',
+                'pg_charges': 450,
+                'profit': 175,
+            }],
+        )
+        BillingTransaction.objects.create(
+            branch='Vijayawada',
+            date=today_str,
+            employee_name='Nithin',
+            customer_name='Ravi Kumar',
+            customer_phone='9848012345',
+            total_bill_amount='40000.00',
+            total_paid_amount='40000.00',
+            cc_bank='ICICI',
+            card_type='MASTERCARD',
+            cc_variant='Sapphiro',
+            cc_last_4='4455',
+            mode_of_pay='N1 PAY',
+            customer_rate='2.00',
+            total_pg_charges='500.00',
+            total_profit='300.00',
+        )
+        CardToCardPayment.objects.create(
+            branch='Vijayawada',
+            date=today_str,
+            staff_name='Nithin',
+            customer_name='Ravi Kumar',
+            customer_phone='9848012345',
+            source_card_bank='SBI',
+            source_card_network='RUPAY',
+            source_card_last4='1122',
+            target_card_bank='AXIS',
+            target_card_network='VISA',
+            target_card_last4='3344',
+            principal_amount='10000.00',
+            customer_charge_rate='2.00',
+            customer_payout_amount='9800.00',
+            our_charge_rate='1.20',
+            platform_charge='120.00',
+            profit_made='80.00',
+        )
+
+        # Staff & Team Lead get full card details and history, WITHOUT profit / PG charges
+        team_lead_headers = {
+            'HTTP_X_USER_ROLE': 'team_lead',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'lead',
+        }
+        for headers in (self.staff_headers, team_lead_headers):
+            res = self.client.get('/api/customer-lookup/?phone=9848012345&include_history=1', **headers)
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            self.assertTrue(res.data['found'])
+            self.assertEqual(res.data['previous_swipes_count'], 1)
+            self.assertEqual(res.data['previous_bills_count'], 1)
+            self.assertEqual(res.data['previous_c2c_count'], 1)
+            history = res.data['previous_transactions']
+            self.assertEqual(len(history), 3)
+            for item in history:
+                self.assertNotIn('profit_made', item)
+                self.assertNotIn('platform_charge', item)
+                self.assertNotIn('our_charge_rate', item)
+                self.assertIn('card_details', item)
+                for sp in item.get('swipe_splits', []):
+                    self.assertNotIn('profit', sp)
+                    self.assertNotIn('pg_charges', sp)
+            card_last4s = {c['last_4'] for c in res.data['cards']}
+            self.assertTrue({'8899', '4455', '1122', '3344'}.issubset(card_last4s))
+
+        # Admin continues to receive profit details
+        admin_res = self.client.get('/api/customer-lookup/?phone=9848012345&include_history=1', **self.admin_headers)
+        self.assertEqual(admin_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(all('profit_made' in item for item in admin_res.data['previous_transactions']))
+
 
 
 

@@ -66,6 +66,7 @@ export const resetAdminPassword = (data) => API.post('admin-password/reset/', da
 export const getMyPermissions = () => API.get('my-permissions/');
 export const getMyThemePreference = () => API.get('my-preferences/theme/');
 export const updateMyThemePreference = (preferred_theme) => API.patch('my-preferences/theme/', { preferred_theme });
+export const lookupCustomerHistory = (params) => API.get('customer-lookup/', { params });
 
 export const getTransactions = (params) => API.get('transactions/', { params });
 export const createTransaction = (data) => API.post('transactions/', data);

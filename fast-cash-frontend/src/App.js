@@ -49,9 +49,9 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges', 'games'].includes(tab);
+    return ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges', 'reports', 'games'].includes(tab);
   }
-  const staffTabs = ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts', 'games'];
+  const staffTabs = ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts', 'reports', 'games'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -950,7 +950,7 @@ export default function App() {
               reloadData={loadData} 
             />
           )}
-          {currentTab === 'reports' && userRole === 'admin' && (
+          {currentTab === 'reports' && (
             <Reports 
               transactions={branchTransactions} 
               billingTransactions={branchBillingTransactions}
