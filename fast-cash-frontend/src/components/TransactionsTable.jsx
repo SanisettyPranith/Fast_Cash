@@ -13,6 +13,7 @@ import {
   getBackdateApprovals,
   approveBackdateRequest,
   rejectBackdateRequest,
+  floorRupees,
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import { computeCashLedgerSummary } from './CashManager';
@@ -1060,6 +1061,7 @@ export default function TransactionsTable({
       Array.isArray(swipeSplits) &&
       swipeSplits.some((s) => s.cust_rate !== undefined && s.cust_rate !== null && Number(s.cust_rate) > 0);
 
+    let flooredCustAmount = 0;
     if (principal > 0 && (hasCustRate || hasPerCardRates)) {
       let totalChargeAmt = principal * (baseCustRate / 100);
       if (hasPerCardRates && multiCardExplicitCustSum !== null) {
@@ -1067,10 +1069,10 @@ export default function TransactionsTable({
         const uncoveredAmt = Math.max(0, principal - coveredAmt);
         totalChargeAmt = multiCardExplicitCustSum + uncoveredAmt * (baseCustRate / 100);
       }
-      const calcCustAmount = principal - totalChargeAmt;
-      setCustomerAmount(calcCustAmount.toFixed(2));
-      const effCustRate = principal > 0 ? (totalChargeAmt / principal) * 100 : baseCustRate;
-      const calcGrossProfit = principal * ((effCustRate - origRate) / 100);
+      flooredCustAmount = floorRupees(principal - totalChargeAmt);
+      setCustomerAmount(flooredCustAmount.toFixed(2));
+      const effectiveCustChargeAmt = principal - flooredCustAmount;
+      const calcGrossProfit = effectiveCustChargeAmt - principal * (origRate / 100);
       setGrossProfit(calcGrossProfit.toFixed(2));
     } else {
       setCustomerAmount('');
@@ -1097,15 +1099,7 @@ export default function TransactionsTable({
 
     const grossVal =
       principal > 0 && (hasCustRate || hasPerCardRates)
-        ? (() => {
-            if (hasPerCardRates && multiCardExplicitCustSum !== null) {
-              const coveredAmt = swipeSplits.reduce((acc, s) => acc + (Number(s.amount) || 0), 0);
-              const uncoveredAmt = Math.max(0, principal - coveredAmt);
-              const totalChg = multiCardExplicitCustSum + uncoveredAmt * (baseCustRate / 100);
-              return principal * ((((totalChg / principal) * 100) - origRate) / 100);
-            }
-            return principal * ((baseCustRate - origRate) / 100);
-          })()
+        ? (principal - flooredCustAmount) - principal * (origRate / 100)
         : 0;
     const calcNetProfit = grossVal - chargeDeduction;
     setProfitMade(principal > 0 ? calcNetProfit.toFixed(2) : '0.00');
@@ -1645,7 +1639,7 @@ export default function TransactionsTable({
     const multiCardMode = cardMode === 'multiple' && activeSplits.length > 0;
     const baseRate = parseFloat(customerChargesRate) || 0;
     let rateVal = baseRate;
-    let computedSourceId = customerAmount || (principalVal - (principalVal * (rateVal / 100))).toFixed(2);
+    let computedSourceId = customerAmount || floorRupees(principalVal - (principalVal * (rateVal / 100))).toFixed(2);
     if (multiCardMode && activeSplits.some((s) => Number(s.cust_rate) > 0)) {
       const chargeSum = activeSplits.reduce(
         (acc, s) => acc + ((Number(s.amount || 0) * Number(s.cust_rate ?? baseRate)) / 100),
@@ -1653,7 +1647,7 @@ export default function TransactionsTable({
       );
       if (principalVal > 0) {
         rateVal = Number(((chargeSum / principalVal) * 100).toFixed(2));
-        computedSourceId = customerAmount || Number((principalVal - chargeSum).toFixed(2)).toFixed(2);
+        computedSourceId = customerAmount || floorRupees(principalVal - chargeSum).toFixed(2);
       }
     }
     const derivedBankIssuer = multiCardMode

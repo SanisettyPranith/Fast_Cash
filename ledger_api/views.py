@@ -7,7 +7,7 @@ import math
 import base64
 import uuid
 import calendar
-from decimal import Decimal
+from decimal import Decimal, ROUND_FLOOR
 from zoneinfo import ZoneInfo
 import openpyxl
 from rest_framework import viewsets, status
@@ -147,6 +147,16 @@ def parse_decimal_safe(val):
         return Decimal(f"{f:.2f}")
     except (ValueError, TypeError):
         return Decimal('0.00')
+
+def floor_rupees(val):
+    """Round an INR amount down to whole rupees (removing paise)."""
+    try:
+        d = Decimal(str(val or 0)).quantize(Decimal('0.01'))
+    except Exception:
+        d = parse_decimal_safe(val)
+    if d <= Decimal('0.00'):
+        return Decimal('0.00')
+    return d.to_integral_value(rounding=ROUND_FLOOR).quantize(Decimal('0.01'))
 
 def parse_date_str(val):
     if isinstance(val, (datetime.date, datetime.datetime)):
@@ -895,10 +905,10 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 if has_per_split_cust_rate and total_swiped > Decimal('0.00'):
                     eff_rate = ((total_cust_charge / total_swiped) * Decimal('100')).quantize(Decimal('0.01'))
                     validated_data['rate'] = eff_rate
-                    cust_amt = max(Decimal('0.00'), (amount - total_cust_charge).quantize(Decimal('0.01')))
+                    cust_amt = floor_rupees(amount - total_cust_charge)
                     validated_data['source_id'] = str(cust_amt)
                 else:
-                    cust_amt = (amount - (amount * (rate / Decimal('100')))).quantize(Decimal('0.01'))
+                    cust_amt = floor_rupees(amount - (amount * (rate / Decimal('100'))))
                     if not validated_data.get('source_id'):
                         validated_data['source_id'] = str(cust_amt)
 
@@ -919,7 +929,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     validated_data['settled_wallet_amount'] = total_settled.quantize(Decimal('0.01'))
                 return validated_data
 
-        cust_amt = (amount - (amount * (rate / Decimal('100')))).quantize(Decimal('0.01'))
+        cust_amt = floor_rupees(amount - (amount * (rate / Decimal('100'))))
         if not validated_data.get('source_id'):
             validated_data['source_id'] = str(cust_amt)
 
@@ -928,7 +938,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
             our_rate, gateway_fee = resolve_gateway_charges(
                 gateway_name, sub_gateway_name, payment_method, amount, network=card_network, card_region=card_region
             )
-            gross_profit = amount * ((rate - our_rate) / Decimal('100'))
+            gross_profit = (amount - cust_amt) - (amount * (our_rate / Decimal('100')))
             net_profit = Decimal('0.00') if is_failed_or_rev else (gross_profit - gateway_fee).quantize(Decimal('0.01'))
             validated_data['original_charges'] = our_rate
             validated_data['platform_charge'] = gateway_fee
@@ -1002,10 +1012,10 @@ class TransactionViewSet(viewsets.ModelViewSet):
             vd['client_name'] = emp.name if (emp and emp.name) else username
         enriched = self._enrich_transaction_data(vd, role)
         enriched['created_by_role'] = role or 'staff'
-        cust_amt = parse_decimal_safe(enriched.get('source_id')) or (
+        cust_amt = parse_decimal_safe(enriched.get('source_id')) or floor_rupees(
             Decimal(str(enriched.get('amount') or 0))
             - (Decimal(str(enriched.get('amount') or 0)) * (Decimal(str(enriched.get('rate') or 0)) / Decimal('100')))
-        ).quantize(Decimal('0.01'))
+        )
         explicit_splits_provided = 'payout_splits' in self.request.data
         raw_splits = serializer.validated_data.get('payout_splits') if explicit_splits_provided else []
         tx_date = enriched.get('date') or datetime.date.today()
@@ -1121,14 +1131,14 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 # Recompute profit against existing settled net amount if only customer rate changed in Step 2
                 eff_amt = Decimal(str(merged['amount'] or 0))
                 eff_rate = Decimal(str(merged['rate'] or 0))
-                eff_cust = (eff_amt - (eff_amt * (eff_rate / Decimal('100')))).quantize(Decimal('0.01'))
+                eff_cust = floor_rupees(eff_amt - (eff_amt * (eff_rate / Decimal('100'))))
                 save_kwargs['source_id'] = str(eff_cust)
                 save_kwargs['profit_made'] = (Decimal(str(instance.settled_wallet_amount)) - eff_cust).quantize(Decimal('0.01'))
 
-        cust_amt = parse_decimal_safe(save_kwargs.get('source_id') or merged['source_id']) or (
+        cust_amt = parse_decimal_safe(save_kwargs.get('source_id') or merged['source_id']) or floor_rupees(
             Decimal(str(merged['amount'] or 0))
             - (Decimal(str(merged['amount'] or 0)) * (Decimal(str(merged['rate'] or 0)) / Decimal('100')))
-        ).quantize(Decimal('0.01'))
+        )
 
         if 'payout_splits' in req_data:
             raw_splits = serializer.validated_data.get('payout_splits')
@@ -1594,6 +1604,7 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
 
     def _sync_customer_charges_and_debt(self, billing_obj, explicit_total_charges=False):
         splits = billing_obj.swipe_splits if isinstance(billing_obj.swipe_splits, list) else []
+        mode = str(billing_obj.charges_payment_mode or '').strip().upper()
         if not explicit_total_charges:
             auto_total = sum(
                 (
@@ -1603,6 +1614,8 @@ class BillingTransactionViewSet(viewsets.ModelViewSet):
                 )
                 for s in splits if isinstance(s, dict)
             )
+            if mode != 'WEB_GATEWAY':
+                auto_total = floor_rupees(auto_total)
             billing_obj.total_customer_charges = Decimal(str(auto_total)).quantize(Decimal('0.01'))
             billing_obj.save(update_fields=['total_customer_charges'])
 
@@ -4441,7 +4454,7 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
         settlement_st = str(validated_data.get('settlement_status') or 'SETTLED').strip().upper()
         is_failed_or_rev = settlement_st in ('FAILED', 'REVERSED', 'CHARGEBACK')
 
-        payout = (principal - (principal * (rate / Decimal('100')))).quantize(Decimal('0.01'))
+        payout = floor_rupees(principal - (principal * (rate / Decimal('100'))))
         validated_data['customer_payout_amount'] = payout
 
         is_restricted = role in ('staff', 'team_lead')
@@ -4450,11 +4463,8 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
             our_rate, gateway_fee = resolve_gateway_charges(
                 gateway_name, sub_gateway_name, payment_method, principal, network=card_network
             )
-            gross_profit = principal * ((rate - our_rate) / Decimal('100'))
-            net_profit = Decimal('0.00') if is_failed_or_rev else (gross_profit - gateway_fee).quantize(Decimal('0.01'))
             validated_data['our_charge_rate'] = our_rate
             validated_data['platform_charge'] = gateway_fee
-            validated_data['profit_made'] = net_profit
             effective_our_rate = our_rate
             effective_gateway_fee = gateway_fee
         else:
@@ -4467,14 +4477,13 @@ class CardToCardPaymentViewSet(viewsets.ModelViewSet):
                 effective_gateway_fee = gateway_fee
             else:
                 effective_gateway_fee = Decimal(str(validated_data.get('platform_charge') or 0))
-            gross_profit = principal * ((rate - effective_our_rate) / Decimal('100'))
-            validated_data['profit_made'] = Decimal('0.00') if is_failed_or_rev else (gross_profit - effective_gateway_fee).quantize(Decimal('0.01'))
 
         settled = Decimal('0.00') if is_failed_or_rev else max(
             Decimal('0.00'),
             (principal - (principal * (effective_our_rate / Decimal('100'))) - effective_gateway_fee).quantize(Decimal('0.01')),
         )
         validated_data['settled_wallet_amount'] = settled
+        validated_data['profit_made'] = Decimal('0.00') if is_failed_or_rev else (settled - payout).quantize(Decimal('0.01'))
         validated_data['wallet_settled'] = not is_failed_or_rev
         if not str(validated_data.get('payout_gateway') or '').strip():
             validated_data['payout_gateway'] = str(gateway_name or '').strip().upper()

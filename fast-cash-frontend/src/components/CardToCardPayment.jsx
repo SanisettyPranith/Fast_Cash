@@ -12,6 +12,7 @@ import {
   removeLocalPendingDraft,
   setCardToCardSettlement,
   formatTimestampIST,
+  floorRupees,
 } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
@@ -189,7 +190,7 @@ export default function CardToCardPayment({
     const hasRate = rawRate !== '' && !isNaN(parseFloat(rawRate));
     if (p > 0 && hasRate) {
       const r = parseFloat(rawRate);
-      return (p - p * (r / 100)).toFixed(2);
+      return floorRupees(p - p * (r / 100)).toFixed(2);
     }
     return '';
   }, [principalAmount, customerChargeRate]);
@@ -210,7 +211,9 @@ export default function CardToCardPayment({
         fee = selectedGatewayObj.charge_type === 'percent' ? p * (v / 100) : v;
       }
     }
-    return (p * ((custR - ourR) / 100) - fee).toFixed(2);
+    const custPayout = floorRupees(p - p * (custR / 100));
+    const settled = p - p * (ourR / 100) - fee;
+    return (settled - custPayout).toFixed(2);
   }, [principalAmount, customerChargeRate, ourChargeRate, selectedGatewayObj, paymentMethod]);
 
   const totalDraftSplitsPaid = useMemo(

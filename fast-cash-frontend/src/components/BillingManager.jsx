@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
-import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement, formatTimestampIST } from '../api';
+import { API_BASE_URL, getGatewayWallets, getBankAccounts, setBillingSettlement, formatTimestampIST, floorRupees } from '../api';
 import GatewayWalletProfitGrid from './GatewayWalletProfitGrid';
 import BackdatePermissionBanner from './BackdatePermissionBanner';
 import BankSelectWithAdd from './BankSelectWithAdd';
@@ -2534,10 +2534,15 @@ function EditBillingModal({
       Math.abs(existing - (initialSwipeChargeSum + initialRemainingSwipeSum)) <= 0.05
     );
   });
+  const initialIsWithCharges =
+    (item.swipe_splits || []).some((s) => isWithChargesSwipe(s)) ||
+    String(item.charges_payment_mode || '').toUpperCase() === 'WEB_GATEWAY';
   const [totalCustomerCharges, setTotalCustomerCharges] = useState(() => {
     const existing = Number(item.total_customer_charges || 0);
     if (existing > 0) return existing.toFixed(2);
-    if (initialSwipeChargeSum > 0) return initialSwipeChargeSum.toFixed(2);
+    if (initialSwipeChargeSum > 0) {
+      return (initialIsWithCharges ? initialSwipeChargeSum : floorRupees(initialSwipeChargeSum)).toFixed(2);
+    }
     return '';
   });
   const [chargesPaymentMode, setChargesPaymentMode] = useState(() => {
@@ -2569,7 +2574,9 @@ function EditBillingModal({
     }
     const existing = Number(item.total_customer_charges || 0);
     if (existing > 0) return existing.toFixed(2);
-    if (initialSwipeChargeSum > 0) return initialSwipeChargeSum.toFixed(2);
+    if (initialSwipeChargeSum > 0) {
+      return (initialIsWithCharges ? initialSwipeChargeSum : floorRupees(initialSwipeChargeSum)).toFixed(2);
+    }
     return '';
   });
   const [chargeInputCustomized, setChargeInputCustomized] = useState(() => {
@@ -2669,7 +2676,7 @@ function EditBillingModal({
   }, [swipeMode, includePendingSwipe, remainingSwipe]);
 
   const recommendedTotalCharges = useMemo(() => {
-    return Number((autoCustomerCharges + effectivePendingSwipe).toFixed(2));
+    return floorRupees(autoCustomerCharges + effectivePendingSwipe);
   }, [autoCustomerCharges, effectivePendingSwipe]);
 
   const effectiveWithChargesTotal = useMemo(() => {
@@ -2827,7 +2834,7 @@ function EditBillingModal({
         setChargesPaymentMode('CASH');
       }
       setNewSwipeAmount('');
-      const nextTotal = Number((autoCustomerCharges + (includePendingSwipe ? remainingSwipe : 0)).toFixed(2));
+      const nextTotal = floorRupees(autoCustomerCharges + (includePendingSwipe ? remainingSwipe : 0));
       setTotalCustomerCharges(nextTotal > 0 ? nextTotal.toFixed(2) : '');
       setChargesSplits([]);
       setChargeInputCustomized(false);
@@ -2839,7 +2846,7 @@ function EditBillingModal({
     setIncludePendingSwipe(checked);
     setError('');
     const nextPending = checked ? Number(remainingSwipe.toFixed(2)) : 0;
-    const nextTotal = Number((autoCustomerCharges + nextPending).toFixed(2));
+    const nextTotal = floorRupees(autoCustomerCharges + nextPending);
     setTotalCustomerCharges(nextTotal > 0 ? nextTotal.toFixed(2) : '');
     setChargesSplits([]);
     setChargeInputCustomized(false);
@@ -3132,7 +3139,9 @@ function EditBillingModal({
     const nextRemainingSwipe = Math.max(0, (parseFloat(totalBill) || 0) - nextSwipedPrincipal);
     const nextKeepPending = !isWithCharges && includePendingSwipe && nextRemainingSwipe > 0.01;
     const nextPendingAdd = nextKeepPending ? Number(nextRemainingSwipe.toFixed(2)) : 0;
-    const nextTotalToCollect = Number((nextAutoCharges + nextPendingAdd).toFixed(2));
+    const nextTotalToCollect = isWithCharges
+      ? Number((nextAutoCharges + nextPendingAdd).toFixed(2))
+      : floorRupees(nextAutoCharges + nextPendingAdd);
     const nextChargesMode = isWithCharges ? 'WEB_GATEWAY' : chargesPaymentMode;
     setSwipeSplits(updated);
     if (!isWithCharges && includePendingSwipe && nextRemainingSwipe <= 0.01) {
@@ -3175,7 +3184,9 @@ function EditBillingModal({
     const nextRemainingSwipe = Math.max(0, (parseFloat(totalBill) || 0) - nextSwipedPrincipal);
     const nextPendingAdd =
       swipeMode === 'WITHOUT_CHARGES' && includePendingSwipe ? Number(nextRemainingSwipe.toFixed(2)) : 0;
-    const nextTotalToCollect = Number((nextAutoCharges + nextPendingAdd).toFixed(2));
+    const nextTotalToCollect = swipeMode === 'WITH_CHARGES'
+      ? Number((nextAutoCharges + nextPendingAdd).toFixed(2))
+      : floorRupees(nextAutoCharges + nextPendingAdd);
     setSwipeSplits(updated);
     setTotalCustomerCharges(nextTotalToCollect > 0 ? nextTotalToCollect.toFixed(2) : '');
 

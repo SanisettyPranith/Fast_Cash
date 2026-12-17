@@ -311,4 +311,10 @@ export const exportRowsToExcelXML = (filename, sheets) => {
   downloadBlobFile(blob, filename);
 };
 
+export const floorRupees = (val) => {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.floor(Number(num.toFixed(2)));
+};
+
 export default API;

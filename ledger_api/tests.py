@@ -3451,6 +3451,58 @@ class TenPointChecklistBackendTests(TestCase):
         self.assertEqual(admin_res.status_code, status.HTTP_200_OK)
         self.assertTrue(all('profit_made' in item for item in admin_res.data['previous_transactions']))
 
+    def test_floor_rupees_removes_paise_for_swipe_c2c_and_billing_charges(self):
+        # 1. Credit Swipe: 50,000 @ 0.86% -> 49,570.00; 49,567 @ 1.53% -> 48,808.62 -> floored to 48,808.00
+        sw_res = self.client.post('/api/transactions/', {
+            'branch': 'Vijayawada',
+            'client_name': 'Nithin',
+            'customer_name': 'Floor Swipe Cust',
+            'payment_mode': 'N1 PAY',
+            'amount': '49567.00',
+            'rate': '1.53',
+            'original_charges': '1.00',
+            'platform_charge': '0.00',
+            'date': datetime.date.today().isoformat(),
+        }, format='json', **self.admin_headers)
+        self.assertEqual(sw_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(sw_res.data['source_id'], '48808.00')
+
+        # 2. Card-to-Card: 49,567 @ 1.53% -> 48,808.62 -> floored to 48,808.00
+        c2c_res = self.client.post('/api/card-to-card/', {
+            'branch': 'Vijayawada',
+            'staff_name': 'Nithin',
+            'customer_name': 'Floor C2C Cust',
+            'customer_phone': '9876543210',
+            'source_card_bank': 'HDFC',
+            'source_card_last4': '1111',
+            'target_card_bank': 'ICICI',
+            'target_card_last4': '2222',
+            'gateway': 'N1 PAY',
+            'principal_amount': '49567.00',
+            'customer_charge_rate': '1.53',
+            'our_charge_rate': '1.00',
+            'platform_charge': '0.00',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(c2c_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(c2c_res.data['customer_payout_amount'], '48808.00')
+        self.assertEqual(c2c_res.data['pending_customer_payout'], '0.00')
+
+        # 3. Billing Customer Charges (Cash / Central QR): 99,995 @ 2.5% = 2,499.88 -> floored to 2,499.00
+        bill_res = self.client.post('/api/billing/', {
+            'branch': 'Vijayawada',
+            'date': str(datetime.date.today()),
+            'employee_name': 'Nithin',
+            'customer_name': 'Floor Bill Cust',
+            'customer_phone': '9876543211',
+            'total_bill_amount': '99995.00',
+            'swipe_splits': [
+                {'id': 1, 'gateway': 'N1 PAY', 'sub_gateway': 'QR', 'amount': 99995, 'cust_rate': 2.5},
+            ],
+            'charges_payment_mode': 'CENTRAL_QR',
+        }, format='json', **self.admin_headers)
+        self.assertEqual(bill_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(bill_res.data['total_customer_charges'], '2499.00')
+
 
 
 

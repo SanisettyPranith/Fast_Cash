@@ -1515,8 +1515,8 @@ test("Card Swipe Modal: Customer Amount is copiable with copy button and Date is
   fireEvent.change(principalInput, { target: { value: '99999' } });
   fireEvent.change(custRateInput, { target: { value: '2.4' } });
 
-  // 99999 - (99999 * 2.4 / 100) = 97599.024 -> 97599.02
-  expect(screen.getByDisplayValue('₹ 97599.02')).toBeInTheDocument();
+  // 99999 - (99999 * 2.4 / 100) = 97599.024 -> floored to 97599.00 (paise removed)
+  expect(screen.getByDisplayValue('₹ 97599.00')).toBeInTheDocument();
 
   // Verify dedicated Copy Amount button exists and triggers copy feedback
   const copyBtn = screen.getByRole('button', { name: /Copy Amount/i });
@@ -5240,31 +5240,31 @@ test('BillingManager Section 3 shows selectable Pending Swipe card, adds pending
 
     fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
 
-    // Initially unchecked: Total Charges = 1741.71 + 1399.78 = 3141.49; Pending Swipe card shows ₹22.00
-    expect(screen.getByText(/Take From Customer: ₹3,141\.49/i)).toBeInTheDocument();
+    // Initially unchecked: Total Charges = floor(1741.71 + 1399.78) = 3141.00; Pending Swipe card shows ₹22.00
+    expect(screen.getByText(/Take From Customer: ₹3,141\.00/i)).toBeInTheDocument();
     const pendingCard = screen.getByTestId('pending-swipe-collect-card');
     expect(pendingCard).toHaveTextContent('₹22.00');
     const pendingCheckbox = screen.getByLabelText(/Include Pending Swipe Amount/i);
     expect(pendingCheckbox).not.toBeChecked();
 
-    // Check Pending Swipe box -> adds ₹22.00 => 3163.49
+    // Check Pending Swipe box -> adds ₹22.00 => floor(3163.49) = 3163.00
     fireEvent.click(pendingCheckbox);
     expect(pendingCheckbox).toBeChecked();
-    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3163.49');
-    expect(screen.getByText(/Take From Customer: ₹3,163\.49/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3163.00');
+    expect(screen.getByText(/Take From Customer: ₹3,163\.00/i)).toBeInTheDocument();
 
-    // Swipe ₹10.00 at 2.00% (= ₹0.20 charge) -> pending ₹22.00 drops to ₹12.00 => 3141.69 + 12.00 = 3153.69
+    // Swipe ₹10.00 at 2.00% (= ₹0.20 charge) -> pending ₹22.00 drops to ₹12.00 => floor(3141.69 + 12.00) = 3153.00
     const swipeAmtInput = screen.getByPlaceholderText(/Max ₹22\.00/i);
     fireEvent.change(swipeAmtInput, { target: { value: '10' } });
     fireEvent.click(screen.getByRole('button', { name: /\+ Add Swipe Split/i }));
 
-    await waitFor(() => expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3153.69'));
+    await waitFor(() => expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3153.00'));
     expect(screen.getByTestId('pending-swipe-collect-card')).toHaveTextContent('₹12.00');
-    expect(screen.getByText(/Take From Customer: ₹3,153\.69/i)).toBeInTheDocument();
+    expect(screen.getByText(/Take From Customer: ₹3,153\.00/i)).toBeInTheDocument();
 
-    // Unchecking removes the ₹12.00 pending amount back out => 3141.69
+    // Unchecking removes the ₹12.00 pending amount back out => floor(3141.69) = 3141.00
     fireEvent.click(screen.getByLabelText(/Include Pending Swipe Amount/i));
-    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3141.69');
+    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('3141.00');
   } finally {
     patchSpy.mockRestore();
   }
@@ -5318,7 +5318,7 @@ test('BillingManager Save persists include_pending_swipe and clears Left to Swip
 
     fireEvent.click(screen.getByRole('button', { name: /Edit \/ Splits/i }));
     fireEvent.click(screen.getByLabelText(/Include Pending Swipe Amount/i));
-    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('2799.88');
+    expect(screen.getByLabelText(/^Total Charges$/i).value).toBe('2799.00');
 
     fireEvent.click(screen.getByRole('button', { name: /Save & Update Billing Case/i }));
     await waitFor(() => {
@@ -5327,11 +5327,11 @@ test('BillingManager Save persists include_pending_swipe and clears Left to Swip
       );
       expect(saveCall).toBeDefined();
       expect(saveCall[1].include_pending_swipe).toBe(true);
-      expect(saveCall[1].total_customer_charges).toBe(2799.88);
+      expect(saveCall[1].total_customer_charges).toBe(2799);
     });
 
     // After reload with include_pending_swipe=true, Left to Swipe is cleared in BillingManager and PendingTransactions
-    const savedBill = { ...baseBill, total_customer_charges: '2799.88', include_pending_swipe: true };
+    const savedBill = { ...baseBill, total_customer_charges: '2799.00', include_pending_swipe: true };
     rerender(
       <>
         <BillingManager
@@ -6732,6 +6732,37 @@ test('TransactionsTable displays default quick date range buttons (Today, Last 7
 
   fireEvent.click(screen.getByRole('button', { name: 'All Dates' }));
   expect(screen.getByText('Older Cust')).toBeInTheDocument();
+});
+
+test('TransactionsTable and CardToCardPayment floor customer payout to remove paise', () => {
+  const { unmount } = render(
+    <TransactionsTable
+      transactions={[]}
+      currentSheet="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+
+  fireEvent.click(screen.getByText(/\+ New Swipe Entry/i));
+  // 50000 - (50000 * 0.86428 / 100) = 49567.86 -> floored to 49567.00
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 99999/i), { target: { value: '50000' } });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1\.50/i), { target: { value: '0.86428' } });
+  expect(screen.getByDisplayValue('₹ 49567.00')).toBeInTheDocument();
+  unmount();
+
+  render(
+    <CardToCardPayment
+      cardToCardPayments={[]}
+      activeBranch="Vijayawada"
+      role="admin"
+      reloadData={jest.fn()}
+    />
+  );
+  fireEvent.click(screen.getByRole('button', { name: /\+ New Card to Card Payment/i }));
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 50000/i), { target: { value: '50000' } });
+  fireEvent.change(screen.getByPlaceholderText(/e\.g\. 2\.50/i), { target: { value: '0.86428' } });
+  expect(screen.getByDisplayValue('₹ 49567.00')).toBeInTheDocument();
 });
 
 
