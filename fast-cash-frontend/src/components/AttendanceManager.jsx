@@ -63,6 +63,8 @@ export default function AttendanceManager({
 
   const [selectedMonth, setSelectedMonth] = useState(defaultMonth);
   const [historyDateFilter, setHistoryDateFilter] = useState('');
+  const [historyEmployeeFilter, setHistoryEmployeeFilter] = useState('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState('');
   const [records, setRecords] = useState([]);
   const [branchSummaries, setBranchSummaries] = useState([]);
   const [branchConfigs, setBranchConfigs] = useState([]);
@@ -143,10 +145,64 @@ export default function AttendanceManager({
     return null;
   }, [directory, currentUser, userProfile]);
 
+  const branchEmployees = useMemo(() => {
+    return (directory || []).filter(
+      (d) => String(d.category || '').trim().toLowerCase() !== 'admin'
+    );
+  }, [directory]);
+
+  const historyEmployeeOptions = useMemo(() => {
+    const byKey = new Map();
+    (branchEmployees || []).forEach((emp) => {
+      if (!emp || !emp.name) return;
+      const key = String(emp.id ?? emp.name.trim().toLowerCase());
+      byKey.set(key, { id: String(emp.id ?? ''), name: emp.name.trim() });
+    });
+    (records || []).forEach((r) => {
+      const name = String(r.employee_name || '').trim();
+      if (!name) return;
+      const key = String(r.employee ?? name.toLowerCase());
+      if (!byKey.has(key)) {
+        byKey.set(key, { id: String(r.employee ?? ''), name });
+      }
+    });
+    return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [branchEmployees, records]);
+
   const filteredRecords = useMemo(() => {
-    if (!historyDateFilter) return records;
-    return (records || []).filter((r) => String(r.date || '').slice(0, 10) === historyDateFilter);
-  }, [records, historyDateFilter]);
+    return (records || []).filter((r) => {
+      if (historyDateFilter && String(r.date || '').slice(0, 10) !== historyDateFilter) {
+        return false;
+      }
+      if (historyEmployeeFilter) {
+        const recEmpId = r.employee !== undefined && r.employee !== null ? String(r.employee) : '';
+        const recEmpName = String(r.employee_name || '').trim().toLowerCase();
+        const sel = historyEmployeeFilter.trim();
+        if (recEmpId && recEmpId === sel) {
+          // matched by employee ID
+        } else if (recEmpName !== sel.toLowerCase()) {
+          return false;
+        }
+      }
+      if (historyStatusFilter) {
+        const st = String(r.status || '').toUpperCase();
+        if (historyStatusFilter === 'PAID_LEAVE') {
+          if (st !== 'PAID_LEAVE' && st !== 'WEEK_OFF' && st !== 'HOLIDAY') return false;
+        } else if (st !== historyStatusFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [records, historyDateFilter, historyEmployeeFilter, historyStatusFilter]);
+
+  const selectedHistoryEmpLabel = useMemo(() => {
+    if (!historyEmployeeFilter) return '';
+    const match = historyEmployeeOptions.find(
+      (opt) => (opt.id && opt.id === historyEmployeeFilter) || opt.name === historyEmployeeFilter
+    );
+    return match ? match.name : historyEmployeeFilter;
+  }, [historyEmployeeFilter, historyEmployeeOptions]);
 
   const attendanceBreakdown = useMemo(() => {
     let present = 0;
@@ -162,12 +218,6 @@ export default function AttendanceManager({
     });
     return { present, halfDay, paidLeave, absent, total: (filteredRecords || []).length };
   }, [filteredRecords]);
-
-  const branchEmployees = useMemo(() => {
-    return (directory || []).filter(
-      (d) => String(d.category || '').trim().toLowerCase() !== 'admin'
-    );
-  }, [directory]);
 
   const activeConfig = useMemo(() => {
     return (branchConfigs || []).find(
@@ -1247,6 +1297,14 @@ export default function AttendanceManager({
               <span className="text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full">
                 Absent: {attendanceBreakdown.absent}
               </span>
+              <span className="text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-full">
+                Total Days: {attendanceBreakdown.total}
+              </span>
+              {selectedHistoryEmpLabel && (
+                <span className="text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-full">
+                  {selectedHistoryEmpLabel} &bull; {selectedMonth}
+                </span>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1263,6 +1321,45 @@ export default function AttendanceManager({
                 className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
               />
             </div>
+            {isAdmin && (
+              <div className="flex items-center gap-1.5">
+                <label className="text-[11px] font-bold text-slate-600 uppercase">Employee</label>
+                <select
+                  aria-label="Filter Attendance Employee"
+                  value={historyEmployeeFilter}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setHistoryEmployeeFilter(val);
+                    if (val && /^\d+$/.test(val)) {
+                      setInspectEmpId(val);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white min-w-[140px]"
+                >
+                  <option value="">All Employees</option>
+                  {historyEmployeeOptions.map((opt) => (
+                    <option key={opt.id || opt.name} value={opt.id || opt.name}>
+                      {opt.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="flex items-center gap-1.5">
+              <label className="text-[11px] font-bold text-slate-600 uppercase">Status</label>
+              <select
+                aria-label="Filter Attendance Status"
+                value={historyStatusFilter}
+                onChange={(e) => setHistoryStatusFilter(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
+              >
+                <option value="">All Status</option>
+                <option value="PRESENT">Present</option>
+                <option value="ABSENT">Absent</option>
+                <option value="HALF_DAY">Half Day</option>
+                <option value="PAID_LEAVE">Paid Leave / Off</option>
+              </select>
+            </div>
             <div className="flex items-center gap-1.5">
               <label className="text-[11px] font-bold text-slate-600 uppercase">Date</label>
               <input
@@ -1272,16 +1369,20 @@ export default function AttendanceManager({
                 onChange={(e) => setHistoryDateFilter(e.target.value)}
                 className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
               />
-              {historyDateFilter && (
-                <button
-                  type="button"
-                  onClick={() => setHistoryDateFilter('')}
-                  className="px-2 py-1 text-[11px] font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-md cursor-pointer"
-                >
-                  Clear
-                </button>
-              )}
             </div>
+            {(historyDateFilter || historyEmployeeFilter || historyStatusFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryDateFilter('');
+                  setHistoryEmployeeFilter('');
+                  setHistoryStatusFilter('');
+                }}
+                className="px-2.5 py-1.5 text-[11px] font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg cursor-pointer"
+              >
+                Clear Filters
+              </button>
+            )}
             <span className="text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg">
               {filteredRecords.length} {filteredRecords.length === 1 ? 'Record' : 'Records'}
             </span>
@@ -1408,7 +1509,10 @@ export default function AttendanceManager({
               ) : (
                 <tr>
                   <td colSpan={isAdmin ? 7 : 6} className="p-8 text-center text-slate-400">
-                    No attendance records found for {selectedMonth}.
+                    No attendance records found
+                    {selectedHistoryEmpLabel ? ` for ${selectedHistoryEmpLabel}` : ''}
+                    {historyStatusFilter ? ` with status ${STATUS_LABELS[historyStatusFilter] || historyStatusFilter}` : ''}
+                    {historyDateFilter ? ` on ${historyDateFilter}` : ` for ${selectedMonth}`}.
                   </td>
                 </tr>
               )}

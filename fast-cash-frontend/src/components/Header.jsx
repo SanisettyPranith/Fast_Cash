@@ -57,8 +57,9 @@ export default function Header({
   const [showInactivityModal, setShowInactivityModal] = useState(false);
   const [inactivityAlerts, setInactivityAlerts] = useState([]);
   const [activeAlertCount, setActiveAlertCount] = useState(0);
+  const [shiftEnded, setShiftEnded] = useState(false);
   const [inactivityCfg, setInactivityCfg] = useState({
-    threshold_minutes: 180,
+    threshold_minutes: 210,
     work_start_hour: 9,
     work_end_hour: 21,
   });
@@ -75,6 +76,7 @@ export default function Header({
       if (res?.data) {
         setInactivityAlerts(Array.isArray(res.data.alerts) ? res.data.alerts : []);
         setActiveAlertCount(Number(res.data.active_count || 0));
+        setShiftEnded(Boolean(res.data.shift_ended));
         if (res.data.config) setInactivityCfg(res.data.config);
       }
     } catch {
@@ -96,7 +98,7 @@ export default function Header({
     setInactivityFeedback('');
     try {
       const res = await updateInactivityConfig({
-        threshold_minutes: Number(inactivityCfg.threshold_minutes || 180),
+        threshold_minutes: Number(inactivityCfg.threshold_minutes || 210),
         work_start_hour: Number(inactivityCfg.work_start_hour ?? 9),
         work_end_hour: Number(inactivityCfg.work_end_hour ?? 21),
       });
@@ -382,7 +384,7 @@ export default function Header({
             <div>
               <h4 className="text-base font-extrabold text-slate-900">Employee Inactivity Monitor</h4>
               <p className="text-xs text-slate-500">
-                Alerts when staff or team leads have no recorded work during active shift hours.
+                Shows &ldquo;Absent&rdquo; when attendance is not marked today, and flags idle staff after the configured window post check-in. Alerts clear automatically at shift end.
               </p>
             </div>
             <button
@@ -400,7 +402,7 @@ export default function Header({
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">Inactivity Window</label>
                   <select
-                    value={String(inactivityCfg.threshold_minutes || 180)}
+                    value={String(inactivityCfg.threshold_minutes || 210)}
                     onChange={(e) => setInactivityCfg((p) => ({ ...p, threshold_minutes: Number(e.target.value) }))}
                     className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
                   >
@@ -456,59 +458,96 @@ export default function Header({
             <div className="space-y-2">
               {inactivityAlerts.length === 0 ? (
                 <div className="text-center py-8 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
-                  No inactive employees beyond {Math.round(Number(inactivityCfg.threshold_minutes || 180) / 60 * 10) / 10} hours right now.
+                  {shiftEnded
+                    ? "Shift has ended — today's idle and absent alerts have been cleared."
+                    : `No absent or idle employees beyond ${Math.round(Number(inactivityCfg.threshold_minutes || 210) / 60 * 10) / 10} hours after check-in right now.`}
                 </div>
               ) : (
-                inactivityAlerts.map((al) => (
-                  <div
-                    key={al.id}
-                    className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border ${
-                      al.status === 'ACTIVE'
-                        ? 'bg-rose-50/70 border-rose-200'
-                        : 'bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-slate-900">{al.employee_name}</span>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
-                          {al.employee_role}
-                        </span>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
-                          {al.branch}
-                        </span>
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                            al.status === 'ACTIVE'
-                              ? 'bg-rose-600 text-white'
-                              : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          {al.status}
-                        </span>
+                inactivityAlerts.map((al) => {
+                  const isAbsent =
+                    al.alert_type === 'ABSENT' ||
+                    String(al.episode_key || '').endsWith(':ABSENT');
+                  const displayTitle =
+                    al.display_title ||
+                    (isAbsent ? `${al.employee_name} Absent` : al.employee_name);
+                  return (
+                    <div
+                      key={al.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border ${
+                        al.status === 'ACTIVE'
+                          ? 'bg-rose-50/70 border-rose-200'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900">{displayTitle}</span>
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                            {al.employee_role}
+                          </span>
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                            {al.branch}
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                              al.status === 'ACTIVE'
+                                ? 'bg-rose-600 text-white'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            {al.status === 'ACTIVE' ? (isAbsent ? 'ABSENT' : 'IDLE') : al.status}
+                          </span>
+                        </div>
+                        {isAbsent ? (
+                          <p className="text-xs text-slate-600">
+                            <span className="font-semibold text-rose-700">Attendance not marked today</span>
+                            {al.last_activity_at && (
+                              <>
+                                {' '}&bull; Last Activity:{' '}
+                                <span className="font-mono font-semibold text-slate-800">
+                                  {formatTimestampIST(al.last_activity_at)}
+                                </span>
+                                {Number(al.idle_minutes || 0) > 0 && (
+                                  <>
+                                    {' '}&bull;{' '}
+                                    <span className="font-bold text-rose-700">
+                                      {formatIdleDuration(al.idle_minutes)}
+                                    </span>
+                                  </>
+                                )}
+                              </>
+                            )}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-slate-600">
+                            Checked in / Last Activity:{' '}
+                            <span className="font-mono font-semibold text-slate-800">
+                              {formatTimestampIST(al.last_activity_at)}
+                            </span>
+                            {' '}&bull;{' '}
+                            <span className="font-bold text-rose-700">
+                              {formatIdleDuration(al.idle_minutes)}
+                            </span>
+                          </p>
+                        )}
+                        {al.acknowledged_by && (
+                          <p className="text-[11px] text-slate-500">
+                            Acknowledged by {al.acknowledged_by} at {formatTimestampIST(al.acknowledged_at)}
+                          </p>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-600">
-                        Last Activity: <span className="font-mono font-semibold text-slate-800">{formatTimestampIST(al.last_activity_at)}</span>
-                        {' '}&bull;{' '}
-                        <span className="font-bold text-rose-700">{formatIdleDuration(al.idle_minutes)}</span>
-                      </p>
-                      {al.acknowledged_by && (
-                        <p className="text-[11px] text-slate-500">
-                          Acknowledged by {al.acknowledged_by} at {formatTimestampIST(al.acknowledged_at)}
-                        </p>
+                      {al.status === 'ACTIVE' && (
+                        <button
+                          type="button"
+                          onClick={() => handleAcknowledgeAlert(al.id)}
+                          className="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 rounded-lg text-xs font-bold cursor-pointer"
+                        >
+                          Acknowledge
+                        </button>
                       )}
                     </div>
-                    {al.status === 'ACTIVE' && (
-                      <button
-                        type="button"
-                        onClick={() => handleAcknowledgeAlert(al.id)}
-                        className="px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 rounded-lg text-xs font-bold cursor-pointer"
-                      >
-                        Acknowledge
-                      </button>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

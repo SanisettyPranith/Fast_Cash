@@ -3168,6 +3168,12 @@ def finalize_completed_day_attendance(branch_filter='', year=None, month=None, t
             if created:
                 absent_marked += 1
 
+    if include_today or (target_date is not None and target_date == today_ist):
+        alert_qs = InactivityAlert.objects.filter(status__in=['ACTIVE', 'ACKNOWLEDGED'])
+        if branch_filter and str(branch_filter).upper() != 'ALL':
+            alert_qs = alert_qs.filter(branch__iexact=branch_filter)
+        alert_qs.update(status='RESOLVED', updated_at=timezone.now())
+
     return {'absent_marked': absent_marked, 'auto_checked_out': auto_checked_out}
 
 
@@ -3381,7 +3387,13 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
         if meta['selfie_file']:
             record.selfie_photo = meta['selfie_file']
             record.save(update_fields=['selfie_photo'])
-        touch_employee_activity(role, emp.username or emp.name, record.check_in_time)
+        if emp:
+            emp.last_activity_at = record.check_in_time or timezone.now()
+            emp.save(update_fields=['last_activity_at'])
+            InactivityAlert.objects.filter(
+                employee=emp,
+                status__in=['ACTIVE', 'ACKNOWLEDGED'],
+            ).update(status='RESOLVED', updated_at=timezone.now())
 
         return Response(
             AttendanceRecordSerializer(record, context={'request': request}).data,
@@ -3429,7 +3441,13 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
         if meta['selfie_file']:
             record.check_out_selfie_photo = meta['selfie_file']
         record.save()
-        touch_employee_activity(role, emp.username or emp.name, record.check_out_time)
+        if emp:
+            emp.last_activity_at = record.check_out_time or timezone.now()
+            emp.save(update_fields=['last_activity_at'])
+            InactivityAlert.objects.filter(
+                employee=emp,
+                status__in=['ACTIVE', 'ACKNOWLEDGED'],
+            ).update(status='RESOLVED', updated_at=timezone.now())
 
         return Response(
             AttendanceRecordSerializer(record, context={'request': request}).data,
@@ -3471,6 +3489,17 @@ class AttendanceRecordViewSet(viewsets.ModelViewSet):
             date=target_date,
             defaults=defaults,
         )
+        ist = ZoneInfo('Asia/Kolkata')
+        today_ist = timezone.now().astimezone(ist).date()
+        if target_date == today_ist:
+            if raw_status in ('PRESENT', 'HALF_DAY', 'HOLIDAY', 'WEEK_OFF'):
+                InactivityAlert.objects.filter(
+                    employee=emp,
+                    status__in=['ACTIVE', 'ACKNOWLEDGED'],
+                ).update(status='RESOLVED', updated_at=timezone.now())
+            if raw_status in ('PRESENT', 'HALF_DAY'):
+                emp.last_activity_at = record.check_in_time or timezone.now()
+                emp.save(update_fields=['last_activity_at'])
         return Response(
             AttendanceRecordSerializer(record, context={'request': request}).data,
             status=status.HTTP_200_OK,
@@ -6395,7 +6424,7 @@ def _get_inactivity_config(branch='ALL'):
     cfg, _ = InactivityConfig.objects.get_or_create(
         branch=branch or 'ALL',
         defaults={
-            'threshold_minutes': 180,
+            'threshold_minutes': 210,
             'work_start_hour': 9,
             'work_end_hour': 21,
         },
@@ -6403,38 +6432,104 @@ def _get_inactivity_config(branch='ALL'):
     return cfg
 
 
+def _resolve_stale_inactivity_alerts(today_date, ist, clear_all_open=False, branch_filter=''):
+    now_dt = timezone.now()
+    open_qs = InactivityAlert.objects.filter(status__in=['ACTIVE', 'ACKNOWLEDGED'])
+    if branch_filter and str(branch_filter).upper() != 'ALL':
+        open_qs = open_qs.filter(branch__iexact=branch_filter)
+    if clear_all_open:
+        open_qs.update(status='RESOLVED', updated_at=now_dt)
+        return
+    day_start = datetime.datetime(today_date.year, today_date.month, today_date.day, 0, 0, 0, tzinfo=ist)
+    open_qs.filter(created_at__lt=day_start).update(status='RESOLVED', updated_at=now_dt)
+
+
 def _evaluate_inactivity_alerts(branch_filter='', force_evaluate=False):
     cfg = _get_inactivity_config('ALL')
     ist = ZoneInfo('Asia/Kolkata')
     now_dt = timezone.now()
     local_now = now_dt.astimezone(ist)
+    today_date = local_now.date()
     in_work_window = (cfg.work_start_hour <= local_now.hour < cfg.work_end_hour)
+
+    # Clear alerts from previous days; when shift/day has ended, clear today's open alerts too
     if not force_evaluate and not in_work_window:
+        _resolve_stale_inactivity_alerts(today_date, ist, clear_all_open=True, branch_filter=branch_filter)
         return cfg
 
-    threshold_mins = max(15, int(cfg.threshold_minutes or 180))
+    _resolve_stale_inactivity_alerts(today_date, ist, clear_all_open=False, branch_filter=branch_filter)
+
+    threshold_mins = max(15, int(cfg.threshold_minutes or 210))
     emps = Directory.objects.filter(is_active=True).exclude(category__iexact='Admin')
     if branch_filter and branch_filter.upper() != 'ALL':
         emps = emps.filter(branch__iexact=branch_filter)
 
-    today_date = local_now.date()
-    day_start = local_now.replace(hour=min(23, max(0, int(cfg.work_start_hour or 9))), minute=0, second=0, microsecond=0)
-
     for emp in emps:
         today_att = AttendanceRecord.objects.filter(employee=emp, date=today_date).first()
-        ref_ts = None
-        episode_key = ''
+
+        # If employee is on Holiday / Week Off, or has already checked out for the day, clear alerts
+        if today_att and (
+            today_att.status in ('HOLIDAY', 'WEEK_OFF')
+            or today_att.check_out_time is not None
+        ):
+            InactivityAlert.objects.filter(
+                employee=emp,
+                status__in=['ACTIVE', 'ACKNOWLEDGED'],
+            ).update(status='RESOLVED', updated_at=now_dt)
+            continue
+
+        # Case 1: Attendance NOT marked today (or explicitly marked ABSENT) -> "<Name> Absent" alert
+        if not today_att or today_att.status == 'ABSENT':
+            recent_act = None
+            idle_minutes = 0
+            if emp.last_activity_at:
+                local_act = emp.last_activity_at.astimezone(ist)
+                age_hours = (now_dt - emp.last_activity_at).total_seconds() / 3600.0
+                if local_act.date() == today_date or (force_evaluate and age_hours <= 18):
+                    recent_act = emp.last_activity_at
+                    idle_minutes = int(max(0, (now_dt - recent_act).total_seconds() // 60))
+
+            episode_key = f"{emp.id}:{today_date.isoformat()}:ABSENT"
+            alert, created = InactivityAlert.objects.get_or_create(
+                episode_key=episode_key,
+                defaults={
+                    'employee': emp,
+                    'branch': emp.branch or 'Vijayawada',
+                    'last_activity_at': recent_act,
+                    'idle_minutes': idle_minutes,
+                    'threshold_minutes': threshold_mins,
+                    'status': 'ACTIVE',
+                },
+            )
+            if not created and alert.status == 'ACTIVE':
+                fields_to_update = []
+                if alert.last_activity_at != recent_act:
+                    alert.last_activity_at = recent_act
+                    fields_to_update.append('last_activity_at')
+                if alert.idle_minutes != idle_minutes:
+                    alert.idle_minutes = idle_minutes
+                    fields_to_update.append('idle_minutes')
+                if alert.threshold_minutes != threshold_mins:
+                    alert.threshold_minutes = threshold_mins
+                    fields_to_update.append('threshold_minutes')
+                if fields_to_update:
+                    fields_to_update.append('updated_at')
+                    alert.save(update_fields=fields_to_update)
+            continue
+
+        # Case 2: Employee IS Present / Half Day today -> clear any old ABSENT alert for today
+        InactivityAlert.objects.filter(
+            employee=emp,
+            episode_key=f"{emp.id}:{today_date.isoformat()}:ABSENT",
+            status__in=['ACTIVE', 'ACKNOWLEDGED'],
+        ).update(status='RESOLVED', updated_at=now_dt)
+
+        # Count inactivity strictly from check-in (present) time or later activity today
+        ref_ts = today_att.check_in_time
         if emp.last_activity_at:
             local_act = emp.last_activity_at.astimezone(ist)
-            if local_act.date() == today_date or force_evaluate:
+            if local_act.date() == today_date and (ref_ts is None or emp.last_activity_at >= ref_ts):
                 ref_ts = emp.last_activity_at
-                episode_key = f"{emp.id}:{ref_ts.isoformat()}"
-            elif local_now >= day_start:
-                ref_ts = day_start
-                episode_key = f"{emp.id}:{today_date.isoformat()}:SHIFT_START"
-        elif today_att and today_att.check_in_time:
-            ref_ts = today_att.check_in_time
-            episode_key = f"{emp.id}:{ref_ts.isoformat()}"
 
         if not ref_ts:
             continue
@@ -6443,6 +6538,7 @@ def _evaluate_inactivity_alerts(branch_filter='', force_evaluate=False):
         if idle_minutes < threshold_mins:
             continue
 
+        episode_key = f"{emp.id}:{ref_ts.isoformat()}"
         alert, created = InactivityAlert.objects.get_or_create(
             episode_key=episode_key,
             defaults={
@@ -6503,6 +6599,12 @@ def inactivity_alerts_view(request):
 
     cfg = _get_inactivity_config('ALL') if skip_eval else _evaluate_inactivity_alerts(branch_filter=branch_param, force_evaluate=force_eval)
 
+    ist = ZoneInfo('Asia/Kolkata')
+    local_now = timezone.now().astimezone(ist)
+    today_date = local_now.date()
+    in_work_window = (cfg.work_start_hour <= local_now.hour < cfg.work_end_hour)
+    day_start = datetime.datetime(today_date.year, today_date.month, today_date.day, 0, 0, 0, tzinfo=ist)
+
     qs = InactivityAlert.objects.select_related('employee').all().order_by('-created_at', '-id')
     if branch_param and branch_param.upper() != 'ALL':
         qs = qs.filter(branch__iexact=branch_param)
@@ -6512,14 +6614,15 @@ def inactivity_alerts_view(request):
     if status_param and status_param != 'ALL':
         qs = qs.filter(status__iexact=status_param)
     elif status_param != 'ALL':
-        qs = qs.filter(status__in=['ACTIVE', 'ACKNOWLEDGED'])
+        qs = qs.filter(status__in=['ACTIVE', 'ACKNOWLEDGED'], created_at__gte=day_start)
 
-    active_qs = InactivityAlert.objects.filter(status='ACTIVE')
+    active_qs = InactivityAlert.objects.filter(status='ACTIVE', created_at__gte=day_start)
     if branch_param and branch_param.upper() != 'ALL':
         active_qs = active_qs.filter(branch__iexact=branch_param)
 
     return Response({
         'config': InactivityConfigSerializer(cfg).data,
+        'shift_ended': not in_work_window,
         'active_count': active_qs.count(),
         'alerts': InactivityAlertSerializer(qs[:100], many=True, context={'request': request}).data,
     }, status=status.HTTP_200_OK)

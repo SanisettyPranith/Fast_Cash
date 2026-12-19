@@ -486,10 +486,21 @@ class InactivityAlertSerializer(serializers.ModelSerializer):
     employee_username = serializers.CharField(source='employee.username', read_only=True)
     employee_category = serializers.CharField(source='employee.category', read_only=True)
     employee_role = serializers.CharField(source='employee.category', read_only=True)
+    alert_type = serializers.SerializerMethodField()
+    display_title = serializers.SerializerMethodField()
 
     class Meta:
         model = InactivityAlert
         fields = '__all__'
+
+    def get_alert_type(self, obj):
+        return 'ABSENT' if str(obj.episode_key or '').endswith(':ABSENT') else 'IDLE'
+
+    def get_display_title(self, obj):
+        name = obj.employee.name if obj.employee else f"Employee #{obj.employee_id}"
+        if self.get_alert_type(obj) == 'ABSENT':
+            return f"{name} Absent"
+        return name
 
 
 class BackdatedEntryApprovalSerializer(serializers.ModelSerializer):

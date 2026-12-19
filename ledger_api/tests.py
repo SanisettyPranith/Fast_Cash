@@ -2752,10 +2752,17 @@ class OperationalControlsTestCase(TestCase):
 
         alert_res_1 = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
         self.assertEqual(alert_res_1.status_code, status.HTTP_200_OK)
-        self.assertEqual(alert_res_1.data['active_count'], 1)
-        self.assertEqual(len(alert_res_1.data['alerts']), 1)
-        alert_id = alert_res_1.data['alerts'][0]['id']
-        self.assertGreaterEqual(alert_res_1.data['alerts'][0]['idle_minutes'], 239)
+        # Both Vijayawada staff without attendance today receive Absent alerts (Kiran TL Absent & Raju Staff Absent)
+        self.assertEqual(alert_res_1.data['active_count'], 2)
+        self.assertEqual(len(alert_res_1.data['alerts']), 2)
+        staff_alert = next(a for a in alert_res_1.data['alerts'] if a['employee'] == self.staff_emp.id)
+        tl_alert = next(a for a in alert_res_1.data['alerts'] if a['employee'] == self.tl_emp.id)
+        self.assertEqual(staff_alert['alert_type'], 'ABSENT')
+        self.assertEqual(staff_alert['display_title'], 'Raju Staff Absent')
+        self.assertEqual(tl_alert['alert_type'], 'ABSENT')
+        self.assertEqual(tl_alert['display_title'], 'Kiran TL Absent')
+        alert_id = staff_alert['id']
+        self.assertGreaterEqual(staff_alert['idle_minutes'], 239)
 
         alert_res_2 = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
         self.assertEqual(alert_res_2.status_code, status.HTTP_200_OK)
@@ -2784,6 +2791,71 @@ class OperationalControlsTestCase(TestCase):
         self.assertIsNotNone(c2c_res.data.get('created_at'))
         self.assertEqual(InactivityAlert.objects.get(id=alert_id).status, 'RESOLVED')
         self.assertTrue(AuditLog.objects.filter(action='ACKNOWLEDGE', entity_type='InactivityAlert').exists())
+
+    def test_inactivity_absent_present_3h30m_and_day_end_clear(self):
+        from django.utils import timezone
+        from zoneinfo import ZoneInfo
+        from .models import InactivityAlert
+
+        ist = ZoneInfo('Asia/Kolkata')
+        today_ist = timezone.now().astimezone(ist).date()
+
+        # Configure 3.5h (210 mins) threshold, active all day
+        self.client.patch('/api/inactivity/config/', {
+            'threshold_minutes': 210,
+            'work_start_hour': 0,
+            'work_end_hour': 24,
+        }, format='json', **self.admin_headers)
+
+        # 1. No attendance marked -> Absent alert shown immediately
+        res_absent = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(res_absent.status_code, status.HTTP_200_OK)
+        tl_alert = next(a for a in res_absent.data['alerts'] if a['employee'] == self.tl_emp.id)
+        self.assertEqual(tl_alert['alert_type'], 'ABSENT')
+        self.assertEqual(tl_alert['display_title'], 'Kiran TL Absent')
+
+        # 2. Mark employee Present 2 hours ago -> ABSENT alert clears, NO idle alert yet (< 3.5h)
+        two_hrs_ago = timezone.now() - datetime.timedelta(hours=2)
+        att = AttendanceRecord.objects.create(
+            employee=self.tl_emp,
+            branch='Vijayawada',
+            date=today_ist,
+            status='PRESENT',
+        )
+        AttendanceRecord.objects.filter(id=att.id).update(check_in_time=two_hrs_ago)
+        res_under = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(
+            [a for a in res_under.data['alerts'] if a['employee'] == self.tl_emp.id],
+            [],
+        )
+
+        # 3. Present check-in 3h 40m ago -> IDLE alert triggers counting from check_in_time
+        over_3h30 = timezone.now() - datetime.timedelta(minutes=220)
+        AttendanceRecord.objects.filter(id=att.id).update(check_in_time=over_3h30)
+        res_idle = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
+        tl_idle = next(a for a in res_idle.data['alerts'] if a['employee'] == self.tl_emp.id)
+        self.assertEqual(tl_idle['alert_type'], 'IDLE')
+        self.assertEqual(tl_idle['display_title'], 'Kiran TL')
+        self.assertGreaterEqual(tl_idle['idle_minutes'], 219)
+
+        # 4. Shift/day ends -> all active idle/absent alerts are cleared automatically
+        now_hr = timezone.now().astimezone(ist).hour
+        # Pick a shift window strictly outside current hour
+        if now_hr >= 2:
+            s_hr, e_hr = 0, 1
+        else:
+            s_hr, e_hr = 10, 12
+        self.client.patch('/api/inactivity/config/', {
+            'threshold_minutes': 210,
+            'work_start_hour': s_hr,
+            'work_end_hour': e_hr,
+        }, format='json', **self.admin_headers)
+        res_ended = self.client.get('/api/inactivity/alerts/?branch=Vijayawada', **self.admin_headers)
+        self.assertEqual(res_ended.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_ended.data['shift_ended'])
+        self.assertEqual(res_ended.data['active_count'], 0)
+        self.assertEqual(len(res_ended.data['alerts']), 0)
+        self.assertEqual(InactivityAlert.objects.filter(status='ACTIVE').count(), 0)
 
     def test_backdated_entry_permission_and_admin_override(self):
         from .models import BackdatedEntryApproval, AuditLog
