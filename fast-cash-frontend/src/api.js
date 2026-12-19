@@ -111,8 +111,17 @@ export const deleteExpense = (id) => API.delete(`expenses/${id}/`);
 export const setExpenseStatus = (id, status) => API.post(`expenses/${id}/set-status/`, { status });
 
 export const getGatewayWallets = (params) => API.get('gateway-wallets/', { params });
+export const getWalletHistory = (params) => API.get('wallet-history/', { params });
 export const topUpGatewayWallet = (data) => API.post('gateway-wallets/topup/', data);
 export const getWalletLedger = (params) => API.get('wallet-ledger/', { params });
+
+export const getTodayIST = () => {
+  try {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  } catch {
+    return new Date().toISOString().split('T')[0];
+  }
+};
 
 export const getBankAccounts = (params) => API.get('bank-accounts/', { params });
 export const createBankAccount = (data) => API.post('bank-accounts/', data);

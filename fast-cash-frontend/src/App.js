@@ -19,6 +19,7 @@ import PendingTransactions, { computePendingTransactionsSummary } from './compon
 import CashManager from './components/CashManager';
 import QrManager from './components/QrManager';
 import WalletToAccountManager from './components/WalletToAccountManager';
+import WalletHistory from './components/WalletHistory';
 import CommunicationsManager from './components/CommunicationsManager';
 import AuditLogViewer from './components/AuditLogViewer';
 import TargetsPerformanceManager from './components/TargetsPerformanceManager';
@@ -49,9 +50,9 @@ const isTabAllowedForRole = (role, tab, canAccessBilling = false) => {
   if (!tab) return false;
   if (role === 'admin') return true;
   if (role === 'team_lead') {
-    return ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges', 'reports', 'games'].includes(tab);
+    return ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'billing', 'card-to-card', 'wallet-history', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'expenses', 'communications', 'debts', 'charges', 'reports', 'games'].includes(tab);
   }
-  const staffTabs = ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts', 'reports', 'games'];
+  const staffTabs = ['dashboard', 'transactions', 'pending', 'cash', 'qr', 'card-to-card', 'wallet-history', 'wallet-to-account', 'registration', 'attendance', 'targets-performance', 'communications', 'debts', 'reports', 'games'];
   if (canAccessBilling) staffTabs.push('billing');
   return staffTabs.includes(tab);
 };
@@ -786,6 +787,7 @@ export default function App() {
               resumeRequest={resumeRequest?.targetTab === 'transactions' ? resumeRequest : null}
               onClearResumeRequest={() => setResumeRequest(null)}
               onDraftsChanged={refreshLocalDrafts}
+              onOpenHistory={() => setCurrentTab('wallet-history')}
             />
           )}
           {currentTab === 'pending' && (
@@ -837,6 +839,7 @@ export default function App() {
               reloadData={loadData}
               resumeRequest={resumeRequest?.targetTab === 'billing' ? resumeRequest : null}
               onClearResumeRequest={() => setResumeRequest(null)}
+              onOpenHistory={() => setCurrentTab('wallet-history')}
             />
           )}
           {currentTab === 'card-to-card' && (
@@ -855,6 +858,14 @@ export default function App() {
               resumeRequest={resumeRequest?.targetTab === 'card-to-card' ? resumeRequest : null}
               onClearResumeRequest={() => setResumeRequest(null)}
               onDraftsChanged={refreshLocalDrafts}
+              onOpenHistory={() => setCurrentTab('wallet-history')}
+            />
+          )}
+          {currentTab === 'wallet-history' && (
+            <WalletHistory
+              activeBranch={currentSheet}
+              role={userRole}
+              onOpenTransfer={() => setCurrentTab('wallet-to-account')}
             />
           )}
           {currentTab === 'wallet-to-account' && (

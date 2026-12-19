@@ -39,6 +39,7 @@ export default function TransactionsTable({
   resumeRequest = null,
   onClearResumeRequest,
   onDraftsChanged,
+  onOpenHistory,
 }) {
   const isAdmin = role === 'admin';
   const [showModal, setShowModal] = useState(false);
@@ -2473,6 +2474,7 @@ export default function TransactionsTable({
         selectedYear={selectedYear}
         role={role}
         walletScope="SWIPE"
+        onOpenHistory={onOpenHistory}
         onWalletsLoaded={setWalletBalances}
       />
 

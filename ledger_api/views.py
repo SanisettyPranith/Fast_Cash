@@ -614,6 +614,7 @@ VALID_THEMES = (
     'genz',
     'devotion',
     'anime',
+    'baby_pink',
     'light',
     'ocean',
     'emerald',
@@ -4242,6 +4243,756 @@ def gateway_wallets_view(request):
         'total_balance': total_balance,
         'wallets': wallets,
         'recent_topups': recent_topups,
+    }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+def wallet_history_view(request):
+    """
+    Daily wallet history & reconciliation breakdown per wallet.
+    Always computes exact carried-forward opening balances (< selected_date),
+    selected-date inflows/earned/top-ups/payouts/account transfers, closing balances,
+    and all-time live balances using Decimal arithmetic.
+    """
+    role, user_branch, _ = get_requester_info(request)
+    branch_param = (request.query_params.get('branch') or '').strip()
+    if role == 'staff' and user_branch:
+        branch_val = user_branch
+    else:
+        branch_val = branch_param or user_branch
+
+    wallet_scope = (request.query_params.get('wallet_scope') or 'SWIPE').strip().upper()
+    if wallet_scope not in ('SWIPE', 'BILLING', 'CASH', 'QR'):
+        wallet_scope = 'SWIPE'
+
+    ist = ZoneInfo('Asia/Kolkata')
+    ist_today = timezone.now().astimezone(ist).date()
+    raw_date = (request.query_params.get('date') or '').strip()
+    show_all_dates = raw_date.upper() == 'ALL'
+    selected_date = None
+    if not show_all_dates:
+        if raw_date:
+            try:
+                selected_date = datetime.date.fromisoformat(raw_date[:10])
+            except ValueError:
+                selected_date = ist_today
+        else:
+            selected_date = ist_today
+
+    gateway_filter_raw = (request.query_params.get('gateway') or '').strip().upper()
+    gateway_filter_ck = re.sub(r'[^A-Z0-9]', '', gateway_filter_raw)
+
+    def _compact(raw):
+        return re.sub(r'[^A-Z0-9]', '', str(raw or '').strip().upper())
+
+    def _dec(val):
+        try:
+            return Decimal(str(val or 0)).quantize(Decimal('0.01'))
+        except Exception:
+            return parse_decimal_safe(val).quantize(Decimal('0.01'))
+
+    def _to_date_str(val, fallback=''):
+        if isinstance(val, datetime.datetime):
+            return val.date().isoformat()
+        if isinstance(val, datetime.date):
+            return val.isoformat()
+        s = str(val or '').strip()
+        if len(s) >= 10 and re.match(r'^\d{4}-\d{2}-\d{2}', s):
+            return s[:10]
+        return fallback
+
+    selected_date_str = selected_date.isoformat() if selected_date else ''
+
+    canonical_by_compact = {}
+    ordered_names = []
+
+    def _register(raw_name):
+        clean = str(raw_name or '').strip().upper()
+        if not clean:
+            return None
+        ck = _compact(clean)
+        if not ck:
+            return None
+        if ck not in canonical_by_compact:
+            canonical_by_compact[ck] = clean
+            ordered_names.append(clean)
+        return canonical_by_compact[ck]
+
+    if wallet_scope == 'CASH':
+        _register('CASH')
+    elif wallet_scope == 'QR':
+        _register('CENTRAL QR')
+    else:
+        for pc in PlatformCharge.objects.all().order_by('name'):
+            _register(pc.name)
+        for default_gw in ('N1 PAY', 'BANKPAY', 'DIGISEVA', 'FINKEDA', 'PAYBIJILI 9'):
+            _register(default_gw)
+
+    buckets = {}
+
+    def _ensure(raw_name):
+        if wallet_scope == 'CASH':
+            label = 'CASH'
+        elif wallet_scope == 'QR':
+            label = 'CENTRAL QR'
+        else:
+            label = _register(raw_name) or 'OTHER'
+        if label not in buckets:
+            buckets[label] = {
+                'gateway': label,
+                'wallet_title': 'Cash Wallet' if label == 'CASH' else ('Central QR Wallet' if label == 'CENTRAL QR' else f'{label} Wallet'),
+                'wallet_scope': wallet_scope,
+                'opening_balance': Decimal('0.00'),
+                'today_earned': Decimal('0.00'),
+                'today_added': Decimal('0.00'),
+                'today_payouts': Decimal('0.00'),
+                'today_transferred_out': Decimal('0.00'),
+                'live_balance': Decimal('0.00'),
+                'today_tx_count': 0,
+                'total_tx_count': 0,
+            }
+        return buckets[label]
+
+    for nm in ordered_names:
+        _ensure(nm)
+
+    events = []
+
+    def _apply_movement(raw_gw, dt_str, category, amount, signed_dir, event_meta=None):
+        """
+        signed_dir: +1 for inflow/credit, -1 for outflow/debit.
+        category: 'EARNED' | 'ADDED' | 'PAYOUT' | 'TRANSFER_OUT'
+        """
+        amt = _dec(amount)
+        if amt <= Decimal('0.00'):
+            return
+        bkt = _ensure(raw_gw)
+        signed_amt = amt if signed_dir > 0 else -amt
+        bkt['live_balance'] += signed_amt
+        bkt['total_tx_count'] += 1
+
+        is_before = bool(selected_date_str and dt_str and dt_str < selected_date_str)
+        is_selected = show_all_dates or (bool(selected_date_str) and dt_str == selected_date_str)
+
+        if is_before:
+            bkt['opening_balance'] += signed_amt
+        elif is_selected:
+            if category == 'EARNED':
+                bkt['today_earned'] += amt
+            elif category == 'ADDED':
+                bkt['today_added'] += amt
+            elif category == 'PAYOUT':
+                bkt['today_payouts'] += amt
+            elif category == 'TRANSFER_OUT':
+                bkt['today_transferred_out'] += amt
+            bkt['today_tx_count'] += 1
+
+            if event_meta is not None:
+                if not gateway_filter_ck or _compact(bkt['gateway']) == gateway_filter_ck:
+                    events.append({
+                        'date': dt_str or selected_date_str,
+                        'gateway': bkt['gateway'],
+                        'wallet_scope': wallet_scope,
+                        'direction': 'IN' if signed_dir > 0 else 'OUT',
+                        'amount': float(amt),
+                        **event_meta,
+                    })
+
+    tx_qs = Transaction.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    c2c_qs = CardToCardPayment.objects.exclude(settlement_status__in=['FAILED', 'REVERSED', 'CHARGEBACK'])
+    bill_qs = BillingTransaction.objects.exclude(settlement_status__in=['FAILED', 'REFUNDED'])
+    wle_qs = WalletLedgerEntry.objects.filter(wallet_scope=wallet_scope)
+    debt_pay_qs = CustomerDebtPayment.objects.all()
+    exp_qs = Expense.objects.filter(status='APPROVED')
+    sal_qs = SalaryPayout.objects.filter(amount_paid__gt=Decimal('0.00'))
+
+    if branch_val and branch_val.upper() != 'ALL':
+        tx_qs = tx_qs.filter(branch__iexact=branch_val)
+        c2c_qs = c2c_qs.filter(branch__iexact=branch_val)
+        bill_qs = bill_qs.filter(branch__iexact=branch_val)
+        wle_qs = wle_qs.filter(branch__iexact=branch_val)
+        debt_pay_qs = debt_pay_qs.filter(branch__iexact=branch_val)
+        exp_qs = exp_qs.filter(branch__iexact=branch_val)
+        sal_qs = sal_qs.filter(branch__iexact=branch_val)
+
+    # 1. Manual Wallet Ledger Entries (Top-ups ADD & Account Transfers DEDUCT)
+    for w_entry in wle_qs.order_by('-date', '-id'):
+        dt_str = _to_date_str(w_entry.date, _to_date_str(w_entry.created_at))
+        acc_tail = str(w_entry.account_no or '')[-4:]
+        acc_label = f"{w_entry.bank_name or ''} ({'****' + acc_tail if acc_tail else ''})".strip(' ()')
+        if w_entry.entry_type == 'DEDUCT':
+            _apply_movement(
+                w_entry.gateway,
+                dt_str,
+                'TRANSFER_OUT',
+                w_entry.amount,
+                -1,
+                {
+                    'id': f'wle-{w_entry.id}',
+                    'type': 'ACCOUNT_TRANSFER',
+                    'label': 'Account Transfer',
+                    'party': acc_label or w_entry.account_holder_name or 'Company Bank Account',
+                    'account_no': f'****{acc_tail}' if acc_tail else '',
+                    'ifsc_code': w_entry.ifsc_code or '',
+                    'utr_reference': w_entry.utr_reference or '',
+                    'staff': w_entry.created_by or '',
+                    'note': w_entry.note or '',
+                    'reconciliation_status': w_entry.reconciliation_status or 'MATCHED',
+                },
+            )
+        else:
+            _apply_movement(
+                w_entry.gateway,
+                dt_str,
+                'ADDED',
+                w_entry.amount,
+                +1,
+                {
+                    'id': f'wle-{w_entry.id}',
+                    'type': 'WALLET_ADD',
+                    'label': 'Wallet Top-Up',
+                    'party': acc_label or 'Manual Add Money',
+                    'account_no': f'****{acc_tail}' if acc_tail else '',
+                    'ifsc_code': w_entry.ifsc_code or '',
+                    'utr_reference': w_entry.utr_reference or '',
+                    'staff': w_entry.created_by or '',
+                    'note': w_entry.note or 'Money Added to Wallet',
+                    'reconciliation_status': w_entry.reconciliation_status or 'MATCHED',
+                },
+            )
+
+    if wallet_scope == 'SWIPE':
+        for tx in tx_qs.order_by('-date', '-id'):
+            tx_dt = _to_date_str(tx.date, _to_date_str(tx.created_at))
+            tx_swipes = tx.swipe_splits if isinstance(tx.swipe_splits, list) else []
+            if tx_swipes:
+                for idx, sw in enumerate(tx_swipes):
+                    if not isinstance(sw, dict):
+                        continue
+                    sw_dt = _to_date_str(sw.get('date'), tx_dt)
+                    sw_amt = _dec(sw.get('settled_amount') or 0) if tx.wallet_settled else _dec(sw.get('profit') or 0)
+                    _apply_movement(
+                        sw.get('gateway') or tx.payment_mode or 'OTHER',
+                        sw_dt,
+                        'EARNED',
+                        sw_amt,
+                        +1,
+                        {
+                            'id': f'tx-{tx.id}-sw-{idx}',
+                            'type': 'SWIPE',
+                            'label': 'Credit Swipe',
+                            'party': tx.customer_name or tx.title or 'Customer',
+                            'utr_reference': tx.utr_reference or '',
+                            'staff': tx.client_name or '',
+                            'note': f"Swipe #{tx.id} (Principal ₹{_dec(sw.get('amount') or 0)})",
+                        },
+                    )
+            else:
+                amt_d = _dec(tx.amount)
+                rate_d = _dec(tx.rate)
+                orig_d = _dec(tx.original_charges)
+                fee_d = _dec(tx.platform_charge)
+                src_d = _dec(parse_decimal_safe(tx.source_id))
+                p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+                if tx.wallet_settled:
+                    earned = _dec(tx.settled_wallet_amount)
+                elif (
+                    amt_d > Decimal('0.00')
+                    and (rate_d > Decimal('0.00') or orig_d > Decimal('0.00') or src_d > Decimal('0.00'))
+                    and not p_splits
+                    and _dec(tx.total_customer_paid) == Decimal('0.00')
+                    and _dec(tx.pending_customer_payout) == Decimal('0.00')
+                ):
+                    earned = max(Decimal('0.00'), (amt_d - (amt_d * (orig_d / Decimal('100'))) - fee_d).quantize(Decimal('0.01')))
+                    legacy_cust = src_d if src_d > Decimal('0.00') else max(Decimal('0.00'), (amt_d - (amt_d * (rate_d / Decimal('100')))).quantize(Decimal('0.01')))
+                    _apply_movement(
+                        tx.payment_mode or tx.transaction_type or 'OTHER',
+                        tx_dt,
+                        'PAYOUT',
+                        legacy_cust,
+                        -1,
+                        {
+                            'id': f'tx-{tx.id}-legpay',
+                            'type': 'SWIPE_PAYOUT',
+                            'label': 'Customer Payout',
+                            'party': tx.customer_name or tx.title or 'Customer',
+                            'utr_reference': tx.utr_reference or '',
+                            'staff': tx.client_name or '',
+                            'note': f"Swipe #{tx.id} Payout ({tx.payout_dest or 'IMPS'})",
+                        },
+                    )
+                else:
+                    earned = _dec(tx.profit_made)
+                _apply_movement(
+                    tx.payment_mode or tx.transaction_type or 'OTHER',
+                    tx_dt,
+                    'EARNED',
+                    earned,
+                    +1,
+                    {
+                        'id': f'tx-{tx.id}',
+                        'type': 'SWIPE',
+                        'label': 'Credit Swipe',
+                        'party': tx.customer_name or tx.title or 'Customer',
+                        'utr_reference': tx.utr_reference or '',
+                        'staff': tx.client_name or '',
+                        'note': f"Swipe #{tx.id} (Principal ₹{amt_d})",
+                    },
+                )
+
+            p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+            for idx, sp in enumerate(p_splits):
+                if not isinstance(sp, dict):
+                    continue
+                sp_gw = str(sp.get('gateway') or '').strip().upper()
+                sp_pm = str(sp.get('payment_method') or '').strip().upper()
+                if sp_gw == 'CASH' or sp_pm == 'CASH':
+                    continue
+                sp_dt = _to_date_str(sp.get('date'), tx_dt)
+                _apply_movement(
+                    sp_gw or tx.payment_mode or 'OTHER',
+                    sp_dt,
+                    'PAYOUT',
+                    sp.get('amount'),
+                    -1,
+                    {
+                        'id': f'tx-{tx.id}-pay-{idx}',
+                        'type': 'SWIPE_PAYOUT',
+                        'label': 'Customer Payout',
+                        'party': tx.customer_name or tx.title or 'Customer',
+                        'utr_reference': sp.get('utr_reference') or tx.utr_reference or '',
+                        'staff': sp.get('added_by') or tx.client_name or '',
+                        'note': f"Swipe #{tx.id} via {sp_pm or 'IMPS'}",
+                    },
+                )
+
+        for c2c in c2c_qs.order_by('-date', '-id'):
+            c2c_dt = _to_date_str(c2c.date, _to_date_str(c2c.created_at))
+            principal_d = _dec(c2c.principal_amount)
+            our_r = _dec(c2c.our_charge_rate)
+            fee_d = _dec(c2c.platform_charge)
+            pay_d = _dec(c2c.customer_payout_amount)
+            profit_d = _dec(c2c.profit_made)
+            settled_d = _dec(c2c.settled_wallet_amount) if c2c.wallet_settled else Decimal('0.00')
+            if settled_d == Decimal('0.00') and principal_d > Decimal('0.00'):
+                if our_r > Decimal('0.00') or fee_d > Decimal('0.00'):
+                    settled_d = max(Decimal('0.00'), (principal_d - (principal_d * (our_r / Decimal('100'))) - fee_d).quantize(Decimal('0.01')))
+                elif profit_d > Decimal('0.00') and pay_d > Decimal('0.00'):
+                    settled_d = (pay_d + profit_d).quantize(Decimal('0.01'))
+                else:
+                    settled_d = principal_d
+            _apply_movement(
+                c2c.gateway or 'OTHER',
+                c2c_dt,
+                'EARNED',
+                settled_d,
+                +1,
+                {
+                    'id': f'c2c-{c2c.id}',
+                    'type': 'C2C',
+                    'label': 'Card to Card',
+                    'party': c2c.customer_name or c2c.customer_phone or 'Customer',
+                    'utr_reference': c2c.utr_reference or '',
+                    'staff': c2c.staff_name or '',
+                    'note': f"C2C #{c2c.id} ({c2c.source_card_last4} -> {c2c.target_card_last4}, ₹{principal_d})",
+                },
+            )
+            c2c_splits = c2c.payout_splits if isinstance(c2c.payout_splits, list) else []
+            if c2c_splits:
+                for idx, sp in enumerate(c2c_splits):
+                    if not isinstance(sp, dict):
+                        continue
+                    sp_dt = _to_date_str(sp.get('date'), c2c_dt)
+                    _apply_movement(
+                        sp.get('gateway') or c2c.payout_gateway or c2c.gateway or 'OTHER',
+                        sp_dt,
+                        'PAYOUT',
+                        sp.get('amount'),
+                        -1,
+                        {
+                            'id': f'c2c-{c2c.id}-pay-{idx}',
+                            'type': 'C2C_PAYOUT',
+                            'label': 'C2C Payout',
+                            'party': c2c.customer_name or c2c.customer_phone or 'Customer',
+                            'utr_reference': sp.get('utr_reference') or c2c.utr_reference or '',
+                            'staff': sp.get('added_by') or c2c.staff_name or '',
+                            'note': f"C2C #{c2c.id} via {sp.get('payment_method') or c2c.payment_method or 'IMPS'}",
+                        },
+                    )
+            elif (
+                _dec(c2c.pending_customer_payout) == Decimal('0.00')
+                and _dec(c2c.total_customer_paid) == Decimal('0.00')
+                and pay_d > Decimal('0.00')
+            ):
+                _apply_movement(
+                    c2c.payout_gateway or c2c.gateway or 'OTHER',
+                    c2c_dt,
+                    'PAYOUT',
+                    pay_d,
+                    -1,
+                    {
+                        'id': f'c2c-{c2c.id}-pay',
+                        'type': 'C2C_PAYOUT',
+                        'label': 'C2C Payout',
+                        'party': c2c.customer_name or c2c.customer_phone or 'Customer',
+                        'utr_reference': c2c.utr_reference or '',
+                        'staff': c2c.staff_name or '',
+                        'note': f"C2C #{c2c.id} Payout",
+                    },
+                )
+
+    elif wallet_scope == 'BILLING':
+        for bill in bill_qs.order_by('-date', '-id'):
+            b_dt = _to_date_str(bill.date, _to_date_str(bill.created_at))
+            for idx, sp in enumerate(bill.bill_splits if isinstance(bill.bill_splits, list) else []):
+                if not isinstance(sp, dict):
+                    continue
+                _apply_movement(
+                    sp.get('gateway') or bill.mode_of_pay or 'OTHER',
+                    _to_date_str(sp.get('date'), b_dt),
+                    'PAYOUT',
+                    sp.get('amount'),
+                    -1,
+                    {
+                        'id': f'bill-{bill.id}-bsp-{idx}',
+                        'type': 'BILLING_PAY',
+                        'label': 'Bill Payment',
+                        'party': bill.customer_name or bill.customer_phone or 'Customer',
+                        'utr_reference': bill.receipt_ref or '',
+                        'staff': bill.employee_name or '',
+                        'note': f"Bill #{bill.id} ({bill.cc_bank} {bill.cc_last_4})".strip(),
+                    },
+                )
+            for idx, sp in enumerate(bill.payout_splits if isinstance(bill.payout_splits, list) else []):
+                if not isinstance(sp, dict):
+                    continue
+                _apply_movement(
+                    sp.get('gateway') or bill.payout_gateway or bill.mode_of_pay or 'OTHER',
+                    _to_date_str(sp.get('date'), b_dt),
+                    'PAYOUT',
+                    sp.get('amount'),
+                    -1,
+                    {
+                        'id': f'bill-{bill.id}-psp-{idx}',
+                        'type': 'BILLING_PAYOUT',
+                        'label': 'Bill Payout',
+                        'party': bill.customer_name or bill.customer_phone or 'Customer',
+                        'utr_reference': bill.receipt_ref or '',
+                        'staff': sp.get('added_by') or bill.employee_name or '',
+                        'note': f"Bill #{bill.id} Customer Payout",
+                    },
+                )
+            swipes = bill.swipe_splits if isinstance(bill.swipe_splits, list) else []
+            if swipes:
+                for idx, sw in enumerate(swipes):
+                    if not isinstance(sw, dict):
+                        continue
+                    sw_amt = _dec(sw.get('amount'))
+                    if sw_amt > Decimal('0.00') and sw.get('settled_amount') is not None:
+                        earned = _dec(sw.get('settled_amount'))
+                    elif sw_amt > Decimal('0.00') and (sw.get('pg_charges') is not None or sw.get('orig_rate') is not None or sw.get('our_rate') is not None):
+                        raw_orig = sw.get('orig_rate') if sw.get('orig_rate') is not None else sw.get('our_rate')
+                        pg_c = _dec(sw.get('pg_charges')) if sw.get('pg_charges') is not None else (sw_amt * (_dec(raw_orig) / Decimal('100'))).quantize(Decimal('0.01'))
+                        earned = max(Decimal('0.00'), (sw_amt - pg_c).quantize(Decimal('0.01')))
+                    elif sw_amt > Decimal('0.00') and sw.get('cust_rate') is not None:
+                        cust_c = _dec(sw.get('cust_charge')) if sw.get('cust_charge') is not None else (sw_amt * (_dec(sw.get('cust_rate')) / Decimal('100'))).quantize(Decimal('0.01'))
+                        pg_c = max(Decimal('0.00'), (cust_c - _dec(sw.get('profit'))).quantize(Decimal('0.01')))
+                        earned = max(Decimal('0.00'), (sw_amt - pg_c).quantize(Decimal('0.01')))
+                    else:
+                        earned = _dec(sw.get('profit'))
+                    _apply_movement(
+                        sw.get('gateway') or bill.mode_of_pay or 'OTHER',
+                        _to_date_str(sw.get('date'), b_dt),
+                        'EARNED',
+                        earned,
+                        +1,
+                        {
+                            'id': f'bill-{bill.id}-sw-{idx}',
+                            'type': 'BILLING_SWIPE',
+                            'label': 'Bill Swipe',
+                            'party': bill.customer_name or bill.customer_phone or 'Customer',
+                            'utr_reference': bill.receipt_ref or '',
+                            'staff': bill.employee_name or '',
+                            'note': f"Bill #{bill.id} Swipe (₹{sw_amt})",
+                        },
+                    )
+            elif _dec(bill.total_profit) != Decimal('0.00'):
+                _apply_movement(
+                    bill.mode_of_pay or 'OTHER',
+                    b_dt,
+                    'EARNED',
+                    bill.total_profit,
+                    +1,
+                    {
+                        'id': f'bill-{bill.id}-prof',
+                        'type': 'BILLING_SWIPE',
+                        'label': 'Bill Profit',
+                        'party': bill.customer_name or bill.customer_phone or 'Customer',
+                        'utr_reference': bill.receipt_ref or '',
+                        'staff': bill.employee_name or '',
+                        'note': f"Bill #{bill.id}",
+                    },
+                )
+
+    else:
+        # CASH or QR scope
+        def _matches_scope(val):
+            comp = _compact(val)
+            return comp == 'CASH' if wallet_scope == 'CASH' else comp == 'CENTRALQR'
+
+        target_label = 'CASH' if wallet_scope == 'CASH' else 'CENTRAL QR'
+        for tx in tx_qs:
+            tx_dt = _to_date_str(tx.date, _to_date_str(tx.created_at))
+            p_splits = tx.payout_splits if isinstance(tx.payout_splits, list) else []
+            if p_splits:
+                for idx, sp in enumerate(p_splits):
+                    if not isinstance(sp, dict):
+                        continue
+                    if _matches_scope(sp.get('gateway')) or _matches_scope(sp.get('payment_method')):
+                        _apply_movement(
+                            target_label,
+                            _to_date_str(sp.get('date'), tx_dt),
+                            'PAYOUT',
+                            sp.get('amount'),
+                            -1,
+                            {
+                                'id': f'tx-{tx.id}-{wallet_scope}-{idx}',
+                                'type': 'SWIPE_PAYOUT',
+                                'label': 'Swipe Payout',
+                                'party': tx.customer_name or tx.title or 'Customer',
+                                'staff': sp.get('added_by') or tx.client_name or '',
+                                'note': f"Swipe #{tx.id} Payout",
+                            },
+                        )
+            elif _matches_scope(tx.payout_dest) and _dec(tx.pending_customer_payout) == Decimal('0.00'):
+                cust_amt = _dec(parse_decimal_safe(tx.source_id)) or max(
+                    Decimal('0.00'),
+                    (_dec(tx.amount) * (Decimal('1') - _dec(tx.rate) / Decimal('100'))).quantize(Decimal('0.01')),
+                )
+                _apply_movement(
+                    target_label,
+                    tx_dt,
+                    'PAYOUT',
+                    cust_amt,
+                    -1,
+                    {
+                        'id': f'tx-{tx.id}-{wallet_scope}',
+                        'type': 'SWIPE_PAYOUT',
+                        'label': 'Swipe Payout',
+                        'party': tx.customer_name or tx.title or 'Customer',
+                        'staff': tx.client_name or '',
+                        'note': f"Swipe #{tx.id} Payout",
+                    },
+                )
+
+        for bill in bill_qs:
+            b_dt = _to_date_str(bill.date, _to_date_str(bill.created_at))
+            c_splits = bill.charges_splits if isinstance(bill.charges_splits, list) else []
+            if c_splits:
+                for idx, csp in enumerate(c_splits):
+                    if isinstance(csp, dict) and _matches_scope(csp.get('mode')):
+                        _apply_movement(
+                            target_label,
+                            b_dt,
+                            'EARNED',
+                            csp.get('amount'),
+                            +1,
+                            {
+                                'id': f'bill-{bill.id}-chg-{idx}',
+                                'type': 'BILLING_CHARGE',
+                                'label': 'Bill Charges In',
+                                'party': bill.customer_name or bill.customer_phone or 'Customer',
+                                'staff': bill.employee_name or '',
+                                'note': f"Bill #{bill.id} Charges",
+                            },
+                        )
+            elif _matches_scope(bill.charges_payment_mode):
+                _apply_movement(
+                    target_label,
+                    b_dt,
+                    'EARNED',
+                    bill.total_customer_charges,
+                    +1,
+                    {
+                        'id': f'bill-{bill.id}-chg',
+                        'type': 'BILLING_CHARGE',
+                        'label': 'Bill Charges In',
+                        'party': bill.customer_name or bill.customer_phone or 'Customer',
+                        'staff': bill.employee_name or '',
+                        'note': f"Bill #{bill.id} Charges",
+                    },
+                )
+            for idx, sp in enumerate(bill.bill_splits if isinstance(bill.bill_splits, list) else []):
+                if isinstance(sp, dict) and _matches_scope(sp.get('gateway')):
+                    _apply_movement(
+                        target_label,
+                        _to_date_str(sp.get('date'), b_dt),
+                        'PAYOUT',
+                        sp.get('amount'),
+                        -1,
+                        {
+                            'id': f'bill-{bill.id}-bsp-{idx}',
+                            'type': 'BILLING_PAY',
+                            'label': 'Bill Payment',
+                            'party': bill.customer_name or bill.customer_phone or 'Customer',
+                            'staff': bill.employee_name or '',
+                            'note': f"Bill #{bill.id}",
+                        },
+                    )
+            for idx, sp in enumerate(bill.payout_splits if isinstance(bill.payout_splits, list) else []):
+                if isinstance(sp, dict) and (_matches_scope(sp.get('gateway')) or (wallet_scope == 'CASH' and _matches_scope(sp.get('payment_method')))):
+                    _apply_movement(
+                        target_label,
+                        _to_date_str(sp.get('date'), b_dt),
+                        'PAYOUT',
+                        sp.get('amount'),
+                        -1,
+                        {
+                            'id': f'bill-{bill.id}-psp-{idx}',
+                            'type': 'BILLING_PAYOUT',
+                            'label': 'Bill Payout',
+                            'party': bill.customer_name or bill.customer_phone or 'Customer',
+                            'staff': sp.get('added_by') or bill.employee_name or '',
+                            'note': f"Bill #{bill.id} Payout",
+                        },
+                    )
+
+        for c2c in c2c_qs:
+            c2c_dt = _to_date_str(c2c.date, _to_date_str(c2c.created_at))
+            for idx, sp in enumerate(c2c.payout_splits if isinstance(c2c.payout_splits, list) else []):
+                if isinstance(sp, dict) and (_matches_scope(sp.get('gateway')) or _matches_scope(sp.get('payment_method'))):
+                    _apply_movement(
+                        target_label,
+                        _to_date_str(sp.get('date'), c2c_dt),
+                        'PAYOUT',
+                        sp.get('amount'),
+                        -1,
+                        {
+                            'id': f'c2c-{c2c.id}-{wallet_scope}-{idx}',
+                            'type': 'C2C_PAYOUT',
+                            'label': 'C2C Payout',
+                            'party': c2c.customer_name or 'Customer',
+                            'staff': sp.get('added_by') or c2c.staff_name or '',
+                            'note': f"C2C #{c2c.id} Payout",
+                        },
+                    )
+
+        for dp in debt_pay_qs:
+            if _matches_scope(dp.payment_mode):
+                _apply_movement(
+                    target_label,
+                    _to_date_str(dp.payment_date, _to_date_str(dp.created_at)),
+                    'EARNED',
+                    dp.amount_paid,
+                    +1,
+                    {
+                        'id': f'debt-{dp.id}',
+                        'type': 'DEBT_COLLECTION',
+                        'label': 'Debt Collected',
+                        'party': dp.customer_name or dp.customer_phone or 'Customer',
+                        'staff': dp.staff_name or '',
+                        'note': dp.remark or '',
+                    },
+                )
+
+        for exp in exp_qs:
+            match_exp = (str(exp.payment_source or 'CASH_DRAWER').strip().upper() == 'CASH_DRAWER') if wallet_scope == 'CASH' else _matches_scope(exp.payment_source)
+            if match_exp:
+                _apply_movement(
+                    target_label,
+                    _to_date_str(exp.expense_date, _to_date_str(exp.created_at)),
+                    'PAYOUT',
+                    exp.amount,
+                    -1,
+                    {
+                        'id': f'exp-{exp.id}',
+                        'type': 'EXPENSE',
+                        'label': 'Approved Expense',
+                        'party': exp.category or 'Expense',
+                        'staff': exp.logged_by or '',
+                        'note': exp.remark or '',
+                    },
+                )
+
+        for sal in sal_qs:
+            if _matches_scope(sal.payment_mode or 'CASH'):
+                _apply_movement(
+                    target_label,
+                    _to_date_str(sal.paid_date, _to_date_str(sal.updated_at)),
+                    'PAYOUT',
+                    sal.amount_paid,
+                    -1,
+                    {
+                        'id': f'sal-{sal.id}',
+                        'type': 'SALARY',
+                        'label': 'Salary Paid',
+                        'party': sal.employee.name if sal.employee else 'Employee',
+                        'utr_reference': sal.utr_reference or '',
+                        'staff': sal.paid_by or '',
+                        'note': f"Salary {sal.month}",
+                    },
+                )
+
+    all_keys = ordered_names + [k for k in buckets.keys() if k not in ordered_names]
+    wallet_rows = []
+    totals = {
+        'opening_balance': Decimal('0.00'),
+        'today_earned': Decimal('0.00'),
+        'today_added': Decimal('0.00'),
+        'today_payouts': Decimal('0.00'),
+        'today_transferred_out': Decimal('0.00'),
+        'closing_balance': Decimal('0.00'),
+        'live_balance': Decimal('0.00'),
+        'today_tx_count': 0,
+    }
+    for k in all_keys:
+        if k not in buckets:
+            continue
+        b = buckets[k]
+        closing = (
+            b['opening_balance']
+            + b['today_earned']
+            + b['today_added']
+            - b['today_payouts']
+            - b['today_transferred_out']
+        ).quantize(Decimal('0.01'))
+        if not gateway_filter_ck or _compact(b['gateway']) == gateway_filter_ck:
+            totals['opening_balance'] += b['opening_balance']
+            totals['today_earned'] += b['today_earned']
+            totals['today_added'] += b['today_added']
+            totals['today_payouts'] += b['today_payouts']
+            totals['today_transferred_out'] += b['today_transferred_out']
+            totals['closing_balance'] += closing
+            totals['live_balance'] += b['live_balance']
+            totals['today_tx_count'] += b['today_tx_count']
+        wallet_rows.append({
+            'gateway': b['gateway'],
+            'wallet_title': b['wallet_title'],
+            'wallet_scope': b['wallet_scope'],
+            'opening_balance': float(b['opening_balance'].quantize(Decimal('0.01'))),
+            'today_earned': float(b['today_earned'].quantize(Decimal('0.01'))),
+            'today_added': float(b['today_added'].quantize(Decimal('0.01'))),
+            'today_payouts': float(b['today_payouts'].quantize(Decimal('0.01'))),
+            'today_transferred_out': float(b['today_transferred_out'].quantize(Decimal('0.01'))),
+            'closing_balance': float(closing),
+            'live_balance': float(b['live_balance'].quantize(Decimal('0.01'))),
+            'today_tx_count': b['today_tx_count'],
+            'total_tx_count': b['total_tx_count'],
+        })
+
+    events.sort(key=lambda e: (str(e.get('date') or ''), str(e.get('id') or '')), reverse=True)
+
+    return Response({
+        'branch': branch_val or 'All Branches',
+        'wallet_scope': wallet_scope,
+        'date': 'ALL' if show_all_dates else selected_date_str,
+        'ist_today': ist_today.isoformat(),
+        'totals': {
+            k: (v if k == 'today_tx_count' else float(v.quantize(Decimal('0.01'))))
+            for k, v in totals.items()
+        },
+        'wallets': wallet_rows,
+        'events': events[:500],
     }, status=status.HTTP_200_OK)
 
 

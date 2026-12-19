@@ -3504,6 +3504,107 @@ class TenPointChecklistBackendTests(TestCase):
         self.assertEqual(bill_res.data['total_customer_charges'], '2499.00')
 
 
+class WalletHistoryAndBabyPinkThemeTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.staff = Directory.objects.create(
+            name='Priya Staff',
+            username='priya_wh',
+            password='pw123',
+            branch='Vijayawada',
+            category='Staff',
+            monthly_salary=Decimal('15000.00'),
+            is_active=True,
+        )
+        self.staff_headers = {
+            'HTTP_X_USER_ROLE': 'staff',
+            'HTTP_X_USER_BRANCH': 'Vijayawada',
+            'HTTP_X_USER_NAME': 'priya_wh',
+        }
+
+    def test_wallet_history_carries_forward_balance_and_tracks_account_transfer(self):
+        today = datetime.date.today()
+        yesterday = today - datetime.timedelta(days=1)
+
+        # Yesterday: ₹1,00,000 settled into BANKPAY via swipe (zero payout pending so wallet keeps ₹1,00,000)
+        WalletLedgerEntry.objects.create(
+            branch='Vijayawada',
+            wallet_scope='SWIPE',
+            gateway='BANKPAY',
+            entry_type='ADD',
+            amount=Decimal('100000.00'),
+            date=yesterday,
+            created_by='priya_wh',
+            note='Yesterday wallet inflow',
+        )
+        # Other branch should NOT leak into Vijayawada history
+        WalletLedgerEntry.objects.create(
+            branch='Bhavanipuram',
+            wallet_scope='SWIPE',
+            gateway='BANKPAY',
+            entry_type='ADD',
+            amount=Decimal('50000.00'),
+            date=yesterday,
+            created_by='other',
+        )
+        # Today: Employee earns ₹10,000 (top-up) and transfers ₹40,000 to bank account
+        WalletLedgerEntry.objects.create(
+            branch='Vijayawada',
+            wallet_scope='SWIPE',
+            gateway='BANKPAY',
+            entry_type='ADD',
+            amount=Decimal('10000.00'),
+            date=today,
+            created_by='priya_wh',
+        )
+        WalletLedgerEntry.objects.create(
+            branch='Vijayawada',
+            wallet_scope='SWIPE',
+            gateway='BANKPAY',
+            entry_type='DEDUCT',
+            amount=Decimal('40000.00'),
+            account_no='1234567890',
+            ifsc_code='HDFC0001234',
+            bank_name='HDFC BANK',
+            utr_reference='UTR999888',
+            date=today,
+            created_by='priya_wh',
+        )
+
+        res = self.client.get(
+            f'/api/wallet-history/?branch=Bhavanipuram&wallet_scope=SWIPE&date={today.isoformat()}',
+            **self.staff_headers,
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['branch'], 'Vijayawada')  # Staff locked to own branch
+
+        bankpay = next(w for w in res.data['wallets'] if w['gateway'] == 'BANKPAY')
+        self.assertEqual(bankpay['opening_balance'], 100000.0)
+        self.assertEqual(bankpay['today_added'], 10000.0)
+        self.assertEqual(bankpay['today_transferred_out'], 40000.0)
+        self.assertEqual(bankpay['closing_balance'], 70000.0)
+        self.assertEqual(bankpay['live_balance'], 70000.0)
+
+        transfer_events = [e for e in res.data['events'] if e['type'] == 'ACCOUNT_TRANSFER']
+        self.assertEqual(len(transfer_events), 1)
+        self.assertEqual(transfer_events[0]['amount'], 40000.0)
+        self.assertEqual(transfer_events[0]['utr_reference'], 'UTR999888')
+
+    def test_baby_pink_theme_can_be_saved_and_retrieved(self):
+        patch_res = self.client.patch(
+            '/api/my-preferences/theme/',
+            {'preferred_theme': 'baby_pink'},
+            format='json',
+            **self.staff_headers,
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['preferred_theme'], 'baby_pink')
+
+        get_res = self.client.get('/api/my-preferences/theme/', **self.staff_headers)
+        self.assertEqual(get_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_res.data['preferred_theme'], 'baby_pink')
+
+
 
 
 

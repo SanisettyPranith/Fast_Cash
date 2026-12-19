@@ -52,6 +52,17 @@ export const THEME_OPTIONS = [
     previewAccent: '#F472B6',
   },
   {
+    key: 'baby_pink',
+    name: 'Baby Pink',
+    tagline: 'Sweet blush pearl, baby pink & rose gold',
+    badge: 'Soft Pink',
+    isDark: false,
+    heroAccentType: 'sakura',
+    swatches: ['#FFF5F9', '#EC4899', '#F9A8D4'],
+    previewBg: 'linear-gradient(135deg, #FFF0F6 0%, #F9A8D4 52%, #EC4899 100%)',
+    previewAccent: '#EC4899',
+  },
+  {
     key: 'light',
     name: 'Light Colours',
     tagline: 'Airy daylight blue & emerald',

@@ -183,6 +183,42 @@ html[data-theme='anime'],
   --theme-mode: light;
 }
 
+html[data-theme='baby_pink'],
+[data-theme='baby_pink'] {
+  --bg: #FFF5F9;
+  --bg-gradient: linear-gradient(135deg, #FFF5F9 0%, #FCE4EC 52%, #FFEBF2 100%);
+  --hero-bg: linear-gradient(135deg, #FFFFFF 0%, #FFE4EE 55%, #FCE7F3 100%);
+  --surface: #FFFFFF;
+  --surface-2: rgba(255, 240, 246, 0.88);
+  --header-bg: rgba(255, 247, 251, 0.86);
+  --sidebar-bg: #FFF0F6;
+  --sidebar-surface: #FFFFFF;
+  --sidebar-border: #FBCFE8;
+  --sidebar-text: #4A1530;
+  --sidebar-muted: #9D4B73;
+  --border: #F9C6DC;
+  --text: #4A1530;
+  --text-muted: #9D4B73;
+  --primary: #EC4899;
+  --primary-contrast: #FFFFFF;
+  --primary-soft: rgba(236, 72, 153, 0.14);
+  --accent: #F472B6;
+  --success: #047857;
+  --success-soft: rgba(4, 120, 87, 0.12);
+  --warning: #B45309;
+  --warning-soft: rgba(180, 83, 9, 0.12);
+  --danger: #BE123C;
+  --danger-soft: rgba(190, 18, 60, 0.12);
+  --glow: rgba(236, 72, 153, 0.30);
+  --orbit-line: rgba(244, 114, 182, 0.42);
+  --icon-tile-bg: #FFF0F6;
+  --icon-tile-fg: #DB2777;
+  --core-ring: #EC4899;
+  --core-bg: #831843;
+  --core-fg: #FFF5F9;
+  --theme-mode: light;
+}
+
 html[data-theme='light'],
 [data-theme='light'] {
   --bg: #F8FAFC;
@@ -494,11 +530,13 @@ input[type='number'] {
 .app-shell[data-theme='classic'] .text-slate-900,
 .app-shell[data-theme='devotion'] .text-slate-900,
 .app-shell[data-theme='anime'] .text-slate-900,
+.app-shell[data-theme='baby_pink'] .text-slate-900,
 .app-shell[data-theme='light'] .text-slate-900,
 .app-shell[data-theme='sunset'] .text-slate-900,
 .app-shell[data-theme='classic'] .text-slate-800,
 .app-shell[data-theme='devotion'] .text-slate-800,
 .app-shell[data-theme='anime'] .text-slate-800,
+.app-shell[data-theme='baby_pink'] .text-slate-800,
 .app-shell[data-theme='light'] .text-slate-800,
 .app-shell[data-theme='sunset'] .text-slate-800 {
   color: var(--text) !important;
@@ -507,11 +545,13 @@ input[type='number'] {
 .app-shell[data-theme='classic'] .text-slate-600,
 .app-shell[data-theme='devotion'] .text-slate-600,
 .app-shell[data-theme='anime'] .text-slate-600,
+.app-shell[data-theme='baby_pink'] .text-slate-600,
 .app-shell[data-theme='light'] .text-slate-600,
 .app-shell[data-theme='sunset'] .text-slate-600,
 .app-shell[data-theme='classic'] .text-slate-500,
 .app-shell[data-theme='devotion'] .text-slate-500,
 .app-shell[data-theme='anime'] .text-slate-500,
+.app-shell[data-theme='baby_pink'] .text-slate-500,
 .app-shell[data-theme='light'] .text-slate-500,
 .app-shell[data-theme='sunset'] .text-slate-500 {
   color: var(--text-muted) !important;

@@ -53,6 +53,7 @@ export default function BillingManager({
   reloadData,
   resumeRequest = null,
   onClearResumeRequest,
+  onOpenHistory,
 }) {
   const isAdmin = role === 'admin';
   const hasBillingAccess = role !== 'staff' || Boolean(canAccessBilling);
@@ -729,6 +730,7 @@ export default function BillingManager({
         selectedYear={selectedYear}
         role={role}
         walletScope="BILLING"
+        onOpenHistory={onOpenHistory}
         onWalletsLoaded={setWalletBalances}
       />
 

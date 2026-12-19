@@ -43,6 +43,7 @@ export default function Sidebar({
       { id: 'billing', label: 'Credit Bill Payment', icon: '🧾' },
     ] : []),
     { id: 'card-to-card', label: 'Card to Card Payment', icon: '🔄' },
+    { id: 'wallet-history', label: 'Wallet History', icon: '🗂️' },
     { id: 'wallet-to-account', label: 'Wallet to Account', icon: '🏦' },
     { id: 'received-money-group', isGroup: true },
     { id: 'registration', label: 'Registration', icon: '🆔' },

@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { getGatewayWallets, topUpGatewayWallet, getBankAccounts } from '../api';
+import { getGatewayWallets, topUpGatewayWallet, getBankAccounts, getTodayIST } from '../api';
 
 const EMPTY_LIST = [];
 
@@ -283,6 +283,8 @@ export default function GatewayWalletProfitGrid({
   selectedYear = 'ALL',
   role = 'admin',
   walletScope = 'SWIPE',
+  showLiveBalance = true,
+  onOpenHistory,
   onWalletsLoaded,
 }) {
   const [serverWallets, setServerWallets] = useState(null);
@@ -341,8 +343,11 @@ export default function GatewayWalletProfitGrid({
     const timerId = setTimeout(() => {
       const params = { wallet_scope: walletScope };
       if (activeBranch) params.branch = activeBranch;
-      if (selectedDate) params.date = selectedDate;
-      else if (selectedYear && selectedYear !== 'ALL') params.year = selectedYear;
+      // Always display live cumulative carried-forward balances unless explicitly scoped to a single date/year
+      if (!showLiveBalance) {
+        if (selectedDate) params.date = selectedDate;
+        else if (selectedYear && selectedYear !== 'ALL') params.year = selectedYear;
+      }
 
       getGatewayWallets(params)
         .then((res) => {
@@ -372,7 +377,7 @@ export default function GatewayWalletProfitGrid({
       cancelled = true;
       clearTimeout(timerId);
     };
-  }, [activeBranch, selectedDate, selectedYear, role, walletScope, txSignature, platformCharges.length, refreshTick]);
+  }, [activeBranch, selectedDate, selectedYear, showLiveBalance, role, walletScope, txSignature, platformCharges.length, refreshTick]);
 
   const localWallets = useMemo(
     () =>
@@ -381,11 +386,11 @@ export default function GatewayWalletProfitGrid({
         billingTransactions,
         cardToCardPayments,
         platformCharges,
-        selectedDate,
-        selectedYear,
+        selectedDate: showLiveBalance ? '' : selectedDate,
+        selectedYear: showLiveBalance ? 'ALL' : selectedYear,
         walletScope,
       }),
-    [transactions, billingTransactions, cardToCardPayments, platformCharges, selectedDate, selectedYear, walletScope]
+    [transactions, billingTransactions, cardToCardPayments, platformCharges, selectedDate, selectedYear, showLiveBalance, walletScope]
   );
 
   const wallets = useMemo(
@@ -466,7 +471,7 @@ export default function GatewayWalletProfitGrid({
         entry_type: topUpType,
         amount: numAmt,
         note: topUpNote.trim(),
-        date: selectedDate || new Date().toISOString().split('T')[0],
+        date: selectedDate || getTodayIST(),
       };
       if (topUpType === 'DEDUCT' && selectedAcc) {
         payload.bank_account_id = selectedAcc.id;
@@ -506,14 +511,35 @@ export default function GatewayWalletProfitGrid({
             className="text-[10px] font-semibold border px-2 py-0.5 rounded-full"
             style={{
               backgroundColor: 'var(--surface)',
-              color: 'var(--text-muted)',
-              borderColor: 'var(--border)',
+              color: showLiveBalance ? 'var(--success)' : 'var(--text-muted)',
+              borderColor: showLiveBalance ? 'var(--success)' : 'var(--border)',
             }}
+            title="Carried-forward cumulative wallet balance across all dates"
           >
-            {selectedDate ? selectedDate : selectedYear === 'ALL' ? 'All Dates' : selectedYear}
+            {showLiveBalance
+              ? 'Live Balance (Carried Forward)'
+              : selectedDate
+                ? selectedDate
+                : selectedYear === 'ALL'
+                  ? 'All Dates'
+                  : selectedYear}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {typeof onOpenHistory === 'function' && (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="text-[11px] font-bold px-2.5 py-1 rounded-lg border shadow-2xs transition cursor-pointer hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--surface)',
+                color: 'var(--text)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              🗂️ Wallet History
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openTopUpFor(wallets[0]?.gateway || 'BANKPAY')}

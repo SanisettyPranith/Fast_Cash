@@ -39,6 +39,7 @@ export default function CardToCardPayment({
   resumeRequest = null,
   onClearResumeRequest,
   onDraftsChanged,
+  onOpenHistory,
 }) {
   const isAdmin = (role || '').toLowerCase() === 'admin';
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
@@ -1030,6 +1031,7 @@ export default function CardToCardPayment({
         selectedYear={selectedYear}
         role={role}
         walletScope="SWIPE"
+        onOpenHistory={onOpenHistory}
         onWalletsLoaded={setWalletBalances}
       />
 
