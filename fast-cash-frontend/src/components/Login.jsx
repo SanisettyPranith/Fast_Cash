@@ -128,85 +128,68 @@ export default function Login({ onLogin, onLoginSuccess }) {
   };
 
   return (
-    <div className="min-h-screen w-full flex bg-slate-50 text-slate-800 antialiased selection:bg-indigo-500 selection:text-white">
-      {/* Left Brand Showcase Panel */}
-      <div className="hidden lg:flex lg:w-1/2 relative bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 text-white p-12 xl:p-16 flex-col justify-between overflow-hidden">
-        {/* Ambient decorative light orbs */}
-        <div className="absolute -top-24 -left-24 w-96 h-96 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 right-0 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen w-full flex bg-[#F8FAFC] text-slate-800 antialiased selection:bg-[#10B981] selection:text-white">
+      {/* Left Brand Showcase Panel — Obsidian & Emerald Treasury */}
+      <div
+        className="hidden lg:flex lg:w-1/2 relative text-white p-12 xl:p-16 flex-col justify-between overflow-hidden"
+        style={{
+          backgroundColor: '#090F14',
+          backgroundImage:
+            'radial-gradient(circle at 22% 20%, rgba(6, 78, 59, 0.55) 0%, rgba(9, 15, 20, 0) 58%), radial-gradient(circle at 85% 88%, rgba(6, 78, 59, 0.38) 0%, rgba(9, 15, 20, 0) 55%)',
+        }}
+      >
+        {/* Subtle emerald ambient glow */}
+        <div className="absolute -top-24 -left-24 w-96 h-96 bg-[#064E3B]/35 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute bottom-0 right-0 w-80 h-80 bg-[#064E3B]/25 rounded-full blur-3xl pointer-events-none" />
 
         <div className="relative z-10">
-          {/* Top pill & logo */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-3">
-              <div className="h-11 w-11 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-500 flex items-center justify-center font-black text-xl shadow-lg shadow-indigo-500/30 border border-white/20">
-                FC
-              </div>
-              <div>
-                <span className="text-2xl font-black tracking-wider text-white">FAST CASH</span>
-                <p className="text-[10px] uppercase font-bold tracking-widest text-indigo-300">
-                  Financial Systems
-                </p>
-              </div>
+          {/* Logo */}
+          <div className="flex items-center space-x-3">
+            <div className="h-11 w-11 rounded-xl bg-[#10B981] flex items-center justify-center font-black text-xl text-white shadow-lg shadow-[#10B981]/25 border border-emerald-300/30">
+              FC
             </div>
-
-            <div className="inline-flex items-center space-x-2 bg-white/10 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-full text-xs font-semibold text-emerald-300 shadow-sm">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Live Ledger Sync</span>
+            <div>
+              <span className="text-2xl font-black tracking-wider text-white">FAST CASH</span>
+              <p className="text-[10px] uppercase font-bold tracking-widest text-[#34D399]">
+                Financial Systems
+              </p>
             </div>
           </div>
 
-          <div className="mt-14 max-w-lg space-y-4">
+          <div className="mt-16 max-w-lg space-y-4">
             <h1 className="text-3xl xl:text-4xl font-extrabold leading-tight tracking-tight text-white">
               Enterprise Multi-Branch Ledger &amp; P&amp;L Intelligence
             </h1>
-            <p className="text-slate-300 text-sm xl:text-base leading-relaxed">
-              Real-time daily transaction reconciliation, automated customer charges and profit spread calculation, and live staff leaderboard analytics.
+            <p className="text-slate-300/90 text-sm xl:text-base leading-relaxed">
+              Manage daily branch transactions, customer billing, settlements, and P&amp;L reporting from a unified treasury workspace.
             </p>
           </div>
 
-          {/* Floating live ledger preview card */}
-          <div className="mt-10 bg-white/5 backdrop-blur-md border border-white/10 rounded-2xl p-5 shadow-2xl max-w-md space-y-4">
-            <div className="flex items-center justify-between text-xs pb-3 border-b border-white/10">
-              <span className="text-slate-400 uppercase font-semibold tracking-wider">Active Branches</span>
-              <span className="text-indigo-300 font-bold">Vijayawada &bull; Bhavanipuram</span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div className="bg-white/5 p-3 rounded-xl border border-white/5">
-                <p className="text-[10px] text-slate-400 uppercase font-medium">Auto-MDR</p>
-                <p className="text-sm font-bold text-white mt-1">Calculated</p>
-              </div>
-              <div className="bg-white/5 p-3 rounded-xl border border-white/5">
-                <p className="text-[10px] text-slate-400 uppercase font-medium">Spread P&amp;L</p>
-                <p className="text-sm font-bold text-emerald-400 mt-1">Real-Time</p>
-              </div>
-              <div className="bg-white/5 p-3 rounded-xl border border-white/5">
-                <p className="text-[10px] text-slate-400 uppercase font-medium">Django API</p>
-                <p className="text-sm font-bold text-indigo-300 mt-1">Connected</p>
-              </div>
-            </div>
+          {/* Minimal active branches indicator */}
+          <div className="mt-10 inline-flex items-center gap-3 bg-white/[0.04] backdrop-blur-md border border-emerald-500/20 rounded-xl px-4 py-3 shadow-lg">
+            <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+            <span className="text-[11px] text-slate-400 uppercase font-semibold tracking-wider">
+              Active Branches
+            </span>
+            <span className="text-slate-600">|</span>
+            <span className="text-xs text-emerald-300 font-semibold">
+              Vijayawada &bull; Bhavanipuram
+            </span>
           </div>
         </div>
 
-        {/* Bottom security assurance */}
-        <div className="relative z-10 pt-8 border-t border-white/10 flex items-center justify-between text-xs text-slate-400">
-          <div className="flex items-center space-x-2">
-            <svg className="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-            </svg>
-            <span>256-Bit SSL Encrypted &bull; Audit Trail Logged</span>
-          </div>
-          <span>v2.4 Production</span>
+        {/* Minimal footer */}
+        <div className="relative z-10 pt-8 border-t border-white/10 text-xs text-slate-400">
+          <span>Fast Cash Financial Systems</span>
         </div>
       </div>
 
       {/* Right Login Form Panel */}
-      <div className="w-full lg:w-1/2 flex items-center justify-center p-4 sm:p-12 xl:p-16 bg-slate-50">
-        <div className="w-full max-w-md bg-white rounded-2xl sm:rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-200/80 p-5 sm:p-10 space-y-5 sm:space-y-6">
+      <div className="w-full lg:w-1/2 flex items-center justify-center p-4 sm:p-12 xl:p-16 bg-[#F8FAFC]">
+        <div className="w-full max-w-md bg-[#FFFFFF] rounded-2xl sm:rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-200 p-5 sm:p-10 space-y-5 sm:space-y-6">
           {/* Mobile brand header */}
           <div className="lg:hidden flex items-center space-x-3 mb-2">
-            <div className="h-9 w-9 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white text-base">
+            <div className="h-9 w-9 rounded-lg bg-[#10B981] flex items-center justify-center font-bold text-white text-base shadow-sm">
               FC
             </div>
             <span className="text-xl font-bold tracking-wider text-slate-900">FAST CASH</span>
@@ -222,41 +205,41 @@ export default function Login({ onLogin, onLoginSuccess }) {
           </div>
 
           {/* Role Segmented Switcher */}
-          <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-slate-100 rounded-xl border border-slate-200 text-xs font-bold">
+          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 text-[11px] sm:text-xs font-bold">
             <button
               type="button"
               onClick={() => selectRole('admin')}
-              className={`py-2 px-2 rounded-lg transition-all duration-200 flex items-center justify-center space-x-1 ${
+              className={`py-2 px-1.5 rounded-lg transition-all duration-200 flex items-center justify-center gap-1 cursor-pointer ${
                 role === 'admin'
-                  ? 'bg-white text-indigo-600 shadow-sm'
+                  ? 'bg-[#10B981] text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>🛡️</span>
+              <span aria-hidden="true">🛡️</span>
               <span className="truncate">Admin Access</span>
             </button>
             <button
               type="button"
               onClick={() => selectRole('team_lead')}
-              className={`py-2 px-2 rounded-lg transition-all duration-200 flex items-center justify-center space-x-1 ${
+              className={`py-2 px-1.5 rounded-lg transition-all duration-200 flex items-center justify-center gap-1 cursor-pointer ${
                 role === 'team_lead'
-                  ? 'bg-white text-indigo-600 shadow-sm'
+                  ? 'bg-[#10B981] text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>👥</span>
+              <span aria-hidden="true">👥</span>
               <span className="truncate">Team Lead</span>
             </button>
             <button
               type="button"
               onClick={() => selectRole('staff')}
-              className={`py-2 px-2 rounded-lg transition-all duration-200 flex items-center justify-center space-x-1 ${
+              className={`py-2 px-1.5 rounded-lg transition-all duration-200 flex items-center justify-center gap-1 cursor-pointer ${
                 role === 'staff'
-                  ? 'bg-white text-indigo-600 shadow-sm'
+                  ? 'bg-[#10B981] text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>💼</span>
+              <span aria-hidden="true">💼</span>
               <span className="truncate">Branch Staff</span>
             </button>
           </div>
@@ -288,7 +271,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                   placeholder={role === 'admin' ? 'admin' : (role === 'team_lead' ? 'team lead' : 'staff')}
                   autoComplete="username"
                   required
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:border-indigo-600 transition shadow-sm"
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#10B981]/30 focus:border-[#10B981] transition shadow-sm"
                 />
               </div>
             </div>
@@ -301,7 +284,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition"
+                  className="text-xs font-semibold text-[#059669] hover:text-[#047857] transition cursor-pointer"
                 >
                   {showPassword ? 'Hide' : 'Show'}
                 </button>
@@ -319,12 +302,12 @@ export default function Login({ onLogin, onLoginSuccess }) {
                   placeholder="••••••••"
                   autoComplete="current-password"
                   required
-                  className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:border-indigo-600 transition shadow-sm"
+                  className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#10B981]/30 focus:border-[#10B981] transition shadow-sm"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 flex items-center pr-3.5 text-slate-400 hover:text-slate-600"
+                  className="absolute inset-y-0 right-0 flex items-center pr-3.5 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   {showPassword ? (
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -346,7 +329,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
+                  className="rounded border-slate-300 text-[#10B981] accent-[#10B981] focus:ring-[#10B981] h-4 w-4"
                 />
                 <span>Remember this workstation</span>
               </label>
@@ -358,7 +341,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                     setResetStatus({ type: '', text: '' });
                     setShowForgotModal(true);
                   }}
-                  className="text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
+                  className="text-[#059669] hover:text-[#047857] font-semibold cursor-pointer"
                 >
                   Forgot Password?
                 </button>
@@ -366,7 +349,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                 <button
                   type="button"
                   onClick={() => alert('For password reset, please contact your Fast Cash System Administrator (Employee Management).')}
-                  className="text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
+                  className="text-[#059669] hover:text-[#047857] font-semibold cursor-pointer"
                 >
                   Need help?
                 </button>
@@ -376,7 +359,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
             <button
               type="submit"
               disabled={loading}
-              className="w-full mt-2 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-sm font-bold shadow-lg shadow-indigo-600/25 transition duration-150 flex items-center justify-center space-x-2 disabled:opacity-50 cursor-pointer"
+              className="w-full mt-2 py-3 px-4 rounded-xl bg-[#10B981] hover:bg-[#059669] active:bg-[#047857] text-white text-sm font-bold shadow-lg shadow-[#10B981]/25 transition duration-150 flex items-center justify-center space-x-2 disabled:opacity-50 cursor-pointer"
             >
               {loading ? (
                 <>
@@ -395,8 +378,8 @@ export default function Login({ onLogin, onLoginSuccess }) {
           {/* Card footer */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
             <span>Fast Cash Financial Technologies</span>
-            <span className="text-emerald-600 font-medium flex items-center space-x-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <span className="text-[#10B981] font-semibold flex items-center space-x-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
               <span>System Operational</span>
             </span>
           </div>
@@ -405,8 +388,8 @@ export default function Login({ onLogin, onLoginSuccess }) {
 
       {/* Forgot Admin Password Modal */}
       {showForgotModal && (
-        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+        <div className="fixed inset-0 bg-[#090F14]/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
+          <div className="bg-[#FFFFFF] rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
             <div className="flex items-start justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900">🔑 Forgot Admin Password?</h3>
@@ -447,7 +430,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                   value={recoveryCode}
                   onChange={(e) => setRecoveryCode(e.target.value)}
                   placeholder="Enter your saved Admin Recovery Code"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#10B981]/30 focus:border-[#10B981]"
                   required
                 />
               </div>
@@ -460,7 +443,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                   <button
                     type="button"
                     onClick={() => setShowResetPassword((v) => !v)}
-                    className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                    className="text-[11px] font-semibold text-[#059669] hover:underline cursor-pointer"
                   >
                     {showResetPassword ? 'Hide' : 'Show'}
                   </button>
@@ -471,7 +454,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
                   value={resetNewPassword}
                   onChange={(e) => setResetNewPassword(e.target.value)}
                   placeholder="Enter new admin password"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#10B981]/30 focus:border-[#10B981]"
                   required
                 />
               </div>
@@ -479,7 +462,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
               <button
                 type="submit"
                 disabled={resetLoading}
-                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-50"
+                className="w-full py-2.5 bg-[#10B981] hover:bg-[#059669] text-white rounded-xl text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-50"
               >
                 {resetLoading ? 'Resetting...' : 'Reset Admin Password'}
               </button>
@@ -489,7 +472,7 @@ export default function Login({ onLogin, onLoginSuccess }) {
               <p className="text-[11px] font-bold uppercase text-slate-700">
                 No Recovery Code set? Reset via 1-Line Command:
               </p>
-              <div className="flex items-center justify-between gap-2 bg-slate-900 text-emerald-300 px-3 py-2 rounded-lg text-[11px] font-mono overflow-x-auto">
+              <div className="flex items-center justify-between gap-2 bg-[#090F14] text-emerald-300 px-3 py-2 rounded-lg text-[11px] font-mono overflow-x-auto">
                 <span className="truncate">python manage.py reset_admin_password NewPassword123</span>
                 <button
                   type="button"
